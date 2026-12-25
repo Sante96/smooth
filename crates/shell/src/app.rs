@@ -1197,9 +1197,9 @@ impl App {
         let clips = g.clips_key && self.st.cfg.feeds.clipboard;
         keys::CLIPS.store(on && clips, Relaxed);
         // During a game too, or the other window would open.
-        let files = !self.run.trial && self.st.cfg.files.ours;
+        let files = win && self.st.cfg.files.ours;
         keys::FILES.store(files, Relaxed);
-        if win || files || on && (g.alt_tab || g.media_keys || clips) {
+        if win || on && (g.alt_tab || g.media_keys || clips) {
             keys::start(self.link.post(Msg::Key));
         } else {
             keys::stop();
@@ -1980,9 +1980,10 @@ impl App {
             self.st.github.clear();
             self.later(Tick::Github, 0);
         }
-        if was.files != now.files && !self.run.trial {
+        // Its name is in the user's language.
+        if (was.files != now.files || now.files.ours && was.general.language != now.general.language) && !self.run.trial {
             let on = now.files.ours;
-            util::thread("shortcut", move || drop(crate::install::folders(on)));
+            util::thread("shortcut", move || drop(crate::install::folders(on, &crate::install::exe())));
         }
         if was.bar.pins != now.bar.pins || was.bar.hidden_apps != now.bar.hidden_apps || was.files != now.files {
             self.windows();

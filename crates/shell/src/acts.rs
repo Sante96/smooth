@@ -455,6 +455,8 @@ impl App {
         self.starts(&id);
         let folders = [smooth_core::tasks::EXPLORER, smooth_core::files::ID].iter().any(|f| f.eq_ignore_ascii_case(&id));
         let ours = (self.st.cfg.files.ours && folders && !admin).then_some(self.st.accent);
+        // The entry for our window may still be pinned when it is switched off.
+        let id = if folders { smooth_core::tasks::EXPLORER.into() } else { id };
         util::thread("launch", move || match ours {
             Some(accent) => crate::files::open(&Target::ThisPc, accent),
             None => drop(apps::launch(&id, admin)),

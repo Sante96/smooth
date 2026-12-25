@@ -1,6 +1,7 @@
 //! Everything written outside the data folder: starting with Windows, the installed copy, and
 //! the connection to Claude Code. All of it belongs to the current user and can be undone.
 use crate::win::{call, Call};
+use smooth_core::config::Config;
 use smooth_core::files;
 use smooth_core::i18n::tr;
 use smooth_core::store::write_atomic;
@@ -26,7 +27,7 @@ const RUN: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 const APPROVED: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run";
 const REMOVE: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\Smooth";
 
-fn exe() -> PathBuf {
+pub fn exe() -> PathBuf {
     std::env::current_exe().unwrap_or_default()
 }
 fn wrong(m: impl std::fmt::Display) -> Error {
@@ -64,7 +65,7 @@ fn folder_links() -> Vec<PathBuf> {
     all.filter(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("lnk")) && std::fs::read(p).is_ok_and(|b| b.windows(id.len()).any(|w| w == id))).collect()
 }
 /// Put it into the Start menu, or take it away.
-pub fn folders(on: bool) -> Done {
+pub fn folders(on: bool, exe: &Path) -> Done {
     for p in folder_links() {
         let _ = std::fs::remove_file(p);
     }
@@ -74,7 +75,7 @@ pub fn folders(on: bool) -> Done {
         return Ok(());
     }
     let icon = folder("SystemRoot", r"System32\imageres.dll");
-    apps::write_link(&at, &exe().to_string_lossy(), "--files", tr("Your folders, the way Smooth looks"), Some((files::ID, &icon.to_string_lossy(), FOLDER)))
+    apps::write_link(&at, &exe.to_string_lossy(), "--files", tr("Your folders, the way Smooth looks"), Some((files::ID, &icon.to_string_lossy(), FOLDER)))
 }
 /// The icon of a folder in `imageres.dll`.
 const FOLDER: i32 = -3;
@@ -109,6 +110,9 @@ pub fn install() -> Done {
     }
     let path = to.to_string_lossy();
     apps::write_link(&shortcut(), &path, "", tr("A shell for Windows 11"), None)?;
+    if Config::load(&util::data_dir().join("config.toml")).files.ours {
+        folders(true, &to)?;
+    }
     let size = to.metadata().map(|m| m.len() / 1024).unwrap_or(0) as u32;
     for (k, v) in [
         ("DisplayName", APP),
@@ -158,7 +162,7 @@ pub fn uninstall() -> Done {
     let _ = claude_undo();
     set_autostart(false)?;
     let _ = std::fs::remove_file(shortcut());
-    let _ = folders(false);
+    let _ = folders(false, &to);
     if exe() == to {
         crate::update::clean();
     }

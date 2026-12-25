@@ -199,7 +199,7 @@ The live picture is moved, not registered again, or it would blink with every st
 With *Open folders with Smooth*, folders open in a window of ours (`shell/files.rs`) instead of Explorer's. The list in it is the one of
 Windows (`IExplorerBrowser`, `platform/folder.rs`), and only Windows touches the files: copying, deleting, undoing, menus and questions are all its
 own. Ours is what lies around it. What lies between Smooth and Explorer goes through `files::open`: Win+E, the button on the bar, search, “Show in
-folder”. What other programs open stays with Explorer.
+folder”. What other programs open stays with Explorer. If our window breaks down while it starts, `open` shows the folder in Explorer.
 
 Every window is a process, `smooth --files <folder>`. A copy that was begun there does not depend on the bar, nor on another window. When the window
 closes, the process hides and stays until everything it began is done, and at least ten seconds, because Windows does not say when it starts something.

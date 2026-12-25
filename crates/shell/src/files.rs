@@ -18,7 +18,7 @@ use smooth_platform::util::{self, hwnd, id};
 use smooth_platform::{backdrop, places, stats, wallpaper, wins};
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
-use std::process::Command;
+use std::process::{Child, Command};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicIsize, Ordering::SeqCst};
 use std::sync::mpsc::{channel, Receiver, Sender};
@@ -331,7 +331,7 @@ impl Win {
                     let glyphs = [g::DESKTOP, g::DOWNLOAD, g::FILE, g::PICTURE, g::MUSIC, g::VIDEO];
                     st.files.places = p.into_iter().zip(glyphs).filter_map(|(p, g)| p.map(|(name, path)| (name, g, path))).collect();
                 }
-                Late::Drives(d, _) if d == st.stats.disks && !d.is_empty() => continue,
+                Late::Drives(d, r) if d == st.stats.disks && r == st.files.remote && !d.is_empty() => continue,
                 Late::Drives(d, r) => (st.stats.disks, st.files.remote) = (d, r),
                 Late::Accent(a) => {
                     st.accent = a;
@@ -394,9 +394,20 @@ impl Win {
         }
     }
     fn act(self: &Rc<Self>, a: FilesAct) {
-        let Some(f) = self.folder() else { return };
         let h = hwnd(self.h);
-        let stays = !matches!(a, FilesAct::Min | FilesAct::Close);
+        // These must work without a list too.
+        match a {
+            FilesAct::Min => {
+                let _ = unsafe { ShowWindow(h, SW_MINIMIZE) };
+                return;
+            }
+            FilesAct::Close => return post(self.h, WM_CLOSE),
+            FilesAct::Max => {
+                let _ = unsafe { ShowWindow(h, if IsZoomed(h).as_bool() { SW_RESTORE } else { SW_MAXIMIZE }) };
+            }
+            _ => {}
+        }
+        let Some(f) = self.folder() else { return };
         match a {
             FilesAct::Back => f.back(),
             FilesAct::Forward => f.forward(),
@@ -421,13 +432,9 @@ impl Win {
                 let p = self.here();
                 util::thread("explorer", move || explorer(&Target::Folder(p)));
             }
-            FilesAct::Min => drop(unsafe { ShowWindow(h, SW_MINIMIZE) }),
-            FilesAct::Max => drop(unsafe { ShowWindow(h, if IsZoomed(h).as_bool() { SW_RESTORE } else { SW_MAXIMIZE }) }),
-            FilesAct::Close => post(self.h, WM_CLOSE),
+            FilesAct::Min | FilesAct::Max | FilesAct::Close => {}
         }
-        if stays {
-            self.focus();
-        }
+        self.focus();
     }
     /// Keys, before they go where they were typed. The list comes first.
     fn key(self: &Rc<Self>, m: &MSG) -> bool {
@@ -452,7 +459,7 @@ impl Win {
             },
             WM_KEYDOWN if k == VK_BACK => f.up(),
             WM_KEYDOWN if held(VK_CONTROL) && !held(VK_MENU) && !held(VK_SHIFT) => match k {
-                VK_N => spawn(&Target::Folder(self.here()), Some(self.face.borrow().st.accent)),
+                VK_N => drop(spawn(&Target::Folder(self.here()), Some(self.face.borrow().st.accent))),
                 VK_W => post(self.h, WM_CLOSE),
                 _ => return false,
             },
@@ -611,7 +618,7 @@ impl Win {
             _ if m == called() => match w.0 {
                 TELL => self.look(Some(rgb(l.0 as u32 & 0xff_ffff))),
                 LEAVE => drop(self.close()),
-                RENEW if self.close() => spawn(&Target::Folder(self.here()), Some(self.face.borrow().st.accent)),
+                RENEW if self.close() => drop(spawn(&Target::Folder(self.here()), Some(self.face.borrow().st.accent))),
                 _ => {}
             },
             _ => return None,
@@ -737,9 +744,17 @@ pub fn run(args: &[String]) {
                 DispatchMessageW(&m);
             }
         }
+        // Some menu may have taken the message that ends this loop.
+        if w.closed.get() {
+            break;
+        }
         // Only here is it certain that the list is not in the middle of something.
         if w.anew.take() {
-            let _ = w.fill(&Target::Folder(w.here()));
+            let to = Target::Folder(w.here());
+            if w.fill(&to).is_err() {
+                explorer(&to);
+                post(w.h, WM_CLOSE);
+            }
         }
     }
     if let Some(w) = win() {
@@ -888,7 +903,7 @@ fn ask(h: isize, what: usize, path: &str) -> bool {
     }
     yes == 1
 }
-fn spawn(t: &Target, accent: Option<Color>) {
+fn spawn(t: &Target, accent: Option<Color>) -> Option<Child> {
     let mut c = Command::new(exe());
     c.arg("--files").args(accent.map(|a| format!("--accent={}", a.hex())));
     match t {
@@ -896,9 +911,16 @@ fn spawn(t: &Target, accent: Option<Color>) {
         Target::Folder(p) => drop(c.arg(p)),
         Target::Select(p) => drop(c.args(["--select", p])),
     }
-    if c.spawn().is_err() {
+    let child = c.spawn().ok();
+    if child.is_none() {
         explorer(t);
     }
+    child
+}
+/// Whether it broke down before it could show anything. Waits for as long as it runs. One that was shown stays longer than this.
+fn broke(mut c: Child) -> bool {
+    let t = Instant::now();
+    c.wait().is_ok_and(|s| !s.success()) && t.elapsed() < Duration::from_secs(8)
 }
 /// The same in the window of Windows.
 fn explorer(t: &Target) {
@@ -922,7 +944,10 @@ pub fn open(t: &Target, accent: Color) {
     }
     let seen = windows().into_iter().filter(|w| unsafe { IsWindowVisible(hwnd(w.0)) }.as_bool());
     if !seen.into_iter().any(|w| ask(w.0, what, path)) {
-        spawn(t, Some(accent));
+        // The list loads parts of other programs, and one of those may bring it down.
+        if spawn(t, Some(accent)).is_some_and(broke) {
+            explorer(t);
+        }
     }
 }
 /// The settings were changed, or the wallpaper.
@@ -943,6 +968,11 @@ pub fn renew() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_window_that_breaks_down_is_noticed() {
+        let end = |code: &str| broke(Command::new("cmd").args(["/c", "exit", code]).spawn().unwrap());
+        assert!(end("101") && end("-1073741819") && !end("0"));
+    }
     /// An old window must be found by a newer program.
     #[test]
     fn the_number_of_a_home_stays_the_same() {
