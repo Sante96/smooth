@@ -438,25 +438,35 @@ pub struct Work(&'static AtomicI32);
 impl Work {
     /// To be called once, on the thread of the lists and before the first of them.
     pub fn watch() -> Work {
-        let (process, thread) = (counted(), counted());
+        // Neither the count nor the object is ever freed: Windows may reach for them until the very end.
+        let count: &AtomicI32 = Box::leak(Default::default());
+        let mut o: Option<IUnknown> = None;
         unsafe {
-            SHSetInstanceExplorer(process.1.as_ref());
-            // Without this one the list copies on our thread, and the window stands still until it is done. Its count says
-            // nothing: files waiting on the clipboard are in it too.
-            let _ = SHSetThreadRef(thread.1.as_ref());
+            // Fails only without memory, and then nothing is counted.
+            let _ = SHCreateThreadRef(count.as_ptr(), &mut o);
+            SHSetInstanceExplorer(o.as_ref());
+            // With this one, what was copied here is pasted by threads of its own. What comes from another program is
+            // pasted on our thread all the same, and the list does not come back before that is done.
+            let _ = SHSetThreadRef(o.as_ref());
         }
-        // Never released: Windows may reach for them until the very end.
-        std::mem::forget((process.1, thread.1));
-        Work(process.0)
+        std::mem::forget(o);
+        Work(count)
     }
-    /// Comes back when all of them have ended. They may need the messages of this thread.
+    /// Comes back when all of them have ended. They may need the messages of this thread. Not to be called from a window
+    /// procedure: there may be a paste further down on the same thread, which would never go on.
     pub fn wait(self) {
+        // What was copied here can still be pasted elsewhere. It also makes the clipboard let go of our data, which is in the
+        // count: from then on only a paste that is still at work holds it, from the command until the last file.
+        let _ = unsafe { OleFlushClipboard() };
         let mut m = MSG::default();
-        let mut seen = Instant::now();
+        let (mut window, mut busy) = (Instant::now(), Instant::now());
         loop {
-            if self.0.load(Acquire) > 1 || operating() {
-                seen = Instant::now();
-            } else if seen.elapsed() > QUIET {
+            let now = Instant::now();
+            if operating() {
+                (window, busy) = (now, now);
+            } else if self.0.load(Acquire) > 1 && now - window < LEAK {
+                busy = now;
+            } else if now - busy > QUIET {
                 break;
             }
             unsafe {
@@ -468,15 +478,16 @@ impl Work {
                 }
             }
         }
-        // What was copied here can still be pasted elsewhere.
-        let _ = unsafe { OleFlushClipboard() };
     }
 }
-/// Windows is supposed to hold on to the object of `SHSetInstanceExplorer` while it works on files, but copying does not (seen in
-/// build 26300). What does tell is the window with the progress, which is there, seen or not, from 20 ms after the command until the
-/// last file is done. This is how long there must be none.
-const QUIET: Duration = Duration::from_secs(3);
+/// Copying and moving are in the count from the start. For what may not be, deleting or undoing, this is the time its window has
+/// to appear.
+const QUIET: Duration = Duration::from_secs(1);
+/// Somebody may keep our data without working on it, and the process must end some day: a count without a window, which every
+/// long operation has, is believed for this long.
+const LEAK: Duration = Duration::from_secs(60);
 
+/// Whether this process has a window with the progress of an operation, seen or not. Its name is not documented.
 fn operating() -> bool {
     let (mut h, mut pid) = (None, 0);
     unsafe {
@@ -489,13 +500,6 @@ fn operating() -> bool {
         }
     }
     false
-}
-/// An object that does nothing but count who holds it.
-fn counted() -> (&'static AtomicI32, Option<IUnknown>) {
-    let (count, mut o): (&AtomicI32, _) = (Box::leak(Default::default()), None);
-    // Fails only without memory, and then nothing is counted.
-    let _ = unsafe { SHCreateThreadRef(count.as_ptr(), &mut o) };
-    (count, o)
 }
 
 #[cfg(test)]
@@ -753,17 +757,29 @@ mod tests {
             std::fs::File::open(to.join("big.bin")).and_then(|mut f| f.seek(SeekFrom::End(-4)).and_then(|_| f.read_exact(&mut end))).is_ok_and(|_| &end == b"last")
         };
 
+        let copied = || {
+            let f = Folder::new(host.0, [0, 0, 800, 500], false, |_| ()).unwrap();
+            f.go(&Target::Select(text(&from.join("big.bin"))));
+            until("selects", || f.counts() == (1, 1));
+            order(&f, SVGIO_SELECTION, s!("copy"));
+            f
+        };
+        // With nothing at work the end comes soon, even with files of ours on the clipboard.
         let work = Work::watch();
-        let f = Folder::new(host.0, [0, 0, 800, 500], false, |_| ()).unwrap();
-        f.go(&Target::Select(text(&from.join("big.bin"))));
-        until("selects", || f.counts() == (1, 1));
-        order(&f, SVGIO_SELECTION, s!("copy"));
+        copied().close();
+        let t = Instant::now();
+        work.wait();
+        assert!(t.elapsed() < Duration::from_secs(2), "{:?}", t.elapsed());
+
+        let work = Work::watch();
+        let f = copied();
         f.go_to(&text(&to));
         until("opens", || at(&f) == text(&to));
         // Windows has only just begun when the window goes.
         order(&f, SVGIO_BACKGROUND, s!("paste"));
         f.close();
         assert!(!whole(), "the copy was over before the window closed");
+        assert!(work.0.load(Acquire) > 1, "nothing holds the count");
         work.wait();
         assert_eq!(std::fs::metadata(to.join("big.bin")).unwrap().len(), 2 << 30);
         assert!(whole());
