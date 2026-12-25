@@ -1,0 +1,162 @@
+//! What a window for folders shows, and where.
+
+use crate::i18n::plural;
+use crate::{rect, Rect};
+use serde::{Deserialize, Serialize};
+
+pub const ID: &str = "Smooth.Files";
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Target {
+    ThisPc,
+    Folder(String),
+    Select(String),
+}
+
+/// `args` is what follows `--files`.
+pub fn target(args: &[String]) -> Target {
+    // `"C:\\"` arrives as `C:"`, because to Windows the backslash keeps the quote; and `C:` alone means wherever one was on C.
+    let path = |p: &str| {
+        let cut = p.strip_suffix('"');
+        let p = cut.unwrap_or(p);
+        let slash = (cut.is_some() || p.len() == 2 && p.ends_with(':')) && !p.ends_with('\\');
+        format!("{p}{}", if slash { "\\" } else { "" })
+    };
+    match args {
+        [a, p, ..] if a == "--select" && !p.is_empty() => Target::Select(path(p)),
+        [a, ..] if a != "--select" && !a.is_empty() => Target::Folder(path(a)),
+        _ => Target::ThisPc,
+    }
+}
+
+pub struct Parts {
+    pub side: Option<Rect>,
+    pub card: Rect,
+    pub list: Rect,
+}
+
+/// Where things are in a window of this size.
+pub fn parts(w: f32, h: f32) -> Parts {
+    let side = (w >= 720.0).then(|| rect(12.0, 56.0, 214.0, (h - 68.0).max(0.0)));
+    let x = if side.is_some() { 238.0 } else { 12.0 };
+    // Below the card is the line that counts.
+    let card = rect(x, 56.0, (w - x - 12.0).max(0.0), (h - 94.0).max(0.0));
+    let list = rect(card.x + 8.0, card.y + 8.0, (card.w - 16.0).max(0.0), (card.h - 16.0).max(0.0));
+    Parts { side, card, list }
+}
+
+/// The first piece of a path that is shown: as many from the end as there is room for, and always the last.
+pub fn first_shown(widths: &[f32], gap: f32, room: f32) -> usize {
+    let mut used = -gap;
+    for (i, w) in widths.iter().enumerate().rev() {
+        used += w + gap;
+        if used > room {
+            return (i + 1).min(widths.len() - 1);
+        }
+    }
+    0
+}
+
+/// The line at the foot of the window.
+pub fn status(items: u32, selected: u32) -> String {
+    let all = plural(items.into(), "item", "items", ["element", "elementy", "elementów"], ["elemento", "elementi"]);
+    if selected == 0 {
+        return all;
+    }
+    let some = plural(selected.into(), "selected", "selected", ["zaznaczony", "zaznaczone", "zaznaczonych"], ["selezionato", "selezionati"]);
+    format!("{all}, {some}")
+}
+
+/// What the window remembers. `place` is x, y, width, height.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Prefs {
+    pub details: bool,
+    pub icon: u32,
+    pub place: Option<[i32; 4]>,
+    pub full: bool,
+}
+
+impl Default for Prefs {
+    fn default() -> Self {
+        Prefs { details: false, icon: 80, place: None, full: false }
+    }
+}
+
+/// Where the window opens. `screens` are x, y, width, height, and `here` is the one in use.
+pub fn placed(p: &Prefs, screens: &[[i32; 4]], here: usize) -> [i32; 4] {
+    let saved = p.place.filter(|r| r[2] > 0 && r[3] > 0);
+    let [x, y, w, h] = saved.unwrap_or([0, 0, 1180, 740]);
+    // How much of the top strip, by which the window is dragged, a screen shows.
+    let seen = |s: &[i32; 4]| {
+        let across = x.saturating_add(w).min(s[0] + s[2]).saturating_sub(x.max(s[0]));
+        let down = y.saturating_add(h.min(40)).min(s[1] + s[3]).saturating_sub(y.max(s[1]));
+        across >= 100 && down >= 40
+    };
+    let on = saved.and_then(|_| screens.iter().find(|s| seen(s)));
+    let Some(&[sx, sy, sw, sh]) = on.or_else(|| screens.get(here)).or_else(|| screens.first()) else {
+        return [x, y, w, h];
+    };
+    let (fw, fh) = (w.min(sw), h.min(sh));
+    if on.is_none() {
+        return [sx + (sw - fw) / 2, sy + (sh - fh) / 2, fw, fh];
+    }
+    // One that had to be made smaller starts where its screen does.
+    [if w > sw { sx } else { x }, if h > sh { sy } else { y }, fw, fh]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::i18n::{set, Tongue};
+    #[test]
+    fn where_to_go() {
+        let t = |a: &[&str]| target(&a.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+        assert_eq!(t(&[]), Target::ThisPc);
+        assert_eq!(t(&[r"D:\A b\ż #1"]), Target::Folder(r"D:\A b\ż #1".into()));
+        assert_eq!(t(&["C:\""]), Target::Folder(r"C:\".into())); // `"C:\"` after the rules of Windows
+        assert_eq!(t(&["C:"]), Target::Folder(r"C:\".into()));
+        assert_eq!(t(&["--select", r"C:\a\b.txt"]), Target::Select(r"C:\a\b.txt".into()));
+        assert_eq!(t(&["--select"]), Target::ThisPc);
+    }
+    #[test]
+    fn the_parts_of_the_window() {
+        let p = parts(1180.0, 740.0);
+        assert_eq!(p.side, Some(rect(12.0, 56.0, 214.0, 672.0)));
+        assert_eq!(p.card, rect(238.0, 56.0, 930.0, 646.0));
+        assert_eq!(p.list, rect(246.0, 64.0, 914.0, 630.0));
+        let small = parts(640.0, 420.0); // under 720 the column hides
+        assert_eq!((small.side, small.card.x), (None, 12.0));
+        let none = parts(0.0, 0.0);
+        assert!([none.card, none.list].iter().all(|r| r.w >= 0.0 && r.h >= 0.0));
+    }
+    #[test]
+    fn the_end_of_a_long_path_is_seen() {
+        assert_eq!(first_shown(&[50.0, 50.0, 50.0], 16.0, 200.0), 0);
+        assert_eq!(first_shown(&[50.0, 50.0, 50.0], 16.0, 120.0), 1);
+        assert_eq!(first_shown(&[50.0, 500.0], 16.0, 120.0), 1); // the last one is always there
+        assert_eq!(first_shown(&[], 16.0, 120.0), 0);
+    }
+    #[test]
+    fn a_window_is_never_off_screen() {
+        let two = [[0, 0, 1920, 1080], [1920, 0, 1920, 1080]];
+        let at = |place| placed(&Prefs { place, ..Default::default() }, &two, 0);
+        assert_eq!(at(None), [370, 170, 1180, 740]);
+        assert_eq!(at(Some([2000, 100, 900, 600])), [2000, 100, 900, 600]);
+        assert_eq!(at(Some([5000, 100, 900, 600])), [510, 240, 900, 600]); // same size, centred on `here`
+        assert_eq!(at(Some([10, 10, 5000, 5000])), [0, 0, 1920, 1080]);
+        // A file on disk can say anything, and there may be no screen to go by.
+        assert_eq!(at(Some([i32::MAX, i32::MIN, -5, 0])), [370, 170, 1180, 740]);
+        assert_eq!(at(Some([i32::MAX, i32::MAX, 900, 600])), [510, 240, 900, 600]);
+        assert_eq!(placed(&Prefs::default(), &two, 9), [370, 170, 1180, 740]);
+        assert_eq!(placed(&Prefs::default(), &[], 0), [0, 0, 1180, 740]);
+    }
+    #[test]
+    fn what_the_foot_says() {
+        let _turn = crate::i18n::SPEAKING.lock();
+        assert_eq!((status(16, 2), status(1, 0)), ("16 items, 2 selected".into(), "1 item".into()));
+        set(Tongue::It);
+        assert_eq!((status(16, 2), status(1, 1)), ("16 elementi, 2 selezionati".into(), "1 elemento, 1 selezionato".into()));
+        set(Tongue::En);
+    }
+}

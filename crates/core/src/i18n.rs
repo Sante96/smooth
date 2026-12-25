@@ -121,11 +121,16 @@ pub fn long_date(d: crate::date::Date) -> String {
     }
 }
 
+/// The language is one for the whole process: tests that change it, or count on it, take turns.
+#[cfg(test)]
+pub(crate) static SPEAKING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 #[cfg(test)]
 mod tests {
     use super::*;
     #[test]
     fn plurals_and_dates() {
+        let _turn = SPEAKING.lock();
         let p = ["plik", "pliki", "plików"];
         let f = |n| plural(n, "file", "files", p, ["documento", "documenti"]);
         assert_eq!((f(1), f(2)), ("1 file".into(), "2 files".into()));
