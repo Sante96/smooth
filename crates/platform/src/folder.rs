@@ -1,0 +1,771 @@
+//! The file list of Windows, inside a window of ours. Only Windows touches the files.
+use crate::util::{hwnd, take};
+use smooth_core::files::Target;
+use std::cell::{Cell, RefCell};
+use std::path::Path;
+use std::rc::{Rc, Weak};
+use std::sync::atomic::{AtomicI32, Ordering::Acquire};
+use std::time::{Duration, Instant};
+use windows::core::*;
+use windows::Win32::Foundation::*;
+use windows::Win32::System::Com::*;
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::Ole::OleFlushClipboard;
+use windows::Win32::System::Variant::VARIANT;
+use windows::Win32::UI::Shell::Common::*;
+use windows::Win32::UI::Shell::*;
+use windows::Win32::UI::WindowsAndMessaging::*;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum News {
+    /// Another folder.
+    Moved,
+    /// Other contents, or another selection.
+    Changed,
+}
+/// A place on the way to a folder. `path` is what Windows can open again: `C:\Users`, but also `::{…}`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Step {
+    pub name: String,
+    pub path: String,
+}
+
+/// One list, and what it has to say. It belongs to the thread that made it, which needs `OleInitialize`.
+pub struct Folder {
+    s: Rc<Shared>,
+    events: u32,
+}
+/// Windows calls back in the middle of our calls, so nothing here stays borrowed during one.
+struct Shared {
+    eb: IExplorerBrowser,
+    /// A window that is never seen, for messages to ourselves.
+    ears: Cell<HWND>,
+    tell: Box<dyn Fn(News)>,
+    dark: bool,
+    look: Cell<(bool, u32)>,
+    here: RefCell<Option<IShellItem>>,
+    /// Where we were sent, until we are there, and what to select then.
+    aim: RefCell<Option<(IShellItem, Option<IShellItem>)>>,
+    /// The connection to the view in use.
+    link: RefCell<Option<(IConnectionPoint, u32)>>,
+    /// What is heard about the folders above this one.
+    watch: Cell<u32>,
+}
+
+fn name(i: &IShellItem, how: SIGDN) -> String {
+    unsafe { i.GetDisplayName(how) }.map(take).unwrap_or_default()
+}
+fn path(i: &IShellItem) -> String {
+    name(i, SIGDN_DESKTOPABSOLUTEPARSING)
+}
+/// Fails if there is no such thing.
+fn parse(path: &Path) -> Option<IShellItem> {
+    unsafe { SHCreateItemFromParsingName(&HSTRING::from(path), None) }.ok()
+}
+fn this_pc() -> Option<IShellItem> {
+    unsafe { SHGetKnownFolderItem(&FOLDERID_ComputerFolder, KF_FLAG_DEFAULT, None) }.ok()
+}
+fn same(a: &IShellItem, b: &IShellItem) -> bool {
+    unsafe { a.Compare(b, SICHINT_CANONICAL.0 as u32) }.is_ok_and(|n| n == 0)
+}
+/// The thing itself and all that is above it, up to the desktop.
+fn upwards(i: &IShellItem) -> impl Iterator<Item = IShellItem> {
+    std::iter::successors(Some(i.clone()), |i| unsafe { i.GetParent() }.ok())
+}
+/// The first folder above that exists, or else "This PC", above which there is nothing.
+fn above(i: &IShellItem) -> Option<IShellItem> {
+    let mut up: Vec<_> = upwards(i).skip(1).collect();
+    up.pop(); // the desktop
+    up.iter().find_map(|i| parse(path(i).as_ref())).or_else(|| this_pc().filter(|pc| !same(pc, i)))
+}
+fn rect([x, y, w, h]: [i32; 4]) -> RECT {
+    RECT { left: x, top: y, right: x + w, bottom: y + h }
+}
+
+impl Shared {
+    fn view<T: Interface>(&self) -> Option<T> {
+        unsafe { self.eb.GetCurrentView() }.ok()
+    }
+    /// Go there, or to the first folder above that opens. Every try is further up, so it comes to an end.
+    fn open(&self, i: IShellItem, pick: Option<IShellItem>) {
+        let mut next = Some((i, pick));
+        while let Some((i, pick)) = next {
+            self.aim.replace(Some((i.clone(), pick)));
+            // An empty list fails here, one that shows something says so later.
+            match unsafe { self.eb.BrowseToObject(&i, SBSP_ABSOLUTE) } {
+                Ok(()) => {
+                    let _ = unsafe { KillTimer(Some(self.ears.get()), RETRY) };
+                    return;
+                }
+                // It goes nowhere while it is still on the way, or in the middle of telling us something.
+                Err(e) if e.code() == HRESULT::from_win32(ERROR_BUSY.0) && self.view::<IShellView>().is_some() => {
+                    return self.soon(RETRY);
+                }
+                Err(_) => {}
+            }
+            next = above(&i).map(|up| (up, None));
+        }
+    }
+    fn retry(&self) {
+        let aim = self.aim.take();
+        if let Some((i, pick)) = aim {
+            self.open(i, pick);
+        }
+    }
+    fn aims_at(&self, i: &IShellItem) -> bool {
+        let aim = self.aim.borrow().as_ref().map(|a| a.0.clone());
+        aim.is_some_and(|a| same(&a, i))
+    }
+    fn arrived(&self, i: IShellItem) {
+        let pick = if self.aims_at(&i) { self.aim.take().and_then(|a| a.1) } else { None };
+        self.here.replace(Some(i.clone()));
+        // Windows has a view of its own for every folder.
+        self.show();
+        if let Some(p) = pick {
+            self.select(&p);
+        }
+        self.say(News::Moved);
+    }
+    fn failed(&self, i: IShellItem) {
+        // Without a view `open` is still trying. And a folder that was opened in the list itself leaves things as they are.
+        if self.view::<IShellView>().is_some() && self.aims_at(&i) {
+            if let Some(up) = above(&i) {
+                self.open(up, None);
+            }
+        }
+    }
+    fn select(&self, i: &IShellItem) {
+        let Some(v) = self.view::<IShellView>() else { return };
+        unsafe {
+            let Ok(p) = SHGetIDListFromObject(i) else { return };
+            // One that has gone since is not worth a word.
+            let _ = v.SelectItem(ILFindLastID(p), (SVSI_SELECT.0 | SVSI_DESELECTOTHERS.0 | SVSI_FOCUSED.0 | SVSI_ENSUREVISIBLE.0) as u32);
+            ILFree(Some(p));
+        }
+    }
+    fn show(&self) {
+        let (details, icon) = self.look.get();
+        let (mode, size) = if details { (FVM_DETAILS, 16) } else { (FVM_ICON, icon as i32) };
+        if let Some(v) = self.view::<IFolderView2>() {
+            // Some places have one view only.
+            let _ = unsafe { v.SetViewModeAndIconSize(mode, size) };
+        }
+    }
+    fn say(&self, n: News) {
+        // A panic cannot cross Windows: the program would end, and a copy with it.
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| (self.tell)(n)));
+    }
+    /// Something happened to a folder. If it was this one, or one above it, this one may be gone.
+    fn heard(&self, what: &IShellItem) {
+        let here = self.here.borrow().clone();
+        if here.is_some_and(|h| Path::new(&path(&h)).starts_with(path(what))) {
+            // Windows says everything several times over, so look once it has finished.
+            self.soon(LOOK);
+        }
+    }
+    fn look_around(&self) {
+        let here = self.here.borrow().clone();
+        if let Some(up) = here.filter(|h| parse(path(h).as_ref()).is_none()).and_then(|h| above(&h)) {
+            self.open(up, None);
+        }
+    }
+    fn soon(&self, what: usize) {
+        unsafe { SetTimer(Some(self.ears.get()), what, 50, None) };
+    }
+    /// Hear about the folders above. Only the one above knows that a folder is gone.
+    fn listen(&self, here: &IShellItem) {
+        const EVENTS: u32 = SHCNE_RMDIR.0 | SHCNE_RENAMEFOLDER.0 | SHCNE_DRIVEREMOVED.0 | SHCNE_MEDIAREMOVED.0 | SHCNE_UPDATEDIR.0;
+        self.deafen();
+        unsafe {
+            let all: Vec<_> = upwards(here).skip(1).filter_map(|i| SHGetIDListFromObject(&i).ok()).map(|pidl| SHChangeNotifyEntry { pidl, fRecursive: false.into() }).collect();
+            self.watch.set(SHChangeNotifyRegister(self.ears.get(), SHCNRF_InterruptLevel | SHCNRF_ShellLevel | SHCNRF_NewDelivery, EVENTS as i32, HEARD, all.len() as i32, all.as_ptr()));
+            all.iter().for_each(|e| ILFree(Some(e.pidl)));
+        }
+    }
+    fn deafen(&self) {
+        let n = self.watch.take();
+        if n != 0 {
+            let _ = unsafe { SHChangeNotifyDeregister(n) };
+        }
+    }
+    /// Hear what happens in a view.
+    fn link(self: &Rc<Self>, v: &IShellView) -> Result<()> {
+        self.unlink();
+        unsafe {
+            let all: IDispatch = v.GetItemObject(SVGIO_BACKGROUND)?;
+            let p = all.cast::<IConnectionPointContainer>()?.FindConnectionPoint(&DShellFolderViewEvents::IID)?;
+            let sink: DShellFolderViewEvents = Changes(Rc::downgrade(self)).into();
+            let n = p.Advise(&sink)?;
+            self.link.replace(Some((p, n)));
+        }
+        Ok(())
+    }
+    fn unlink(&self) {
+        if let Some((p, n)) = self.link.take() {
+            // The view may have let go first.
+            let _ = unsafe { p.Unadvise(n) };
+        }
+    }
+}
+
+impl Folder {
+    /// An empty list in a window of ours. `r` is x, y, width and height, in pixels of that window. It is dark only after `dark_lists(true)`.
+    pub fn new(parent: isize, r: [i32; 4], dark: bool, tell: impl Fn(News) + 'static) -> Result<Folder> {
+        unsafe {
+            let eb: IExplorerBrowser = CoCreateInstance(&ExplorerBrowser, None, CLSCTX_INPROC_SERVER)?;
+            // How a folder looks here is not to change how it looks in Explorer.
+            eb.SetOptions(EBO_NOBORDER | EBO_NOPERSISTVIEWSTATE)?;
+            let look = FOLDERSETTINGS { ViewMode: FVM_ICON.0 as u32, fFlags: (FWF_NOCLIENTEDGE.0 | FWF_NOHEADERINALLVIEWS.0) as u32 };
+            eb.Initialize(hwnd(parent), &rect(r), Some(&look))?;
+            let s = Shared {
+                eb,
+                ears: Default::default(),
+                tell: Box::new(tell),
+                dark,
+                look: Cell::new((false, 80)),
+                here: Default::default(),
+                aim: Default::default(),
+                link: Default::default(),
+                watch: Default::default(),
+            };
+            // From here on, leaving takes everything apart.
+            let mut f = Folder { s: Rc::new(s), events: 0 };
+            let hi = GetModuleHandleW(None)?;
+            RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(ears), hInstance: hi.into(), lpszClassName: EARS, ..Default::default() });
+            let h = CreateWindowExW(Default::default(), EARS, None, Default::default(), 0, 0, 0, 0, Some(HWND_MESSAGE), None, Some(hi.into()), None)?;
+            f.s.ears.set(h);
+            SetWindowLongPtrW(h, GWLP_USERDATA, Rc::as_ptr(&f.s) as isize);
+            let on: IExplorerBrowserEvents = Events(Rc::downgrade(&f.s)).into();
+            f.events = f.s.eb.Advise(&on)?;
+            Ok(f)
+        }
+    }
+    /// What does not exist or does not open is replaced by the first folder above that does, and at last by "This PC".
+    pub fn go(&self, t: &Target) {
+        let (Target::Folder(p) | Target::Select(p)) = t else { return self.go_home() };
+        let mut found = Path::new(p).ancestors().filter(|p| !p.as_os_str().is_empty()).map(parse);
+        match (t, found.next().flatten()) {
+            (Target::Select(_), Some(i)) => match unsafe { i.GetParent() } {
+                Ok(up) => self.s.open(up, Some(i)),
+                Err(_) => self.s.open(i, None),
+            },
+            (_, Some(i)) => self.s.open(i, None),
+            _ => match found.flatten().next() {
+                Some(i) => self.s.open(i, None),
+                None => self.go_home(),
+            },
+        }
+    }
+    fn go_home(&self) {
+        if let Some(pc) = this_pc() {
+            self.s.open(pc, None);
+        }
+    }
+    pub fn go_to(&self, path: &str) {
+        self.go(&Target::Folder(path.into()));
+    }
+    pub fn back(&self) {
+        self.step(SBSP_NAVIGATEBACK);
+    }
+    pub fn forward(&self) {
+        self.step(SBSP_NAVIGATEFORWARD);
+    }
+    /// The folder that was left is selected.
+    pub fn up(&self) {
+        self.step(SBSP_PARENT);
+    }
+    fn step(&self, how: u32) {
+        // Fails where there is nothing in that direction.
+        let _ = unsafe { self.s.eb.BrowseToIDList(std::ptr::null(), how) };
+    }
+    /// From the top down to the open folder. The desktop, which is above everything, is left out.
+    pub fn trail(&self) -> Vec<Step> {
+        let here = self.s.here.borrow().clone();
+        let mut v: Vec<_> = here.iter().flat_map(upwards).map(|i| Step { name: name(&i, SIGDN_NORMALDISPLAY), path: path(&i) }).collect();
+        if v.len() > 1 {
+            v.pop();
+        }
+        v.reverse();
+        v
+    }
+    /// How many things there are, and how many of them are selected.
+    pub fn counts(&self) -> (u32, u32) {
+        let Some(v) = self.s.view::<IFolderView2>() else { return (0, 0) };
+        let n = |which| unsafe { v.ItemCount(which) }.unwrap_or(0) as u32;
+        (n(SVGIO_ALLVIEW), n(SVGIO_SELECTION))
+    }
+    pub fn place(&self, r: [i32; 4]) {
+        let _ = unsafe { self.s.eb.SetRect(None, rect(r)) };
+    }
+    /// With details, or as icons of this size.
+    pub fn view(&self, details: bool, icon: u32) {
+        self.s.look.set((details, icon));
+        self.s.show();
+    }
+    /// Whether the list used a key. If not, it is for whoever asks.
+    pub fn key(&self, m: &MSG) -> bool {
+        if !(WM_KEYFIRST..=WM_KEYLAST).contains(&m.message) {
+            return false;
+        }
+        let Ok(list) = self.s.eb.cast::<IInputObject>() else { return false };
+        // Not through the wrapper, which takes the `S_FALSE` of a key that was not used for a success.
+        unsafe { (list.vtable().TranslateAcceleratorIO)(list.as_raw(), m) == S_OK }
+    }
+    /// The same as dropping it.
+    pub fn close(self) {}
+}
+impl Drop for Folder {
+    fn drop(&mut self) {
+        self.s.unlink();
+        self.s.deafen();
+        unsafe {
+            // Nothing can be done about any of these any more.
+            let _ = self.s.eb.Unadvise(self.events);
+            let _ = self.s.eb.Destroy();
+            let _ = DestroyWindow(self.s.ears.get());
+        }
+    }
+}
+
+const EARS: PCWSTR = w!("Smooth.Folder");
+const HEARD: u32 = WM_APP;
+const RETRY: usize = 1;
+const LOOK: usize = 2;
+/// Windows can say what happens to folders only to a window.
+unsafe extern "system" fn ears(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+    unsafe {
+        let s = GetWindowLongPtrW(h, GWLP_USERDATA) as *const Shared;
+        if s.is_null() || !matches!(m, HEARD | WM_TIMER) {
+            return DefWindowProcW(h, m, w, l);
+        }
+        // Held, in case the folder is closed meanwhile.
+        Rc::increment_strong_count(s);
+        let s = Rc::from_raw(s);
+        if m == WM_TIMER {
+            // Once is enough.
+            let _ = KillTimer(Some(h), w.0);
+            match w.0 {
+                RETRY => s.retry(),
+                _ => s.look_around(),
+            }
+            return LRESULT(0);
+        }
+        let mut what: *mut *mut ITEMIDLIST = std::ptr::null_mut();
+        let lock = SHChangeNotification_Lock(HANDLE(w.0 as _), l.0 as u32, Some(&mut what), None);
+        if !lock.is_invalid() {
+            let i = if (*what).is_null() { None } else { SHCreateItemFromIDList::<IShellItem>(*what).ok() };
+            let _ = SHChangeNotification_Unlock(lock);
+            if let Some(i) = i {
+                s.heard(&i);
+            }
+        }
+        LRESULT(0)
+    }
+}
+
+#[implement(IExplorerBrowserEvents)]
+struct Events(Weak<Shared>);
+impl IExplorerBrowserEvents_Impl for Events_Impl {
+    fn OnNavigationPending(&self, _: *const ITEMIDLIST) -> Result<()> {
+        Ok(())
+    }
+    fn OnViewCreated(&self, v: Ref<IShellView>) -> Result<()> {
+        let Some((s, v)) = self.0.upgrade().zip(v.as_ref()) else { return Ok(()) };
+        if s.dark {
+            darken(v);
+        }
+        // Not every place has a view that says what happens in it.
+        let _ = s.link(v);
+        Ok(())
+    }
+    fn OnNavigationComplete(&self, p: *const ITEMIDLIST) -> Result<()> {
+        let i: IShellItem = unsafe { SHCreateItemFromIDList(p) }?;
+        if let Some(s) = self.0.upgrade() {
+            s.listen(&i);
+            s.arrived(i);
+        }
+        Ok(())
+    }
+    fn OnNavigationFailed(&self, p: *const ITEMIDLIST) -> Result<()> {
+        let i: IShellItem = unsafe { SHCreateItemFromIDList(p) }?;
+        if let Some(s) = self.0.upgrade() {
+            s.failed(i);
+        }
+        Ok(())
+    }
+}
+/// Light text on black, which the glass behind shows through.
+fn darken(v: &IShellView) {
+    unsafe extern "system" fn each(h: HWND, _: LPARAM) -> BOOL {
+        crate::backdrop::darken(h);
+        true.into()
+    }
+    unsafe {
+        if let Ok(p) = v.cast::<IVisualProperties>() {
+            let _ = p.SetColor(VPCF_BACKGROUND, COLORREF(0));
+            let _ = p.SetColor(VPCF_TEXT, COLORREF(0xf6f6f6));
+        }
+        if let Ok(h) = v.GetWindow() {
+            crate::backdrop::darken(h);
+            let _ = EnumChildWindows(Some(h), Some(each), LPARAM(0));
+        }
+    }
+}
+
+#[implement(DShellFolderViewEvents)]
+struct Changes(Weak<Shared>);
+impl DShellFolderViewEvents_Impl for Changes_Impl {}
+impl IDispatch_Impl for Changes_Impl {
+    fn GetTypeInfoCount(&self) -> Result<u32> {
+        Ok(0)
+    }
+    fn GetTypeInfo(&self, _: u32, _: u32) -> Result<ITypeInfo> {
+        Err(E_NOTIMPL.into())
+    }
+    fn GetIDsOfNames(&self, _: *const GUID, _: *const PCWSTR, _: u32, _: u32, _: *mut i32) -> Result<()> {
+        Err(E_NOTIMPL.into())
+    }
+    fn Invoke(&self, id: i32, _: *const GUID, _: u32, _: DISPATCH_FLAGS, _: *const DISPPARAMS, _: *mut VARIANT, _: *mut EXCEPINFO, _: *mut u32) -> Result<()> {
+        if let (DISPID_SELECTIONCHANGED | DISPID_FILELISTENUMDONE | DISPID_CONTENTSCHANGED, Some(s)) = (id as u32, self.0.upgrade()) {
+            s.say(News::Changed);
+        }
+        Ok(())
+    }
+}
+
+/// The operations on files that this process has begun. A copy lives in threads of ours and would end with them, halfway.
+pub struct Work(&'static AtomicI32);
+impl Work {
+    /// To be called once, on the thread of the lists and before the first of them.
+    pub fn watch() -> Work {
+        let (process, thread) = (counted(), counted());
+        unsafe {
+            SHSetInstanceExplorer(process.1.as_ref());
+            // Without this one the list copies on our thread, and the window stands still until it is done. Its count says
+            // nothing: files waiting on the clipboard are in it too.
+            let _ = SHSetThreadRef(thread.1.as_ref());
+        }
+        // Never released: Windows may reach for them until the very end.
+        std::mem::forget((process.1, thread.1));
+        Work(process.0)
+    }
+    /// Comes back when all of them have ended. They may need the messages of this thread.
+    pub fn wait(self) {
+        let mut m = MSG::default();
+        let mut seen = Instant::now();
+        loop {
+            if self.0.load(Acquire) > 1 || operating() {
+                seen = Instant::now();
+            } else if seen.elapsed() > QUIET {
+                break;
+            }
+            unsafe {
+                // Nobody says when they end.
+                MsgWaitForMultipleObjectsEx(None, 100, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+                while PeekMessageW(&mut m, None, 0, 0, PM_REMOVE).as_bool() {
+                    let _ = TranslateMessage(&m);
+                    DispatchMessageW(&m);
+                }
+            }
+        }
+        // What was copied here can still be pasted elsewhere.
+        let _ = unsafe { OleFlushClipboard() };
+    }
+}
+/// Windows is supposed to hold on to the object of `SHSetInstanceExplorer` while it works on files, but copying does not (seen in
+/// build 26300). What does tell is the window with the progress, which is there, seen or not, from 20 ms after the command until the
+/// last file is done. This is how long there must be none.
+const QUIET: Duration = Duration::from_secs(3);
+
+fn operating() -> bool {
+    let (mut h, mut pid) = (None, 0);
+    unsafe {
+        while let Ok(w) = FindWindowExW(None, h, w!("OperationStatusWindow"), None) {
+            GetWindowThreadProcessId(w, Some(&mut pid));
+            if pid == std::process::id() {
+                return true;
+            }
+            h = Some(w);
+        }
+    }
+    false
+}
+/// An object that does nothing but count who holds it.
+fn counted() -> (&'static AtomicI32, Option<IUnknown>) {
+    let (count, mut o): (&AtomicI32, _) = (Box::leak(Default::default()), None);
+    // Fails only without memory, and then nothing is counted.
+    let _ = unsafe { SHCreateThreadRef(count.as_ptr(), &mut o) };
+    (count, o)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::clipboard::{self, Clip};
+    use crate::util::{id, monitors};
+    use std::io::{Read, Seek, SeekFrom, Write};
+    use std::path::PathBuf;
+    use windows::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
+    use windows::Win32::System::DataExchange::CountClipboardFormats;
+    use windows::Win32::System::Ole::{OleInitialize, OleSetClipboard};
+    use windows::Win32::UI::Input::KeyboardAndMouse::*;
+
+    /// A folder of our own, gone at the end however the test ends.
+    struct Temp(PathBuf);
+    impl Temp {
+        fn new(name: &str) -> Temp {
+            let p = std::env::temp_dir().join(format!("smooth-{name}-{}", std::process::id()));
+            std::fs::create_dir(&p).unwrap();
+            Temp(p)
+        }
+    }
+    impl Drop for Temp {
+        fn drop(&mut self) {
+            // A copy that a failed test left behind still holds its file.
+            let t = Instant::now();
+            while std::fs::remove_dir_all(&self.0).is_err() && self.0.exists() && t.elapsed() < Duration::from_secs(60) {
+                pump();
+            }
+        }
+    }
+
+    /// A window nobody sees, on the second screen if there is one.
+    struct Host(isize);
+    impl Host {
+        fn new() -> Host {
+            unsafe { OleInitialize(None).unwrap() };
+            let m = monitors();
+            let m = m.get(1).unwrap_or(&m[0]);
+            Host(id(unsafe { CreateWindowExW(WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW, w!("Static"), None, WS_POPUP, m.x + 100, m.y + 100, 900, 600, None, None, None, None) }.unwrap()))
+        }
+    }
+    impl Drop for Host {
+        fn drop(&mut self) {
+            let _ = unsafe { DestroyWindow(hwnd(self.0)) };
+        }
+    }
+
+    fn pump() {
+        let mut m = MSG::default();
+        while unsafe { PeekMessageW(&mut m, None, 0, 0, PM_REMOVE) }.as_bool() {
+            unsafe {
+                let _ = TranslateMessage(&m);
+                DispatchMessageW(&m);
+            }
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    fn until(what: &str, done: impl Fn() -> bool) {
+        let t = Instant::now();
+        while !done() {
+            assert!(t.elapsed() < Duration::from_secs(5), "{what}");
+            pump();
+        }
+    }
+    fn text(p: &Path) -> String {
+        p.to_str().unwrap().into()
+    }
+    fn at(f: &Folder) -> String {
+        f.trail().pop().map(|s| s.path).unwrap_or_default()
+    }
+    const THIS_PC: &str = "::{20D04FE0-3AEA-1069-A2D8-08002B30309D}";
+
+    /// What a click in the menu of the list does.
+    fn order(f: &Folder, on: _SVGIO, verb: PCSTR) {
+        unsafe {
+            let v = f.s.view::<IShellView>().unwrap();
+            let menu: IContextMenu = v.GetItemObject(on).unwrap();
+            let h = CreatePopupMenu().unwrap();
+            menu.QueryContextMenu(h, 0, 1, 0x7fff, CMF_NORMAL).unwrap();
+            let what = CMINVOKECOMMANDINFO { cbSize: size_of::<CMINVOKECOMMANDINFO>() as u32, hwnd: v.GetWindow().unwrap(), lpVerb: verb, nShow: SW_SHOWNOACTIVATE.0, ..Default::default() };
+            let done = menu.InvokeCommand(&what);
+            DestroyMenu(h).unwrap();
+            done.unwrap();
+        }
+    }
+    /// Whether the list takes a key pressed in the window that has the keyboard.
+    fn press(f: &Folder, k: VIRTUAL_KEY) -> bool {
+        f.key(&MSG { hwnd: unsafe { GetFocus() }, message: WM_KEYDOWN, wParam: WPARAM(k.0 as usize), lParam: LPARAM(1), ..Default::default() })
+    }
+    fn focused() -> (String, String) {
+        let (mut class, mut words) = ([0; 64], [0; 64]);
+        unsafe {
+            let h = GetFocus();
+            GetClassNameW(h, &mut class);
+            SendMessageW(h, WM_GETTEXT, Some(WPARAM(words.len())), Some(LPARAM(words.as_mut_ptr() as isize)));
+        }
+        (crate::util::text(&class), crate::util::text(&words))
+    }
+
+    /// What the user had copied, put back at the end.
+    struct Clipboard(isize, Option<Clip>);
+    impl Clipboard {
+        fn keep(owner: isize) -> Clipboard {
+            let c = clipboard::read(owner);
+            assert!(c.is_some() || unsafe { CountClipboardFormats() } == 0, "what is on the clipboard could not be put back");
+            Clipboard(owner, c)
+        }
+    }
+    impl Drop for Clipboard {
+        fn drop(&mut self) {
+            let back = || match &self.1 {
+                Some(c) => clipboard::write(self.0, c),
+                None => unsafe { OleSetClipboard(None) }.is_ok(),
+            };
+            let t = Instant::now();
+            while !back() && t.elapsed() < Duration::from_secs(5) {
+                pump();
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "needs a desktop"]
+    fn a_real_folder() {
+        let (host, temp) = (Host::new(), Temp::new("folder"));
+        let (base, sub) = (temp.0.join("base"), temp.0.join("base").join("sub"));
+        let fill = || {
+            std::fs::create_dir_all(&sub).unwrap();
+            std::fs::write(base.join("a.txt"), "a").unwrap();
+            std::fs::write(base.join("b.txt"), "b").unwrap();
+        };
+        fill();
+        let news = Rc::new(Cell::new((0, 0)));
+        let n = news.clone();
+        let f = Folder::new(host.0, [0, 0, 800, 500], false, move |x| {
+            let (moved, changed) = n.get();
+            n.set(if x == News::Moved { (moved + 1, changed) } else { (moved, changed + 1) });
+        })
+        .unwrap();
+
+        f.go(&Target::Folder(text(&base)));
+        until("opens", || f.counts() == (3, 0));
+        assert_eq!(f.trail().last().map(|s| (s.name.clone(), s.path.clone())), Some(("base".into(), text(&base))));
+        until("says so", || news.get().0 == 1 && news.get().1 > 0);
+
+        f.go(&Target::Select(text(&base.join("a.txt"))));
+        until("selects", || f.counts() == (3, 1));
+
+        // What others do to the folder is announced, and so is a selection.
+        let before = news.get().1;
+        std::fs::write(base.join("c.txt"), "c").unwrap();
+        until("grows", || f.counts() == (4, 1) && news.get().1 > before);
+        std::fs::remove_file(base.join("c.txt")).unwrap();
+        until("shrinks", || f.counts().0 == 3);
+
+        f.go_to(&text(&sub));
+        until("goes in", || at(&f) == text(&sub));
+        f.back();
+        until("goes back", || at(&f) == text(&base) && f.counts().0 == 3);
+        f.forward();
+        until("goes forward", || at(&f) == text(&sub));
+        f.go(&Target::Select(text(&base.join("a.txt"))));
+        until("selects on arrival", || at(&f) == text(&base) && f.counts() == (3, 1));
+        f.up();
+        until("goes up", || at(&f) == text(&temp.0));
+
+        // The folder goes away while it is open, by itself and with the one above.
+        f.go_to(&text(&base));
+        until("is back", || at(&f) == text(&base) && f.counts().0 == 3);
+        std::fs::remove_dir_all(&base).unwrap();
+        until("leaves a folder that is gone", || at(&f) == text(&temp.0) && f.counts().0 == 0);
+        fill();
+        f.go_to(&text(&base));
+        until("is back again", || at(&f) == text(&base));
+        std::fs::rename(&base, temp.0.join("other")).unwrap();
+        until("leaves a folder that has another name", || at(&f) == text(&temp.0));
+        fill();
+        f.go_to(&text(&sub));
+        until("is in the inner one", || at(&f) == text(&sub));
+        std::fs::remove_dir_all(&base).unwrap();
+        until("leaves both", || at(&f) == text(&temp.0));
+
+        // What cannot be opened leads to the folder above, from a list that shows something and from an empty one.
+        fill();
+        for t in [Target::Folder(text(&base.join("a.txt"))), Target::Select(text(&base.join("none.txt"))), Target::Folder(text(&base.join("no").join("way")))] {
+            f.go_to(&text(&sub));
+            until("is inside", || at(&f) == text(&sub));
+            f.go(&t);
+            until("goes above", || at(&f) == text(&base));
+            let new = Folder::new(host.0, [0, 0, 800, 500], false, |_| ()).unwrap();
+            new.go(&t);
+            until("goes above at once", || at(&new) == text(&base) && new.counts().0 == 3);
+        }
+
+        // Places that are not on a disk.
+        for place in ["::{645FF040-5081-101B-9F08-00AA002F954E}", THIS_PC] {
+            f.go_to(place);
+            until(place, || at(&f) == place);
+            f.go_to(&text(&temp.0));
+            until("leaves it", || at(&f) == text(&temp.0));
+            f.back();
+            until("goes back to it", || at(&f) == place);
+        }
+        f.close();
+
+        let f = Folder::new(host.0, [0, 0, 800, 500], false, |_| ()).unwrap();
+        f.go(&Target::Folder(r"Z:\non-esiste".into()));
+        until("falls back", || at(&f) == THIS_PC && f.counts().0 > 0);
+    }
+
+    #[test]
+    #[ignore = "needs a desktop"]
+    fn a_name_is_typed_in_the_list() {
+        let (host, temp) = (Host::new(), Temp::new("name"));
+        std::fs::write(temp.0.join("one.txt"), "1").unwrap();
+        // A name can only be typed where it is seen.
+        let _ = unsafe { ShowWindow(hwnd(host.0), SW_SHOWNOACTIVATE) };
+        let f = Folder::new(host.0, [0, 0, 800, 500], false, |_| ()).unwrap();
+        f.go(&Target::Select(text(&temp.0.join("one.txt"))));
+        until("selects", || f.counts() == (1, 1) && focused().0 == "DirectUIHWND");
+        assert!(!press(&f, VK_SPACE), "a key that means nothing to the list is not taken");
+
+        unsafe { f.s.view::<IFolderView2>().unwrap().DoRename() }.unwrap();
+        until("asks for a name", || focused() == ("Edit".into(), "one.txt".into()));
+        assert!(press(&f, VK_BACK));
+        until("loses the marked part", || focused() == ("Edit".into(), ".txt".into()));
+        assert!(press(&f, VK_LEFT) && at(&f) == text(&temp.0));
+        assert!(press(&f, VK_ESCAPE));
+        until("leaves the name", || focused().0 == "DirectUIHWND");
+        assert!(temp.0.join("one.txt").exists());
+        assert!(press(&f, VK_BACK));
+        until("goes up", || at(&f) == text(temp.0.parent().unwrap()));
+    }
+
+    #[test]
+    #[ignore = "needs a desktop and 4 GB, and uses the clipboard"]
+    fn a_copy_outlives_its_window() {
+        let (host, temp) = (Host::new(), Temp::new("copy"));
+        let _clipboard = Clipboard::keep(host.0);
+        let mut free = 0;
+        unsafe { GetDiskFreeSpaceExW(&HSTRING::from(temp.0.as_path()), Some(&mut free), None, None) }.unwrap();
+        assert!(free > 6 << 30, "not enough room");
+        let (from, to) = (temp.0.join("from"), temp.0.join("to"));
+        std::fs::create_dir(&from).unwrap();
+        std::fs::create_dir(&to).unwrap();
+        // Windows gives the copy its full size at once, so the end has to be told from nothing.
+        let mut f = std::fs::File::create(from.join("big.bin")).unwrap();
+        f.seek(SeekFrom::Start((2 << 30) - 4)).unwrap();
+        f.write_all(b"last").unwrap();
+        drop(f);
+        let whole = || {
+            let mut end = [0; 4];
+            std::fs::File::open(to.join("big.bin")).and_then(|mut f| f.seek(SeekFrom::End(-4)).and_then(|_| f.read_exact(&mut end))).is_ok_and(|_| &end == b"last")
+        };
+
+        let work = Work::watch();
+        let f = Folder::new(host.0, [0, 0, 800, 500], false, |_| ()).unwrap();
+        f.go(&Target::Select(text(&from.join("big.bin"))));
+        until("selects", || f.counts() == (1, 1));
+        order(&f, SVGIO_SELECTION, s!("copy"));
+        f.go_to(&text(&to));
+        until("opens", || at(&f) == text(&to));
+        // Windows has only just begun when the window goes.
+        order(&f, SVGIO_BACKGROUND, s!("paste"));
+        f.close();
+        assert!(!whole(), "the copy was over before the window closed");
+        work.wait();
+        assert_eq!(std::fs::metadata(to.join("big.bin")).unwrap().len(), 2 << 30);
+        assert!(whole());
+    }
+}
