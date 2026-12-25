@@ -1,0 +1,952 @@
+//! The window for folders. Every one is a process of its own: what is copied there goes on whatever becomes of the bar, and what
+//! breaks there breaks alone. The other half of this file is how the bar speaks to these windows.
+use crate::app::file;
+use crate::state::{Act, FilesAct, State, What};
+use crate::surface::{Cx, Place, Surface};
+use crate::ui::{g, Ctx};
+use crate::views::{files::HEAD, topic};
+use smooth_compose::parts::Lens;
+use smooth_compose::{Backdrop, Gfx, GlassStyle, Shape};
+use smooth_core::color::{rgb, Color, Palette};
+use smooth_core::config::{Config, Glass};
+use smooth_core::files::{parts, placed, target, Prefs, Target};
+use smooth_core::i18n::tr;
+use smooth_core::{rect, store};
+use smooth_motion::Motion;
+use smooth_platform::folder::{Folder, News, Step, Work};
+use smooth_platform::util::{self, hwnd, id};
+use smooth_platform::{backdrop, places, stats, wallpaper, wins};
+use std::cell::{Cell, RefCell};
+use std::path::PathBuf;
+use std::process::Command;
+use std::rc::Rc;
+use std::sync::atomic::{AtomicIsize, Ordering::SeqCst};
+use std::sync::mpsc::{channel, Receiver, Sender};
+use std::sync::{Arc, OnceLock};
+use std::time::{Duration, Instant};
+use windows::core::*;
+use windows::Win32::Foundation::*;
+use windows::Win32::Graphics::Dwm::*;
+use windows::Win32::Graphics::Gdi::*;
+use windows::Win32::System::DataExchange::COPYDATASTRUCT;
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::Ole::OleInitialize;
+use windows::Win32::System::WinRT::Composition::ICompositorDesktopInterop;
+use windows::Win32::UI::HiDpi::*;
+use windows::Win32::UI::Input::KeyboardAndMouse::*;
+use windows::Win32::UI::WindowsAndMessaging::*;
+use windows::UI::Composition::Desktop::DesktopWindowTarget;
+
+const CLASS: PCWSTR = w!("SmoothFiles");
+/// Whose window it is: a copy with other data is another program.
+const HOME: PCWSTR = w!("SmoothHome");
+/// The list has something to say.
+const NEWS: u32 = WM_APP + 1;
+/// A thread has.
+const LATE: u32 = WM_APP + 2;
+/// Timers.
+const TICK: usize = 1;
+const LOOK: usize = 2;
+/// What Windows calls "This PC".
+const THIS_PC: &str = "::{20D04FE0-3AEA-1069-A2D8-08002B30309D}";
+
+/// What was found out on other threads.
+enum Late {
+    Places([Option<(String, String)>; 6]),
+    Drives(Vec<stats::Disk>, Vec<char>),
+    Accent(Color),
+}
+#[derive(Clone)]
+struct Mail {
+    tx: Sender<Late>,
+    /// The window, once there is one.
+    to: Arc<AtomicIsize>,
+}
+impl Mail {
+    fn send(&self, l: Late) {
+        let _ = self.tx.send(l);
+        post(self.to.load(SeqCst), LATE);
+    }
+    /// How much room there is may take a sleeping disk seconds.
+    fn drives(&self) {
+        let me = self.clone();
+        util::thread("drives", move || me.send(Late::Drives(stats::disks(), places::remote())));
+    }
+}
+fn post(h: isize, m: u32) {
+    if h != 0 {
+        let _ = unsafe { PostMessageW(Some(hwnd(h)), m, WPARAM(0), LPARAM(0)) };
+    }
+}
+
+/// All that is seen of the window, except for the list.
+struct Face {
+    gfx: Rc<Gfx>,
+    st: State,
+    motion: Motion,
+    lens: Lens,
+    style: GlassStyle,
+    surface: Surface,
+    scale: f32,
+    /// In units of the interface.
+    size: (f32, f32),
+    /// Without round corners.
+    flat: bool,
+    /// The pointer, what is under it, and what was pressed there.
+    at: Option<(f32, f32)>,
+    on: Option<Place>,
+    down: Option<(Place, FilesAct)>,
+    _target: DesktopWindowTarget,
+}
+
+/// The size of things on the screen the window is on.
+fn scale(h: isize, st: &State) -> f32 {
+    unsafe { GetDpiForWindow(hwnd(h)) as f32 / 96.0 * st.cfg.general.size.factor() }
+}
+fn client(h: isize) -> (i32, i32) {
+    let mut r = RECT::default();
+    let _ = unsafe { GetClientRect(hwnd(h), &mut r) };
+    (r.right, r.bottom)
+}
+/// Colours and glass. Through a dark list one can see, so then the whole window is glass of Windows; a light one is a sheet that
+/// nothing shines through.
+fn dress(h: isize, st: &mut State) -> (Motion, Backdrop) {
+    let motion = crate::app::look(st);
+    if !backdrop::dark_lists(st.pal.dark) && st.pal.dark {
+        // A light list in a dark window hurts the eyes.
+        st.pal = Palette::new(false, st.pal.accent, st.cfg.look.tint);
+    }
+    let dark = st.pal.dark;
+    let sheer = st.look.transparency && st.cfg.look.glass != Glass::Solid && !places::high_contrast();
+    let set = |what, v: i32| {
+        let _ = unsafe { DwmSetWindowAttribute(hwnd(h), what, &v as *const _ as _, 4) };
+    };
+    // Whichever kind of glass is asked for last is the one that is there, so first the other one goes.
+    set(DWMWA_USE_HOSTBACKDROPBRUSH, 0);
+    let clear = sheer && dark && backdrop::acrylic(h, Some(st.pal.tint.1.alpha(0.784)));
+    if !clear {
+        backdrop::acrylic(h, None);
+        set(DWMWA_USE_HOSTBACKDROPBRUSH, 1);
+    }
+    set(DWMWA_USE_IMMERSIVE_DARK_MODE, dark as i32);
+    set(DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND.0);
+    st.files.solid = !clear;
+    let b = match sheer {
+        _ if clear => Backdrop::Behind,
+        true if util::win11() => Backdrop::Live,
+        _ => Backdrop::Solid,
+    };
+    (motion, b)
+}
+
+impl Face {
+    fn new(h: isize, mut st: State) -> Result<Face> {
+        let gfx = Gfx::new()?;
+        let (motion, b) = dress(h, &mut st);
+        let scale = scale(h, &st);
+        let (pw, ph) = client(h);
+        let size = (pw as f32 / scale, ph as f32 / scale);
+        // Below the windows inside this one, so the list lies on top.
+        let target = unsafe { gfx.compositor.cast::<ICompositorDesktopInterop>()?.CreateDesktopWindowTarget(hwnd(h), false)? };
+        let root = gfx.compositor.CreateContainerVisual()?;
+        target.SetRoot(&root)?;
+        let (style, lens) = (GlassStyle::new(&gfx, b, scale, 0.0)?, Lens::new(&gfx)?);
+        let cx = Cx { gfx: &gfx, st: &st, motion, ctx: Ctx { apps: 0, monitor: 0, w: size.0, h: size.1 }, scale, lens: &lens };
+        let surface = Surface::new(&cx, &style, (pw as f32, ph as f32), &What::Files, rect(0.0, 0.0, size.0, size.1), (0.0, 0.0))?;
+        root.Children()?.InsertAtTop(&surface.glass.root)?;
+        surface.glass.show()?;
+        Ok(Face { gfx, st, motion, lens, style, surface, scale, size, flat: false, at: None, on: None, down: None, _target: target })
+    }
+    fn with<R>(&mut self, f: impl FnOnce(&Cx, &mut Surface, &GlassStyle) -> R) -> R {
+        let cx = Cx { gfx: &self.gfx, st: &self.st, motion: self.motion, ctx: Ctx { apps: 0, monitor: 0, w: self.size.0, h: self.size.1 }, scale: self.scale, lens: &self.lens };
+        f(&cx, &mut self.surface, &self.style)
+    }
+    fn paint(&mut self) {
+        let ((w, h), flat) = (self.size, self.flat);
+        let done = self.with(|cx, s, _| {
+            s.glass.resize_overlay(w * cx.scale, h * cx.scale)?;
+            s.update(cx, &What::Files, rect(0.0, 0.0, w, h), topic::VIEW, None)?;
+            let to = s.glass.target();
+            s.glass.move_to(Shape { radius: if flat { 0.0 } else { to.radius }, ..to }, None)
+        });
+        if done.is_err() {
+            self.recover();
+        }
+        self.hover(true);
+    }
+    /// The graphics card may have been taken away or replaced.
+    fn recover(&mut self) {
+        if self.gfx.recover() {
+            self.restyle(self.style.backdrop.clone());
+        }
+    }
+    fn restyle(&mut self, b: Backdrop) {
+        if let Ok(s) = GlassStyle::new(&self.gfx, b, self.scale, 0.0) {
+            self.style = s;
+        }
+        let _ = self.with(|cx, s, style| s.redo(cx, style));
+    }
+    /// The pointer is there, in pixels of the window.
+    fn point(&mut self, at: Option<(i32, i32)>) {
+        self.at = at.map(|(x, y)| (x as f32 / self.scale, y as f32 / self.scale));
+        self.hover(false);
+    }
+    fn hover(&mut self, again: bool) {
+        let on = self.at.and_then(|(x, y)| self.surface.page.hit(x, y));
+        if self.on != on || again && on.is_some() {
+            self.on = on;
+            let _ = self.with(|cx, s, _| s.page.hover(cx, on));
+        }
+    }
+    fn act(&self, p: Place) -> Option<FilesAct> {
+        match &self.surface.page.spot(p)?.act {
+            Act::Files(a) => Some(a.clone()),
+            _ => None,
+        }
+    }
+    fn press(&mut self) {
+        self.down = self.on.and_then(|p| Some((p, self.act(p)?)));
+        if let Some((p, _)) = self.down {
+            let at = self.at;
+            let _ = self.with(|cx, s, _| s.page.press(cx, p, at));
+        }
+    }
+    /// What was clicked, if the pointer is still there.
+    fn release(&mut self) -> Option<FilesAct> {
+        let (p, a) = self.down.take()?;
+        let _ = self.with(|cx, s, _| s.page.press(cx, p, None));
+        (self.on.and_then(|p| self.act(p)) == Some(a.clone())).then_some(a)
+    }
+}
+
+struct Win {
+    h: isize,
+    face: RefCell<Face>,
+    folder: RefCell<Option<Rc<Folder>>>,
+    /// The folders down to the open one.
+    trail: RefCell<Vec<Step>>,
+    mail: Mail,
+    late: Receiver<Late>,
+    /// Whether the list has spoken since it was last asked, and whether it is somewhere else now.
+    spoke: Cell<bool>,
+    moved: Cell<bool>,
+    /// The list has to be made again, in other colours.
+    anew: Cell<bool>,
+    watched: Cell<bool>,
+    closed: Cell<bool>,
+    icon: u32,
+}
+thread_local!(static WIN: RefCell<Option<Rc<Win>>> = const { RefCell::new(None) });
+fn win() -> Option<Rc<Win>> {
+    WIN.with(|w| w.try_borrow().ok().and_then(|w| w.clone()))
+}
+
+// Windows calls the window procedure in the middle of our own calls: nothing may stay borrowed while Windows is asked for something.
+impl Win {
+    fn folder(&self) -> Option<Rc<Folder>> {
+        self.folder.borrow().clone()
+    }
+    fn here(&self) -> String {
+        self.trail.borrow().last().map(|s| s.path.clone()).unwrap_or_default()
+    }
+    /// The place for the list, in pixels.
+    fn room(&self) -> [i32; 4] {
+        let f = self.face.borrow();
+        let r = crate::surface::px(parts(f.size.0, f.size.1).list, f.scale);
+        [r.x, r.y, r.w, r.h].map(|v| v as i32)
+    }
+    /// Make the list, and send it there.
+    fn fill(self: &Rc<Self>, to: &Target) -> Result<()> {
+        drop(self.folder.take());
+        let (dark, details) = {
+            let f = self.face.borrow();
+            (f.st.pal.dark, f.st.files.details)
+        };
+        let me = Rc::downgrade(self);
+        let f = Rc::new(Folder::new(self.h, self.room(), dark, move |n| {
+            if let Some(w) = me.upgrade() {
+                w.told(n);
+            }
+        })?);
+        self.folder.replace(Some(f.clone()));
+        f.view(details, self.icon);
+        f.go(to);
+        Ok(())
+    }
+    /// Said from inside the list, sometimes hundreds of times in a row.
+    fn told(&self, n: News) {
+        if n == News::Moved {
+            self.moved.set(true);
+        }
+        if !self.spoke.replace(true) {
+            post(self.h, NEWS);
+        }
+    }
+    fn news(&self) {
+        self.spoke.set(false);
+        let Some(folder) = self.folder() else { return };
+        let moved = self.moved.take();
+        let trail = moved.then(|| folder.trail());
+        let (count, selected) = folder.counts();
+        let mut title = None;
+        {
+            let mut f = self.face.borrow_mut();
+            let v = &mut f.st.files;
+            if !moved && (v.count, v.selected) == (count, selected) {
+                return;
+            }
+            (v.count, v.selected) = (count, selected);
+            if let Some(t) = trail {
+                v.trail = t.iter().map(|s| s.name.clone()).collect();
+                v.here = t.last().map(|s| s.path.clone()).unwrap_or_default();
+                title = v.trail.last().cloned();
+                self.trail.replace(t);
+            }
+            f.paint();
+        }
+        if let Some(t) = title {
+            let _ = unsafe { SetWindowTextW(hwnd(self.h), &HSTRING::from(t)) };
+            // The list that had the keyboard is gone.
+            self.focus();
+        }
+        self.tick();
+    }
+    fn focus(&self) {
+        if unsafe { GetForegroundWindow() } == hwnd(self.h) {
+            if let Some(f) = self.folder() {
+                f.focus();
+            }
+        }
+    }
+    /// Take in what the threads found. Whether the places were among it.
+    fn learn(&self, first: Option<Late>) -> bool {
+        let mut had = false;
+        let mut f = self.face.borrow_mut();
+        let mut again = false;
+        for l in first.into_iter().chain(self.late.try_iter()) {
+            let st = &mut f.st;
+            match l {
+                Late::Places(p) => {
+                    had = true;
+                    let glyphs = [g::DESKTOP, g::DOWNLOAD, g::FILE, g::PICTURE, g::MUSIC, g::VIDEO];
+                    st.files.places = p.into_iter().zip(glyphs).filter_map(|(p, g)| p.map(|(name, path)| (name, g, path))).collect();
+                }
+                Late::Drives(d, _) if d == st.stats.disks && !d.is_empty() => continue,
+                Late::Drives(d, r) => (st.stats.disks, st.files.remote) = (d, r),
+                Late::Accent(a) => {
+                    st.accent = a;
+                    let (motion, b) = dress(self.h, st);
+                    f.motion = motion;
+                    f.restyle(b);
+                }
+            }
+            again = true;
+        }
+        if again {
+            f.paint();
+        }
+        had
+    }
+    /// Follow the size of the window.
+    fn fit(&self) {
+        let (w, h) = client(self.h);
+        if w == 0 || h == 0 {
+            return;
+        }
+        let full = unsafe { IsZoomed(hwnd(self.h)) }.as_bool();
+        let flat = full || unsafe { IsWindowArranged(hwnd(self.h)) }.as_bool() || !util::win11();
+        {
+            let mut f = self.face.borrow_mut();
+            f.scale = scale(self.h, &f.st);
+            f.size = (w as f32 / f.scale, h as f32 / f.scale);
+            f.flat = flat;
+            f.st.files.full = full;
+            f.paint();
+        }
+        if let Some(f) = self.folder() {
+            f.place(self.room());
+        }
+        self.tick();
+    }
+    /// The settings of Smooth or of Windows are others now.
+    fn look(&self, accent: Option<Color>) {
+        let (cfg, look) = (Config::load(&file("config.toml")), util::system_look());
+        {
+            let mut f = self.face.borrow_mut();
+            let was = f.st.pal.dark;
+            (f.st.cfg, f.st.look) = (cfg, look);
+            f.st.accent = accent.unwrap_or(f.st.accent);
+            let (motion, b) = dress(self.h, &mut f.st);
+            (f.motion, f.scale) = (motion, scale(self.h, &f.st));
+            f.restyle(b);
+            if f.st.pal.dark != was {
+                self.anew.set(true);
+            }
+        }
+        self.fit();
+    }
+    /// When something has to be taken away after its animation.
+    fn tick(&self) {
+        let now = Instant::now();
+        let next = self.face.borrow_mut().surface.tick(now);
+        if let Some(t) = next {
+            unsafe { SetTimer(Some(hwnd(self.h)), TICK, t.saturating_duration_since(now).as_millis() as u32 + 1, None) };
+        }
+    }
+    fn act(self: &Rc<Self>, a: FilesAct) {
+        let Some(f) = self.folder() else { return };
+        let h = hwnd(self.h);
+        let stays = !matches!(a, FilesAct::Min | FilesAct::Close);
+        match a {
+            FilesAct::Back => f.back(),
+            FilesAct::Forward => f.forward(),
+            FilesAct::Up => f.up(),
+            FilesAct::Crumb(i) => {
+                let to = self.trail.borrow().get(i).map(|s| s.path.clone());
+                if let Some(p) = to {
+                    f.go_to(&p);
+                }
+            }
+            FilesAct::Place(p) => f.go_to(&p),
+            FilesAct::Details(on) => {
+                {
+                    let mut face = self.face.borrow_mut();
+                    face.st.files.details = on;
+                    face.paint();
+                }
+                f.view(on, self.icon);
+                self.tick();
+            }
+            FilesAct::Explorer => {
+                let p = self.here();
+                util::thread("explorer", move || explorer(&Target::Folder(p)));
+            }
+            FilesAct::Min => drop(unsafe { ShowWindow(h, SW_MINIMIZE) }),
+            FilesAct::Max => drop(unsafe { ShowWindow(h, if IsZoomed(h).as_bool() { SW_RESTORE } else { SW_MAXIMIZE }) }),
+            FilesAct::Close => post(self.h, WM_CLOSE),
+        }
+        if stays {
+            self.focus();
+        }
+    }
+    /// Keys, before they go where they were typed. The list comes first.
+    fn key(self: &Rc<Self>, m: &MSG) -> bool {
+        let Some(f) = self.folder() else { return false };
+        if f.key(m) {
+            return true;
+        }
+        let h = hwnd(self.h);
+        // Not while a name is typed, nor in a window that asks something.
+        if m.hwnd != h && !unsafe { IsChild(h, m.hwnd) }.as_bool() || wins::class(m.hwnd) == "Edit" {
+            return false;
+        }
+        let held = |k: VIRTUAL_KEY| unsafe { GetKeyState(k.0 as i32) } < 0;
+        let k = VIRTUAL_KEY(m.wParam.0 as u16);
+        match m.message {
+            WM_SYSKEYDOWN if m.lParam.0 >> 29 & 1 == 1 => match k {
+                VK_LEFT => f.back(),
+                VK_RIGHT => f.forward(),
+                VK_UP => f.up(),
+                VK_F4 => post(self.h, WM_CLOSE),
+                _ => return false,
+            },
+            WM_KEYDOWN if k == VK_BACK => f.up(),
+            WM_KEYDOWN if held(VK_CONTROL) && !held(VK_MENU) && !held(VK_SHIFT) => match k {
+                VK_N => spawn(&Target::Folder(self.here()), Some(self.face.borrow().st.accent)),
+                VK_W => post(self.h, WM_CLOSE),
+                _ => return false,
+            },
+            _ => return false,
+        }
+        true
+    }
+    fn keep(&self) {
+        let path = file("files.json");
+        let mut p: Prefs = store::load(&path);
+        p.details = self.face.borrow().st.files.details;
+        p.full = unsafe { IsZoomed(hwnd(self.h)) }.as_bool();
+        p.place = places::normal(self.h).or(p.place);
+        let _ = store::save(&path, &p);
+    }
+    /// The window goes; the process stays until everything that was begun here is done.
+    fn close(&self) -> bool {
+        // One of its windows is asking something.
+        if self.closed.get() || !unsafe { IsWindowEnabled(hwnd(self.h)) }.as_bool() {
+            return false;
+        }
+        self.closed.set(true);
+        self.keep();
+        unsafe {
+            // An open menu would hold everything up.
+            let _ = EndMenu();
+            let _ = ShowWindow(hwnd(self.h), SW_HIDE);
+            PostQuitMessage(0);
+        }
+        true
+    }
+    /// Another Smooth asks for something. Come to the front if this window has it.
+    fn asked(&self, d: &COPYDATASTRUCT) -> bool {
+        if self.closed.get() || d.lpData.is_null() || !matches!(d.dwData, SHOW | SELECT) {
+            return false;
+        }
+        let text = unsafe { std::slice::from_raw_parts(d.lpData as *const u8, d.cbData as usize) };
+        let Ok(p) = std::str::from_utf8(text) else { return false };
+        let plain = |p: &str| p.trim_end_matches('\\').to_lowercase();
+        let folder = if d.dwData == SHOW { Some(p.as_ref()) } else { std::path::Path::new(p).parent() };
+        if folder.and_then(|f| f.to_str()).is_none_or(|f| plain(f) != plain(&self.here())) {
+            return false;
+        }
+        if d.dwData == SELECT {
+            if let Some(f) = self.folder() {
+                f.go(&Target::Select(p.into()));
+            }
+        }
+        unsafe {
+            if IsIconic(hwnd(self.h)).as_bool() {
+                let _ = ShowWindow(hwnd(self.h), SW_RESTORE);
+            }
+            if !hands_off() {
+                let _ = SetForegroundWindow(GetLastActivePopup(hwnd(self.h)));
+            }
+        }
+        true
+    }
+
+    fn hear(self: &Rc<Self>, m: u32, w: WPARAM, l: LPARAM) -> Option<isize> {
+        let h = hwnd(self.h);
+        let (x, y) = ((l.0 & 0xffff) as i16 as i32, (l.0 >> 16 & 0xffff) as i16 as i32);
+        match m {
+            WM_NCHITTEST => return Some(self.part(x, y) as isize),
+            WM_SIZE if w.0 as u32 != SIZE_MINIMIZED => self.fit(),
+            WM_DPICHANGED => {
+                let r = unsafe { *(l.0 as *const RECT) };
+                let _ = unsafe { SetWindowPos(h, None, r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOZORDER | SWP_NOACTIVATE) };
+                self.fit();
+            }
+            WM_GETMINMAXINFO => {
+                let k = self.face.borrow().scale;
+                unsafe { (*(l.0 as *mut MINMAXINFO)).ptMinTrackSize = POINT { x: (640.0 * k) as i32, y: (420.0 * k) as i32 } };
+            }
+            WM_MOUSEMOVE => {
+                if !self.watched.replace(true) {
+                    let mut t = TRACKMOUSEEVENT { cbSize: size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: h, dwHoverTime: 0 };
+                    let _ = unsafe { TrackMouseEvent(&mut t) };
+                }
+                self.face.borrow_mut().point(Some((x, y)));
+            }
+            // WM_MOUSELEAVE
+            0x02A3 => {
+                self.watched.set(false);
+                self.face.borrow_mut().point(None);
+            }
+            WM_LBUTTONDOWN => {
+                {
+                    let mut f = self.face.borrow_mut();
+                    f.point(Some((x, y)));
+                    f.press();
+                }
+                unsafe { SetCapture(h) };
+                self.tick();
+            }
+            WM_LBUTTONUP => {
+                let a = {
+                    let mut f = self.face.borrow_mut();
+                    f.point(Some((x, y)));
+                    f.release()
+                };
+                let _ = unsafe { ReleaseCapture() };
+                self.tick();
+                if let Some(a) = a {
+                    self.act(a);
+                }
+            }
+            WM_CAPTURECHANGED => drop(self.face.borrow_mut().release()),
+            WM_APPCOMMAND => {
+                let f = self.folder()?;
+                // The side buttons of the mouse: APPCOMMAND_BROWSER_BACKWARD and _FORWARD.
+                match l.0 >> 16 & 0xfff {
+                    1 => f.back(),
+                    2 => f.forward(),
+                    _ => return None,
+                }
+                return Some(1);
+            }
+            WM_SETFOCUS => self.folder()?.focus(),
+            WM_ACTIVATE => {
+                if w.0 & 0xffff != WA_INACTIVE as usize {
+                    self.mail.drives();
+                }
+                return None;
+            }
+            WM_DEVICECHANGE => {
+                self.mail.drives();
+                return None;
+            }
+            // They come in crowds.
+            WM_SETTINGCHANGE => {
+                unsafe { SetTimer(Some(h), LOOK, 300, None) };
+                return None;
+            }
+            WM_TIMER => {
+                let _ = unsafe { KillTimer(Some(h), w.0) };
+                let sys = self.face.borrow().st.look;
+                match w.0 {
+                    TICK => self.tick(),
+                    LOOK if sys != util::system_look() || self.face.borrow().st.files.solid != self.face.borrow().solid() => self.look(None),
+                    _ => {}
+                }
+            }
+            WM_DISPLAYCHANGE => {
+                self.face.borrow_mut().recover();
+                return None;
+            }
+            NEWS => self.news(),
+            LATE => {
+                self.learn(None);
+                self.tick();
+            }
+            WM_COPYDATA => return Some(self.asked(unsafe { &*(l.0 as *const COPYDATASTRUCT) }) as isize),
+            WM_CLOSE => drop(self.close()),
+            WM_ENDSESSION if w.0 != 0 => self.keep(),
+            _ if m == called() => match w.0 {
+                TELL => self.look(Some(rgb(l.0 as u32 & 0xff_ffff))),
+                LEAVE => drop(self.close()),
+                RENEW if self.close() => spawn(&Target::Folder(self.here()), Some(self.face.borrow().st.accent)),
+                _ => {}
+            },
+            _ => return None,
+        }
+        Some(0)
+    }
+    /// Edges to pull at, a strip to take the window by, and the rest.
+    fn part(&self, x: i32, y: i32) -> u32 {
+        let h = hwnd(self.h);
+        let mut p = POINT { x, y };
+        let _ = unsafe { ScreenToClient(h, &mut p) };
+        let ((w, high), f) = (client(self.h), self.face.borrow());
+        let b = (6.0 * f.scale) as i32;
+        if !unsafe { IsZoomed(h) }.as_bool() {
+            match (p.x < b, p.x >= w - b, p.y < b, p.y >= high - b) {
+                (true, _, true, _) => return HTTOPLEFT,
+                (_, true, true, _) => return HTTOPRIGHT,
+                (true, _, _, true) => return HTBOTTOMLEFT,
+                (_, true, _, true) => return HTBOTTOMRIGHT,
+                (true, ..) => return HTLEFT,
+                (_, true, ..) => return HTRIGHT,
+                (_, _, true, _) => return HTTOP,
+                (.., true) => return HTBOTTOM,
+                _ => {}
+            }
+        }
+        let (x, y) = (p.x as f32 / f.scale, p.y as f32 / f.scale);
+        if y < HEAD && f.surface.page.hit(x, y).is_none() {
+            HTCAPTION
+        } else {
+            HTCLIENT
+        }
+    }
+}
+impl Face {
+    /// Whether nothing should shine through the window, as things are now.
+    fn solid(&self) -> bool {
+        !(self.st.pal.dark && self.st.look.transparency && self.st.cfg.look.glass != Glass::Solid && !places::high_contrast())
+    }
+}
+
+unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+    unsafe {
+        match m {
+            // All of the window is ours. One that fills the screen sticks out by its frame.
+            WM_NCCALCSIZE if w.0 != 0 => {
+                if IsZoomed(h).as_bool() {
+                    let r = &mut (*(l.0 as *mut NCCALCSIZE_PARAMS)).rgrc[0];
+                    let d = GetDpiForWindow(h);
+                    let b = GetSystemMetricsForDpi(SM_CXFRAME, d) + GetSystemMetricsForDpi(SM_CXPADDEDBORDER, d);
+                    (r.left, r.top, r.right, r.bottom) = (r.left + b, r.top + b, r.right - b, r.bottom - b);
+                }
+                return LRESULT(0);
+            }
+            // Or Windows draws its old frame over ours.
+            WM_NCACTIVATE => return DefWindowProcW(h, m, w, LPARAM(-1)),
+            // Black without any opacity, which lets the glass be seen.
+            WM_PAINT => {
+                let mut p = PAINTSTRUCT::default();
+                let dc = BeginPaint(h, &mut p);
+                FillRect(dc, &p.rcPaint, HBRUSH(GetStockObject(BLACK_BRUSH).0));
+                let _ = EndPaint(h, &p);
+                return LRESULT(0);
+            }
+            WM_ERASEBKGND => return LRESULT(1),
+            _ => {}
+        }
+        // A panic cannot cross Windows: the program would end, and a copy with it.
+        let r = std::panic::catch_unwind(|| win().filter(|w| w.h == id(h)).and_then(|me| me.hear(m, w, l)));
+        r.ok().flatten().map_or_else(|| DefWindowProcW(h, m, w, l), LRESULT)
+    }
+}
+
+fn hands_off() -> bool {
+    std::env::var_os("SMOOTH_TEST").is_some()
+}
+/// Where the window opens, and whether it fills the screen.
+fn place(p: &mut Prefs, size: f32) -> [i32; 4] {
+    let all = util::monitors();
+    let free: Vec<_> = all.iter().map(|m| places::free(m.id).unwrap_or([m.x, m.y, m.w, m.h])).collect();
+    let (x, y) = util::cursor();
+    let under = util::monitor_at(x, y);
+    // For trials: this screen, whatever is remembered.
+    let fixed = std::env::var("SMOOTH_SCREEN").ok().and_then(|s| s.parse::<usize>().ok()).filter(|n| *n < all.len());
+    let here = fixed.or_else(|| all.iter().position(|m| m.id == under)).unwrap_or(0);
+    let k = all.get(here).map_or(1.0, |m| m.scale) * size;
+    // Nowhere, so in the middle, but as large as things are on that screen.
+    let new = [i32::MAX, i32::MAX, (1180.0 * k) as i32, (740.0 * k) as i32];
+    p.place = p.place.filter(|_| fixed.is_none()).or(Some(new));
+    let mut r = placed(p, &free, here);
+    // Not exactly on top of another one.
+    let taken: Vec<_> = windows().into_iter().filter(|w| unsafe { IsWindowVisible(hwnd(w.0)) }.as_bool()).filter_map(|w| places::normal(w.0)).collect();
+    for _ in 0..10 {
+        if !taken.iter().any(|t| t[..2] == r[..2]) {
+            break;
+        }
+        let step = (30.0 * k) as i32;
+        r = placed(&Prefs { place: Some([r[0] + step, r[1] + step, r[2], r[3]]), ..p.clone() }, &free, here);
+    }
+    r
+}
+
+/// `--files`: show one folder, and stay until the window is closed and all is done.
+pub fn run(args: &[String]) {
+    // Before an update can give this file another name. And no folder is held on to by a program that merely started in it.
+    let _ = exe().parent().map(std::env::set_current_dir);
+    let (told, rest): (Vec<_>, Vec<_>) = args.iter().cloned().partition(|a| a.starts_with("--accent="));
+    let accent = told.first().and_then(|a| Color::parse(&a["--accent=".len()..]));
+    let to = target(&rest);
+    let Ok(_queue) = crate::render::queue().and_then(|q| unsafe { OleInitialize(None) }.map(|_| q)) else { return explorer(&to) };
+    let work = Work::watch();
+    if open_window(&to, accent).is_err() {
+        // One can always do with the window of Windows.
+        WIN.take();
+        return explorer(&to);
+    }
+    let mut m = MSG::default();
+    while unsafe { GetMessageW(&mut m, None, 0, 0) }.0 > 0 {
+        let Some(w) = win() else { break };
+        if !w.key(&m) {
+            unsafe {
+                let _ = TranslateMessage(&m);
+                DispatchMessageW(&m);
+            }
+        }
+        // Only here is it certain that the list is not in the middle of something.
+        if w.anew.take() {
+            let _ = w.fill(&Target::Folder(w.here()));
+        }
+    }
+    if let Some(w) = win() {
+        drop(w.folder.take());
+    }
+    // The window itself stays: progress windows belong to it.
+    work.wait();
+    // What is drawn has to go before the queue it is drawn with.
+    WIN.take();
+}
+
+fn open_window(to: &Target, accent: Option<Color>) -> Result<()> {
+    let (tx, late) = channel();
+    let mail = Mail { tx, to: Default::default() };
+    let m = mail.clone();
+    util::thread("places", move || m.send(Late::Places(places::known())));
+    mail.drives();
+    let cfg = Config::load(&file("config.toml"));
+    if accent.is_none() && Color::parse(&cfg.look.accent).is_none() {
+        let (m, (x, y)) = (mail.clone(), util::cursor());
+        util::thread("wallpaper", move || {
+            if let Some(a) = smooth_core::color::accent(&wallpaper::pixels(&wallpaper::current(x, y), 320, 180).rgba()) {
+                m.send(Late::Accent(a));
+            }
+        });
+    }
+    let mut st = State::new(cfg, util::system_look());
+    st.accent = accent.unwrap_or(st.accent);
+    let mut p: Prefs = store::load(&file("files.json"));
+    st.files.details = p.details;
+    let [x, y, w, h] = place(&mut p, st.cfg.general.size.factor());
+    crate::app::look(&mut st);
+    let icon = p.icon.clamp(32, 256);
+    unsafe {
+        let hi = GetModuleHandleW(None)?;
+        RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(proc), hInstance: hi.into(), lpszClassName: CLASS, hCursor: LoadCursorW(None, IDC_ARROW)?, ..Default::default() });
+        // With a menu of its own Windows would draw its buttons too.
+        let style = (WS_OVERLAPPEDWINDOW & !WS_SYSMENU) | WS_CLIPCHILDREN;
+        let win = CreateWindowExW(Default::default(), CLASS, &HSTRING::from(tr("Folders")), style, x, y, w, h, None, None, Some(hi.into()), None)?;
+        let made = (|| {
+            SetPropW(win, HOME, Some(HANDLE(home() as _)))?;
+            places::dress(id(win));
+            // The frame as we want it, before anything is measured.
+            SetWindowPos(win, None, 0, 0, 0, 0, SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE)?;
+            let me = Rc::new(Win {
+                h: id(win),
+                face: RefCell::new(Face::new(id(win), st)?),
+                folder: Default::default(),
+                trail: Default::default(),
+                mail,
+                late,
+                spoke: Default::default(),
+                moved: Default::default(),
+                anew: Default::default(),
+                watched: Default::default(),
+                closed: Default::default(),
+                icon,
+            });
+            WIN.set(Some(me.clone()));
+            me.mail.to.store(me.h, SeqCst);
+            me.fill(to)?;
+            // With the places from the start, if Windows does not take too long.
+            let until = Instant::now() + Duration::from_millis(150);
+            while let Ok(l) = me.late.recv_timeout(until.saturating_duration_since(Instant::now())) {
+                if me.learn(Some(l)) {
+                    break;
+                }
+            }
+            let _ = ShowWindow(
+                win,
+                if hands_off() {
+                    SW_SHOWNOACTIVATE
+                } else if p.full {
+                    SW_SHOWMAXIMIZED
+                } else {
+                    SW_SHOW
+                },
+            );
+            if !hands_off() {
+                let _ = SetForegroundWindow(win);
+            }
+            Ok(())
+        })();
+        if made.is_err() {
+            WIN.take();
+            let _ = DestroyWindow(win);
+        }
+        made
+    }
+}
+
+// How the bar and these windows speak.
+
+/// What a message to all of them asks for.
+const TELL: usize = 1;
+const LEAVE: usize = 2;
+const RENEW: usize = 3;
+/// What one of them is asked with a path.
+const SHOW: usize = 0x5346_0001;
+const SELECT: usize = 0x5346_0002;
+
+fn called() -> u32 {
+    static ID: OnceLock<u32> = OnceLock::new();
+    *ID.get_or_init(|| unsafe { RegisterWindowMessageW(w!("SmoothFilesCall")) })
+}
+/// This program, under the name it was started with.
+fn exe() -> PathBuf {
+    static EXE: OnceLock<PathBuf> = OnceLock::new();
+    EXE.get_or_init(|| std::env::current_exe().unwrap_or_default()).clone()
+}
+fn home() -> isize {
+    number(&util::data_dir().to_string_lossy())
+}
+/// A folder as a number, the same in every version. Never 0.
+fn number(dir: &str) -> isize {
+    (dir.to_lowercase().bytes().fold(0xcbf2_9ce4_8422_2325u64, |n, b| (n ^ b as u64).wrapping_mul(0x100_0000_01b3)) | 1) as isize
+}
+/// Our windows and their processes, those too that are closed but not done.
+fn windows() -> Vec<(isize, u32)> {
+    let (mut v, mut last) = (vec![], None);
+    unsafe {
+        while let Ok(h) = FindWindowExW(None, last, CLASS, None) {
+            last = Some(h);
+            if GetPropW(h, HOME).0 as isize == home() {
+                let mut pid = 0;
+                GetWindowThreadProcessId(h, Some(&mut pid));
+                v.push((id(h), pid));
+            }
+        }
+    }
+    v
+}
+fn call_all(what: usize, l: isize) -> Vec<u32> {
+    let all = windows();
+    for (h, _) in &all {
+        let _ = unsafe { PostMessageW(Some(hwnd(*h)), called(), WPARAM(what), LPARAM(l)) };
+    }
+    all.into_iter().map(|w| w.1).collect()
+}
+fn ask(h: isize, what: usize, path: &str) -> bool {
+    let d = COPYDATASTRUCT { dwData: what, cbData: path.len() as u32, lpData: path.as_ptr() as _ };
+    let mut yes = 0;
+    unsafe {
+        // One that does not answer must not hold up the others.
+        SendMessageTimeoutW(hwnd(h), WM_COPYDATA, WPARAM(0), LPARAM(&d as *const _ as isize), SMTO_ABORTIFHUNG, 200, Some(&mut yes));
+    }
+    yes == 1
+}
+fn spawn(t: &Target, accent: Option<Color>) {
+    let mut c = Command::new(exe());
+    c.arg("--files").args(accent.map(|a| format!("--accent={}", a.hex())));
+    match t {
+        Target::ThisPc => {}
+        Target::Folder(p) => drop(c.arg(p)),
+        Target::Select(p) => drop(c.args(["--select", p])),
+    }
+    if c.spawn().is_err() {
+        explorer(t);
+    }
+}
+/// The same in the window of Windows.
+fn explorer(t: &Target) {
+    match t {
+        Target::ThisPc => drop(util::run("explorer.exe", THIS_PC, false)),
+        Target::Folder(p) => drop(util::run("explorer.exe", &format!("\"{p}\""), false)),
+        Target::Select(p) => util::reveal(p),
+    }
+}
+
+/// Bring the window forward that shows this already, or open one. Not on the thread of the interface: every window is asked.
+pub fn open(t: &Target, accent: Color) {
+    let (what, path) = match t {
+        Target::ThisPc => (SHOW, THIS_PC),
+        Target::Folder(p) => (SHOW, p.as_str()),
+        Target::Select(p) => (SELECT, p.as_str()),
+    };
+    if !hands_off() {
+        util::earn_foreground();
+        wins::let_forward();
+    }
+    let seen = windows().into_iter().filter(|w| unsafe { IsWindowVisible(hwnd(w.0)) }.as_bool());
+    if !seen.into_iter().any(|w| ask(w.0, what, path)) {
+        spawn(t, Some(accent));
+    }
+}
+/// The settings were changed, or the wallpaper.
+pub fn tell_look(accent: Color) {
+    let n = u32::from_str_radix(&accent.hex()[1..], 16).unwrap_or_default();
+    call_all(TELL, n as isize);
+}
+/// Close all of them. `false` if one is still at work after a while.
+pub fn leave() -> bool {
+    let until = Instant::now() + Duration::from_secs(15);
+    call_all(LEAVE, 0).into_iter().all(|pid| crate::guard::ended(pid, until.saturating_duration_since(Instant::now())))
+}
+/// Close all of them, and open the same folders with the program that is there now.
+pub fn renew() {
+    call_all(RENEW, 0);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    /// An old window must be found by a newer program.
+    #[test]
+    fn the_number_of_a_home_stays_the_same() {
+        assert_eq!(number(r"C:\Users\A\Smooth"), number(r"c:\users\a\smooth"));
+        assert_eq!(number("a"), 0xaf63_dc4c_8601_ec8du64 as isize);
+    }
+}

@@ -226,6 +226,34 @@ pub fn file(name: &str) -> PathBuf {
     util::data_dir().join(name)
 }
 
+/// Everything about how it looks: language, colours, motion.
+pub fn look(st: &mut State) -> Motion {
+    let (cfg, sys) = (&st.cfg, st.look);
+    smooth_core::i18n::set(match cfg.general.language {
+        Lang::Auto => sys.lang,
+        Lang::En => Tongue::En,
+        Lang::Pl => Tongue::Pl,
+        Lang::It => Tongue::It,
+    });
+    let dark = match cfg.look.theme {
+        Theme::Dark => true,
+        Theme::Light => false,
+        Theme::Auto => sys.dark,
+    };
+    let accent = Color::parse(&cfg.look.accent).unwrap_or(st.accent);
+    let motion = Motion {
+        style: if cfg.look.style == MotionStyle::Calm { Style::Calm } else { Style::Springy },
+        speed: match cfg.look.speed {
+            MotionSpeed::Relaxed => Speed::Relaxed,
+            MotionSpeed::Normal => Speed::Normal,
+            MotionSpeed::Snappy => Speed::Snappy,
+        },
+        reduced: !sys.animations,
+    };
+    st.pal = Palette::new(dark, accent, cfg.look.tint);
+    motion
+}
+
 impl App {
     pub fn new(run: Run) -> Result<App> {
         let _ = std::fs::create_dir_all(util::data_dir());
@@ -1068,31 +1096,8 @@ impl App {
 
     // The desktop around.
 
-    /// Everything about how it looks: language, colours, motion.
     pub fn look(&mut self) {
-        let (cfg, sys) = (&self.st.cfg, self.st.look);
-        smooth_core::i18n::set(match cfg.general.language {
-            Lang::Auto => sys.lang,
-            Lang::En => Tongue::En,
-            Lang::Pl => Tongue::Pl,
-            Lang::It => Tongue::It,
-        });
-        let dark = match cfg.look.theme {
-            Theme::Dark => true,
-            Theme::Light => false,
-            Theme::Auto => sys.dark,
-        };
-        let accent = Color::parse(&cfg.look.accent).unwrap_or(self.st.accent);
-        self.motion = Motion {
-            style: if cfg.look.style == MotionStyle::Calm { Style::Calm } else { Style::Springy },
-            speed: match cfg.look.speed {
-                MotionSpeed::Relaxed => Speed::Relaxed,
-                MotionSpeed::Normal => Speed::Normal,
-                MotionSpeed::Snappy => Speed::Snappy,
-            },
-            reduced: !sys.animations,
-        };
-        self.st.pal = Palette::new(dark, accent, cfg.look.tint);
+        self.motion = look(&mut self.st);
     }
     /// Without transparency in Windows there is nothing to blur.
     fn solid(&self) -> bool {

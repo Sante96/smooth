@@ -3,6 +3,7 @@ mod acts;
 mod app;
 mod clips;
 mod drop;
+mod files;
 mod guard;
 mod icons;
 mod input;
@@ -32,6 +33,8 @@ const HELP: &str = "smooth [option]
   --try         start beside the Windows taskbar: nothing is hidden, no keys are taken
   --quit        end the running copy
   --restore     bring the Windows taskbar back
+  --files [folder | --select file]
+                show a folder in a window of its own
   --install     copy to your programs, with a shortcut
   --uninstall   remove that copy
   --version";
@@ -74,6 +77,10 @@ fn main() {
                 guard::ended(pid, Duration::from_secs(10));
             }
         }
+        "--files" => {
+            note_crashes();
+            files::run(&args[1..]);
+        }
         "--install" => end(install::install()),
         "--uninstall" => end(install::uninstall()),
         "--claude-statusline" => install::claude_line(),
@@ -84,6 +91,16 @@ fn main() {
             std::process::exit(2);
         }
     }
+}
+
+/// What went wrong is written down for whoever wants to look into it.
+fn note_crashes() {
+    let before = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |p| {
+        let text = format!("{} {}\n{p}\n{}\n", smooth_core::APP, env!("CARGO_PKG_VERSION"), std::backtrace::Backtrace::force_capture());
+        let _ = std::fs::write(util::data_dir().join("crash.txt"), text);
+        before(p);
+    }));
 }
 
 fn run(trial: bool) {
@@ -104,12 +121,7 @@ fn run(trial: bool) {
         taskbar::give_back(PATIENCE);
         guard::start();
     }
-    let before = std::panic::take_hook();
-    std::panic::set_hook(Box::new(move |p| {
-        let text = format!("{} {}\n{p}\n{}\n", smooth_core::APP, env!("CARGO_PKG_VERSION"), std::backtrace::Backtrace::force_capture());
-        let _ = std::fs::write(util::data_dir().join("crash.txt"), text);
-        before(p);
-    }));
+    note_crashes();
     match std::panic::catch_unwind(|| app::start(how)) {
         Ok(Ok(())) => {}
         Ok(Err(e)) => {

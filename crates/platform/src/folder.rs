@@ -376,6 +376,12 @@ impl Folder {
         self.s.look.set((details, icon));
         self.s.show();
     }
+    /// Give the list the keyboard.
+    pub fn focus(&self) {
+        if let Some(v) = self.s.view::<IShellView>() {
+            let _ = unsafe { v.UIActivate(SVUIA_ACTIVATE_FOCUS.0 as u32) };
+        }
+    }
     /// Whether the list used a key. If not, it is for whoever asks.
     pub fn key(&self, m: &MSG) -> bool {
         if !(WM_KEYFIRST..=WM_KEYLAST).contains(&m.message) {
