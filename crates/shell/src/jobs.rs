@@ -16,7 +16,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::SeqCst};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 use windows::Win32::Foundation::{LPARAM, WPARAM};
 use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
 
@@ -305,7 +305,7 @@ pub fn weather(link: &Link, t: &Town) {
     thread("weather", move || link.send(Msg::Weather(os::web::get(&url).ok().and_then(|j| feeds::weather(&j)))));
 }
 pub fn towns(link: &Link, name: &str) {
-    let lang = if smooth_core::i18n::polish() { "pl" } else { "en" };
+    let lang = smooth_core::i18n::tongue().code();
     let url = format!("https://geocoding-api.open-meteo.com/v1/search?count=6&language={lang}&name={}", smooth_core::search::encode(name));
     let link = link.clone();
     thread("towns", move || link.send(Msg::Towns(os::web::get(&url).map(|j| feeds::towns(&j)).unwrap_or_default())));
@@ -380,11 +380,16 @@ pub fn agents(link: &Link) {
     });
 }
 /// Reads the limits the tools left on this computer, and whatever else the settings name.
-pub fn limits(link: &Link, cfg: &smooth_core::config::Ai) {
+/// `ask`: programs may be started for it.
+pub fn limits(link: &Link, cfg: &smooth_core::config::Ai, ask: bool) {
     let (link, cfg) = (link.clone(), cfg.clone());
     thread("limits", move || {
         let f = claude_file();
         let mut all: Vec<Plan> = std::fs::read_to_string(&f).ok().and_then(|t| usage::claude(&t, age(&f)?)).into_iter().collect();
+        if crate::install::claude_ready() {
+            all.extend(std::fs::read_to_string(crate::install::claude_state()).ok().and_then(|t| usage::claude_kept(&t)));
+            all.extend(claude_told(ask));
+        }
         if cfg.codex {
             all.extend(codex());
         }
@@ -415,6 +420,20 @@ pub fn limits(link: &Link, cfg: &smooth_core::config::Ai) {
         });
         link.send(Msg::Limits(all, found));
     });
+}
+/// What Claude Code said last. It is asked again every five minutes while someone works with it, and every half an
+/// hour otherwise: the same limits count elsewhere too.
+fn claude_told(ask: bool) -> Option<Plan> {
+    static LAST: Mutex<(Option<SystemTime>, Option<Plan>)> = Mutex::new((None, None));
+    let mut last = LAST.lock().unwrap();
+    let since = last.0.map_or(u64::MAX, |t| t.elapsed().map_or(u64::MAX, |d| d.as_secs()));
+    if ask && (since >= 1800 || since >= 290 && crate::install::claude_used() > last.0) {
+        last.0 = Some(SystemTime::now());
+        if let Some(p) = crate::install::claude_ask() {
+            last.1 = Some(p);
+        }
+    }
+    last.1.clone()
 }
 /// A page, asked for at most every five minutes.
 fn fetched(url: &str) -> String {
@@ -452,12 +471,16 @@ fn codex() -> Option<Plan> {
     })
 }
 
-/// `screens`: the ones that need a blurred picture, as id, x, y, width, height.
-pub fn wallpaper(link: &Link, main: (i32, i32), screens: Vec<(isize, i32, i32, i32, i32)>) {
+/// `screens`: the ones that need a blurred picture, as id, x, y, width, height. With `now`, nothing happens unless
+/// another colour than that has taken over.
+pub fn wallpaper(link: &Link, main: (i32, i32), screens: Vec<(isize, i32, i32, i32, i32)>, now: Option<Color>) {
     let link = link.clone();
     thread("wallpaper", move || {
         let small = os::wallpaper::pixels(&os::wallpaper::current(main.0, main.1), 320, 180);
         let accent = smooth_core::color::accent(&small.rgba());
+        if now.is_some_and(|n| accent.is_none_or(|a| smooth_core::color::alike(a, n))) {
+            return;
+        }
         let blurred = screens
             .into_iter()
             .map(|(id, x, y, w, h)| {

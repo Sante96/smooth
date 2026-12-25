@@ -3,13 +3,14 @@
 use crate::win::{call, Call};
 use smooth_core::i18n::tr;
 use smooth_core::store::write_atomic;
+use smooth_core::usage::{self, Plan};
 use smooth_core::APP;
 use smooth_platform::{apps, taskbar, util};
-use std::io::{Read, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 use windows::core::{w, Error, HSTRING};
 use windows::Win32::Foundation::E_FAIL;
 use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
@@ -163,8 +164,59 @@ pub fn failed(e: &Error) {
 
 const FLAG: &str = "--claude-statusline";
 
+fn claude_dir() -> PathBuf {
+    std::env::var_os("CLAUDE_CONFIG_DIR").map(PathBuf::from).unwrap_or_else(|| folder("USERPROFILE", ".claude"))
+}
 fn claude_settings() -> PathBuf {
-    std::env::var_os("CLAUDE_CONFIG_DIR").map(PathBuf::from).unwrap_or_else(|| folder("USERPROFILE", ".claude")).join("settings.json")
+    claude_dir().join("settings.json")
+}
+/// When Claude Code last wrote down something of a conversation.
+pub fn claude_used() -> Option<SystemTime> {
+    let list = |d: PathBuf| std::fs::read_dir(d).into_iter().flatten().flatten();
+    list(claude_dir().join("projects")).flat_map(|p| list(p.path())).filter_map(|f| f.metadata().ok()?.modified().ok()).max()
+}
+/// The program itself: installed, or the one the extension of an editor brings along.
+fn claude_exe() -> PathBuf {
+    let own = folder("USERPROFILE", r".local\bin\claude.exe");
+    let brought = || {
+        let dir = std::fs::read_dir(folder("USERPROFILE", r".vscode\extensions")).ok()?;
+        let of_claude = dir.flatten().filter(|e| e.file_name().to_string_lossy().starts_with("anthropic.claude-code-"));
+        let exe = of_claude.map(|e| e.path().join(r"resources\native-binary\claude.exe")).filter(|p| p.is_file());
+        exe.max_by_key(|p| p.metadata().and_then(|m| m.modified()).ok())
+    };
+    if own.is_file() {
+        own
+    } else {
+        brought().unwrap_or("claude".into())
+    }
+}
+/// Ask it for the limits, the way its extension for editors does. It is gone again after a second or two.
+pub fn claude_ask() -> Option<Plan> {
+    let mut c = Command::new(claude_exe());
+    c.args(["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose"]);
+    // Nothing of the user's own setup has to start for this, and nothing stays behind.
+    c.args(["--safe-mode", "--strict-mcp-config", "--no-session-persistence"]);
+    c.current_dir(util::data_dir()).creation_flags(CREATE_NO_WINDOW.0);
+    let mut p = c.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?;
+    let (mut ask, answer) = (p.stdin.take()?, p.stdout.take()?);
+    let (done, wait) = std::sync::mpsc::channel::<()>();
+    util::thread("claude", move || {
+        let _ = wait.recv_timeout(Duration::from_secs(20));
+        let _ = p.kill();
+        let _ = p.wait();
+    });
+    let _ = writeln!(ask, "{}", usage::CLAUDE_ASK);
+    let mut lines = BufReader::new(answer).lines().map_while(Result::ok);
+    let plan = lines.find(|l| l.contains("control_response")).and_then(|l| usage::claude_answer(&l, util::now()));
+    // It ends by itself once nobody can ask any more.
+    drop(ask);
+    lines.for_each(drop);
+    let _ = done.send(());
+    plan
+}
+/// Where Claude Code keeps what it remembers.
+pub fn claude_state() -> PathBuf {
+    std::env::var_os("CLAUDE_CONFIG_DIR").map(PathBuf::from).unwrap_or_else(|| folder("USERPROFILE", "")).join(".claude.json")
 }
 /// The status line the user had before, which keeps working.
 fn earlier_line() -> PathBuf {

@@ -269,10 +269,14 @@ impl App {
         self.hide_tip();
         // Whoever has just called the bar is still looking for something, not pointing at it.
         let calling = self.revealed.is_some() && self.screens.iter().any(|s| self.at_edge(s));
-        let rest = if calling { 1000 } else { 450 };
         let windows = match &spot {
             Some((Act::App(id), _)) if matches!(hit, Some((_, Slot::Bar(_), _))) => self.st.tasks.iter().find(|t| t.id == *id).filter(|t| !t.windows.is_empty()).map(|t| t.id.clone()),
             _ => None,
+        };
+        let rest = match () {
+            _ if calling => 1000,
+            _ if windows.is_some() => 200,
+            _ => 450,
         };
         if self.soft {
             let over_it = matches!(hit, Some((_, s, _)) if s == Slot::Pop || matches!(s, Slot::Bar(i) if self.shown.panel.as_ref().is_some_and(|p| crate::overlay::grows_from(&p.what) == Some(i))));
@@ -583,7 +587,11 @@ impl App {
         let next = self.screens[n].bar.iter().filter(|b| b.0 != i && b.1.rect.cx() > x).min_by(|a, b| a.1.rect.x.total_cmp(&b.1.rect.x)).map(|b| b.0);
         let mut order = self.st.cfg.bar.order.clone();
         order.retain(|o| *o != i);
-        let at = next.and_then(|k| order.iter().position(|o| *o == k)).unwrap_or(order.len());
+        let mut at = next.and_then(|k| order.iter().position(|o| *o == k)).unwrap_or(order.len());
+        // Between the pill and its apps it would send the apps to the end of the screen.
+        if at > 0 && matches!(order.get(at - 1..=at), Some([Island::Pill, Island::Apps] | [Island::Apps, Island::Pill])) {
+            at = if x < self.screens[n].ctx.w / 2.0 { at - 1 } else { at + 1 };
+        }
         order.insert(at, i);
         if order != self.st.cfg.bar.order {
             self.set(|c| c.bar.order = order);
@@ -1042,11 +1050,7 @@ impl App {
             VK_UP | VK_DOWN => return self.go_switcher(if k == VK_UP { -1.0 } else { 1.0 }),
             VK_DELETE => {
                 if let Some(h) = self.st.switch.get(self.st.selected).copied() {
-                    wins::close(h);
-                    self.st.switch.retain(|x| *x != h);
-                    self.switch_all.retain(|x| *x != h);
-                    self.st.selected = self.st.selected.min(self.st.switch.len().saturating_sub(1));
-                    self.dirty |= topic::VIEW;
+                    self.close_window(h);
                 }
                 return;
             }
@@ -1068,14 +1072,24 @@ impl App {
         }
         self.filter_switcher();
     }
+    /// Close a window, and take it out of the switcher.
+    pub fn close_window(&mut self, h: isize) {
+        wins::close(h);
+        self.switch_all.retain(|x| *x != h);
+        self.st.selected = leave_out(&mut self.st.switch, h, self.st.selected);
+        self.dirty |= topic::VIEW;
+        self.after(Tick::Windows, 200);
+    }
     /// One row up or down.
     fn go_switcher(&mut self, dy: f32) {
         let Some((n, slot)) = self.front() else { return };
         let Some(s) = self.screens[n].surface(slot) else { return };
-        let Some(here) = s.page.out.spots.get(self.st.selected).map(|s| s.r) else { return };
-        let best = s.page.out.spots.iter().enumerate().filter(|(_, s)| (s.r.y - here.y) * dy > 1.0).min_by(|a, b| {
+        // Without the buttons that close them.
+        let tiles: Vec<Rect> = s.page.out.spots.iter().filter(|s| matches!(s.act, Act::Window(_))).map(|s| s.r).collect();
+        let Some(here) = tiles.get(self.st.selected) else { return };
+        let best = tiles.iter().enumerate().filter(|(_, r)| (r.y - here.y) * dy > 1.0).min_by(|a, b| {
             let d = |r: &Rect| (r.y - here.y).abs() * 10.0 + (r.cx() - here.cx()).abs();
-            d(&a.1.r).total_cmp(&d(&b.1.r))
+            d(a.1).total_cmp(&d(b.1))
         });
         if let Some((i, _)) = best {
             self.st.selected = i;
@@ -1184,9 +1198,27 @@ fn pointer_moved(origin: &mut Option<(i32, i32)>, at: (i32, i32)) -> bool {
     }
 }
 
+/// Take one out of a list. Returns where the chosen one is then, or whoever took its place.
+fn leave_out(list: &mut Vec<isize>, h: isize, chosen: usize) -> usize {
+    let before = list.iter().take(chosen).filter(|x| **x == h).count();
+    list.retain(|x| *x != h);
+    (chosen - before).min(list.len().saturating_sub(1))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn closing_a_window_keeps_the_chosen_one() {
+        let after = |h, chosen| {
+            let mut v = vec![10, 20, 30];
+            let at = leave_out(&mut v, h, chosen);
+            v[at]
+        };
+        assert_eq!((after(10, 1), after(30, 1)), (20, 20));
+        assert_eq!((after(20, 1), after(30, 2)), (30, 20));
+        assert_eq!(leave_out(&mut vec![10], 10, 0), 0);
+    }
 
     #[test]
     fn win_b_skips_controls_and_hidden_icons() {

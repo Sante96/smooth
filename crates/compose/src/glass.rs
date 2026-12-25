@@ -41,11 +41,13 @@ pub struct GlassStyle {
     pub backdrop: Backdrop,
     pub shadow: CompositionNineGridBrush,
     pub shadow_reach: f32,
+    /// How far what is under a menu is blurred.
+    pub frost: f32,
 }
 
 impl GlassStyle {
     pub fn new(gfx: &Rc<Gfx>, backdrop: Backdrop, scale: f32, strength: f32) -> Result<GlassStyle> {
-        let (reach, corner) = ((34.0 * scale).round(), (22.0 * scale).round());
+        let (reach, corner) = ((16.0 * scale).round(), (22.0 * scale).round());
         let inset = reach + corner;
         let n = (inset * 2.0) as u32 + 2;
         let px = shadow_pixels(n, reach, corner, strength);
@@ -55,7 +57,7 @@ impl GlassStyle {
         let nine = gfx.compositor.CreateNineGridBrush()?;
         nine.SetInsets(inset)?;
         nine.SetSource(layer.brush())?;
-        Ok(GlassStyle { backdrop, shadow: nine, shadow_reach: reach })
+        Ok(GlassStyle { backdrop, shadow: nine, shadow_reach: reach, frost: 20.0 * scale })
     }
 }
 
@@ -223,7 +225,7 @@ impl Glass {
             let live = matches!(s.backdrop, Backdrop::Live);
             if live {
                 let src = CompositionEffectSourceParameter::Create(h!("below"))?;
-                let brush = c.CreateEffectFactory(&Effect::blur(src.cast::<IGraphicsEffectSource>()?, s.shadow_reach * 0.6))?.CreateBrush()?;
+                let brush = c.CreateEffectFactory(&Effect::blur(src.cast::<IGraphicsEffectSource>()?, s.frost))?.CreateBrush()?;
                 brush.SetSourceParameter(h!("below"), &c.CreateBackdropBrush()?)?;
                 f.SetBrush(&brush)?;
             }
@@ -318,6 +320,10 @@ impl Glass {
         let [px, py, w, h, r] = [0, 1, 2, 3, 4].map(|i| v[i].target());
         let (ax, ay) = self.anchor.get();
         Shape { rect: rect(px - w * ax, py - h * ay, w, h), radius: r }
+    }
+    /// When it last set out for another shape.
+    pub fn start(&self) -> Option<Instant> {
+        self.values.borrow().iter().map(|v| v.start()).max()
     }
     pub fn settled(&self, now: Instant) -> bool {
         self.values.borrow().iter().all(|v| v.settled(now))

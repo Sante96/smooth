@@ -15,7 +15,7 @@ written in Rust, drawn by the compositor that Windows itself uses. No browser en
 **The bar** has one island per thing: apps, date and weather, memory, processor, disks, network, AI plan limits, GitHub
 activity, screen time, wallpaper. Drag islands and apps to reorder them. Icons grow under the pointer, windows show live
 previews that can be dragged to where the window should go, a program that wants you turns amber. It appears on every
-screen, at the bottom or at the top, and always in the middle, whatever is on it. It can hide by itself, always or only
+screen, at the bottom or at the top: the pill and the apps in the middle, the rest at both ends. It can hide by itself, always or only
 while a window reaches it: touch the edge of the screen and it comes out from under the pointer, spreading to both
 sides.
 
@@ -57,7 +57,7 @@ mode, colour picker, night light, and the icons other programs keep in the notif
 
 ![Light theme: weather, home panel and Start](docs/images/light.jpg)
 
-Colours follow the wallpaper. There is a dark and a light theme, English and Polish, keyboard control everywhere, names
+Colours follow the wallpaper, a live one from Wallpaper Engine too. There is a dark and a light theme, English, Polish and Italian, keyboard control everywhere, names
 and values for screen readers, and no movement when Windows is told to show no animations.
 
 | Keys | |
@@ -88,7 +88,7 @@ Replacing a part of the system is only acceptable if it can never leave you with
 
 ## Getting it
 
-Download `smooth.exe` from the [latest release](https://github.com/fursonek/smooth/releases/latest). It is one file:
+Download `smooth.exe` from the [latest release](https://github.com/Sante96/smooth/releases/latest). It is one file:
 
 ```
 smooth.exe --try        beside the Windows taskbar, no keys taken
@@ -132,7 +132,7 @@ else talks to the network only once you switch it on:
 
 | | |
 |---|---|
-| New versions | nothing about you or your computer, to [GitHub](https://github.com/fursonek/smooth/releases) |
+| New versions | nothing about you or your computer, to [GitHub](https://github.com/Sante96/smooth/releases) |
 | Weather | what you type to find your town, then its coordinates, to [Open-Meteo](https://open-meteo.com) |
 | GitHub activity | your public contributions page, once you enter a user name |
 | Calendars | the `.ics` addresses you add |
@@ -140,7 +140,7 @@ else talks to the network only once you switch it on:
 
 Login codes are found by looking at notifications on your computer, and stay there. The clipboard list, pictures included, is
 a folder on your computer and nothing else. It can be switched off, and leaves out what password managers mark as private. AI plan limits come from files T3 Code and Codex keep on your computer and from the
-status line of Claude Code, which you can connect in the settings; Smooth never signs in anywhere for them. The pictures of
+Claude Code on it, once you connect it in the settings: Smooth asks that program now and then, without a message and without seeing your login. Smooth never signs in anywhere for them. The pictures of
 people in notifications come from the list of notifications Windows keeps.
 
 ## Limits from anywhere
@@ -186,5 +186,7 @@ The film and the banner above are code too: see [`film`](film).
 
 The program is free software under the [GNU GPL, version 3](LICENSE). `motion`, `shapes` and `compose` can be used in anything, under
 MIT or Apache 2.0. Weather data by [Open-Meteo](https://open-meteo.com), CC BY 4.0.
+
+This is a fork of [fursonek/smooth](https://github.com/fursonek/smooth), where Smooth comes from.
 
 Smooth is an independent project, not affiliated with or endorsed by Microsoft. Windows is a trademark of Microsoft.

@@ -149,10 +149,31 @@ fn moment(v: &Value) -> Option<i64> {
 /// What Claude Code passes to a status line command on stdin.
 pub fn claude(json: &str, seen: i64) -> Option<Plan> {
     let v: Value = serde_json::from_str(json).ok()?;
-    let limits = v.get("rate_limits")?;
+    claude_plan(v.get("rate_limits")?, seen)
+}
+/// What it keeps for itself in `.claude.json`. In an editor there is no status line, only this, and it is written
+/// less often.
+pub fn claude_kept(json: &str) -> Option<Plan> {
+    let v: Value = serde_json::from_str(json).ok()?;
+    let kept = v.get("cachedUsageUtilization")?;
+    // Of whoever was signed in before.
+    if kept.get("accountUuid") != v.pointer("/oauthAccount/accountUuid") {
+        return None;
+    }
+    claude_plan(kept.get("utilization")?, moment(kept.get("fetchedAtMs")?)?)
+}
+/// The question about the limits, for its standard input. It is not a message, so it uses up nothing.
+pub const CLAUDE_ASK: &str = r#"{"type":"control_request","request_id":"limits","request":{"subtype":"get_usage","skip_behaviors":true}}"#;
+/// Its answer: one line of what comes back.
+pub fn claude_answer(line: &str, seen: i64) -> Option<Plan> {
+    let v: Value = serde_json::from_str(line).ok()?;
+    claude_plan(v.pointer("/response/response/rate_limits")?, seen)
+}
+fn claude_plan(limits: &Value, seen: i64) -> Option<Plan> {
     let win = |k: &str, length: i64| {
         let w = limits.get(k)?;
-        Some(Window { label: String::new(), used: num(w, &["used_percentage"])? as f32, resets_at: secs(num(w, &["resets_at"])?), length })
+        let used = num(w, &["used_percentage", "utilization_precise", "utilization"])? as f32;
+        Some(Window { label: String::new(), used, resets_at: w.get("resets_at").and_then(moment).unwrap_or(0), length })
     };
     let windows: Vec<_> = [win("five_hour", 5 * 3600), win("seven_day", 7 * DAY)].into_iter().flatten().collect();
     (!windows.is_empty()).then(|| Plan { id: "claude".into(), name: "Claude".into(), maker: "Claude".into(), windows, seen, spare: 0 })
@@ -261,6 +282,19 @@ mod tests {
         assert_eq!(p.windows, [win(34.0, 1000, 18000), win(58.5, 2000, 7 * DAY)]);
         assert_eq!(claude(r#"{"rate_limits":{}}"#, 0), None);
         assert_eq!(claude("nope", 0), None);
+        let kept = |who: &str| {
+            claude_kept(&format!(
+                r#"{{"oauthAccount":{{"accountUuid":"{who}"}},"cachedUsageUtilization":{{"accountUuid":"a","fetchedAtMs":1798229629500,"utilization":{{
+                "five_hour":{{"utilization":1,"utilization_precise":0.6,"resets_at":"2026-12-25T20:40:00+00:00"}},"seven_day":{{"utilization":33,"resets_at":null}},"seven_day_opus":null}}}}}}"#
+            ))
+        };
+        let p = kept("a").unwrap();
+        assert_eq!((p.id.as_str(), p.seen, p.windows.len()), ("claude", 1798229629, 2));
+        assert_eq!((p.windows[0].used, p.windows[0].resets_at, p.windows[1].used, p.windows[1].resets_at), (0.6, 1798231200, 33.0, 0));
+        assert_eq!(kept("b"), None, "another account");
+        let told = r#"{"type":"control_response","response":{"subtype":"success","request_id":"limits","response":{"rate_limits":{"five_hour":{"utilization_precise":3.7,"resets_at":"2026-12-25T20:40:00+00:00"},"seven_day":null}}}}"#;
+        assert_eq!(claude_answer(told, 7).map(|p| (p.seen, p.windows.len(), p.windows[0].used)), Some((7, 1, 3.7)));
+        assert_eq!(claude_answer(r#"{"type":"control_response","response":{"subtype":"error","error":"no"}}"#, 7), None);
     }
     #[test]
     fn reads_the_last_codex_line() {

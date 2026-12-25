@@ -101,6 +101,12 @@ pub fn accent(rgba: &[u8]) -> Option<Color> {
     Some(vivid(c))
 }
 
+/// Close enough that changing one for the other would only look restless.
+pub fn alike(a: Color, b: Color) -> bool {
+    let apart = (a.hsl().0 - b.hsl().0).abs();
+    apart.min(360.0 - apart) < 15.0
+}
+
 /// Same hue, in the range where it works as an accent on dark and light glass.
 pub fn vivid(c: Color) -> Color {
     let (h, s, l) = c.hsl();
@@ -143,6 +149,10 @@ pub struct Palette {
 }
 
 impl Palette {
+    /// Under the chosen window in the switcher.
+    pub fn slab(&self) -> Color {
+        self.accent.alpha(0.34)
+    }
     pub fn new(dark: bool, accent: Color, strength: f32) -> Self {
         let (h, _, _) = accent.hsl();
         let strength = strength.clamp(0.3, 0.95);
@@ -222,6 +232,11 @@ mod tests {
         assert!(!(20.0..=330.0).contains(&h), "{h}");
         assert_eq!(accent(&img(0x404040, 100)), None);
         assert_eq!(accent(&[]), None);
+    }
+    #[test]
+    fn a_moving_picture_keeps_its_accent() {
+        assert!(alike(rgb(0xff0004), rgb(0xff0400)), "across the end of the circle");
+        assert!(alike(rgb(0xd05070), rgb(0xd05060)) && !alike(rgb(0xd05070), rgb(0x3060c0)));
     }
     #[test]
     fn text_is_readable_on_every_accent() {

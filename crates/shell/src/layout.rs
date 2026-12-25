@@ -4,9 +4,8 @@ use crate::ui::Ctx;
 use crate::views::bar;
 use smooth_compose::painter::Shared;
 use smooth_core::config::{Edge, Island};
-use smooth_core::layout::{fit_apps, grow, row, Item, Placed};
+use smooth_core::layout::{fit_apps, grow, spread, Item, Placed};
 use smooth_core::{rect, Rect};
-use std::cmp::Ordering;
 
 pub const GAP: f32 = 8.0;
 pub const MARGIN: f32 = 8.0;
@@ -36,14 +35,17 @@ pub fn islands(st: &State, sh: &Shared, ctx: &mut Ctx, grown: Option<(Island, (f
     for i in items.iter_mut().filter(|i| i.kind == Island::Apps) {
         i.w = bar::size(st, sh, *ctx, Island::Apps).0;
     }
-    let mut placed = row(&items, ctx.w, GAP);
+    // The apps stay with the pill as long as nothing stands between them.
+    let pill = items.iter().position(|i| i.kind == Island::Pill).unwrap_or(0);
+    let apps = items.iter().position(|i| i.kind == Island::Apps).filter(|a| a.abs_diff(pill) == 1).unwrap_or(pill);
+    let middle = pill.min(apps)..pill.max(apps) + 1;
+    let mut placed = spread(&items, middle, ctx.w, GAP, MARGIN);
     if let Some((i, s)) = grown {
-        // A panel stays over its island, and one from the side opens away from the pill.
-        let at = order.iter().position(|o| *o == i).unwrap_or(mid);
-        let hold = match at.cmp(&mid) {
-            Ordering::Less => 1.0,
-            Ordering::Equal => 0.5,
-            Ordering::Greater => 0.0,
+        // A panel stays over its island, and one from an end of the screen opens towards the middle.
+        let at = items.iter().position(|o| o.kind == i).unwrap_or(pill);
+        let hold = match i {
+            Island::Pill => 0.5,
+            _ => (at > pill) as u8 as f32,
         };
         placed = grow(&placed, i, s.0, hold, ctx.w, GAP, MARGIN);
     }
@@ -87,7 +89,7 @@ mod tests {
     use super::*;
     use smooth_compose::Gfx;
     fn screen(w: f32, h: f32) -> (Ctx, State) {
-        let look = smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, polish: false };
+        let look = smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, lang: Default::default() };
         (Ctx { apps: 0, monitor: 0, w, h }, State::new(Default::default(), look))
     }
     fn shared() -> Shared {

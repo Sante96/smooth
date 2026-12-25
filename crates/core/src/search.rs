@@ -112,7 +112,7 @@ pub fn as_url(q: &str) -> Option<String> {
     }
     let host = q.split('/').next()?;
     let tld = host.rsplit('.').next()?;
-    let known = ["com", "org", "net", "io", "dev", "pl", "eu", "de", "uk", "app", "ai", "gg", "tv", "me", "co", "gov", "edu", "xyz", "rs"];
+    let known = ["com", "org", "net", "io", "dev", "pl", "it", "eu", "de", "uk", "app", "ai", "gg", "tv", "me", "co", "gov", "edu", "xyz", "rs"];
     (host.contains('.') && !host.starts_with('.') && known.contains(&tld)).then(|| format!("https://{q}"))
 }
 
@@ -138,6 +138,7 @@ mod tests {
     #[test]
     fn urls_and_shortcuts() {
         assert_eq!(as_url("github.com/x").as_deref(), Some("https://github.com/x"));
+        assert_eq!(as_url("rai.it").as_deref(), Some("https://rai.it"));
         assert_eq!(as_url("notes.txt"), None);
         assert_eq!(as_url("hello world.com"), None);
         assert_eq!(shortcut("yt lo fi").unwrap().1, "https://www.youtube.com/results?search_query=lo%20fi");

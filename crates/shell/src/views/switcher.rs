@@ -5,22 +5,30 @@ use smooth_core::i18n::tr;
 use smooth_core::rect;
 
 const PAD: f32 = 16.0;
-const HEAD: f32 = 32.0;
+/// Around the pictures: their edges, the gaps between windows, and the title above.
+const EDGE: f32 = 11.0;
+const HEAD: f32 = 45.0;
+/// Most windows fill a screen, so most pictures fill their place.
+const WIDE: f32 = 16.0 / 9.0;
+
+fn tall(w: f32) -> f32 {
+    (w - 2.0 * EDGE) / WIDE + HEAD
+}
 
 /// Columns and tile size for `n` windows on this screen.
 fn grid(n: usize, ctx: Ctx) -> (usize, f32, f32) {
     let n = n.max(1);
     let room = (ctx.w * 0.86 - 2.0 * PAD, ctx.h * 0.74 - 2.0 * PAD);
-    let tile = |cols: usize| (room.0 / cols as f32).min(330.0).min((room.1 / n.div_ceil(cols) as f32 - HEAD) * 1.6);
+    let tile = |cols: usize| (room.0 / cols as f32).min(330.0).min((room.1 / n.div_ceil(cols) as f32 - HEAD) * WIDE + 2.0 * EDGE);
     // As big as possible while everything fits. Several ways to do that: rather wide than tall, and full rows.
     let most = (1..=n.min(9)).map(tile).fold(0.0, f32::max);
     let shape = |cols: usize| {
         let rows = n.div_ceil(cols);
-        let wide = cols as f32 * most / (rows as f32 * (most / 1.6 + HEAD));
-        (wide / 2.2).ln().abs() + 0.3 * (cols * rows - n) as f32
+        let wide = cols as f32 * most / (rows as f32 * tall(most));
+        (wide / 2.4).ln().abs() + 0.3 * (cols * rows - n) as f32
     };
     let cols = (1..=n.min(9)).filter(|c| tile(*c) > most - 0.5).min_by(|a, b| shape(*a).total_cmp(&shape(*b))).unwrap_or(1);
-    (cols, most, most / 1.6 + HEAD)
+    (cols, most, tall(most))
 }
 
 pub fn size(st: &State, ctx: Ctx) -> (f32, f32) {
@@ -53,7 +61,7 @@ pub fn draw(ui: &mut Ui) {
         let r = rect(left + (i % cols) as f32 * w, a.y + (i / cols) as f32 * h, w, h).inset(4.0, 4.0);
         let on = i == st.selected;
         if on {
-            ui.out.ring = Some((r, 16.0));
+            ui.out.slab = Some((r, 16.0));
         }
         let s = ui.spot(r, &win.title, 16.0, Act::Window(*hwnd));
         s.role = Role::Radio(on);
@@ -61,13 +69,15 @@ pub fn draw(ui: &mut Ui) {
         let mut t = rect(r.x + 10.0, r.y + 5.0, r.w - 14.0, 22.0);
         ui.picture(&IconRef::App(id.clone()), t.cut_left(18.0).center(17.0, 17.0));
         t.cut_left(7.0);
+        ui.icon_button(t.cut_right(22.0).center(22.0, 22.0), g::CLOSE, &format!("{} {}", tr("Close"), win.title), Act::CloseWindow(*hwnd));
         if i < 9 {
             ui.center(&(i + 1).to_string(), t.cut_right(18.0), 11.0, 600, c.faint);
         }
         ui.text(&win.title, t, 12.0, if on { 600 } else { 400 }, if on { c.text } else { c.dim });
+        // As round as the pictures, and the slab goes round both at the same distance.
         let shot = rect(r.x + 7.0, r.y + 30.0, r.w - 14.0, r.h - 37.0);
-        ui.p.fill(shot, 11.0, c.card);
         if win.minimized {
+            ui.p.fill(shot, 9.0, c.card);
             ui.picture(&IconRef::App(id), shot.center(48.0, 48.0));
         } else {
             ui.out.thumbs.push((*hwnd, shot));

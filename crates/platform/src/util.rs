@@ -1,4 +1,5 @@
 //! Small helpers shared by the other modules.
+use smooth_core::i18n::Tongue;
 use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 use windows::core::*;
@@ -142,7 +143,7 @@ pub struct SystemLook {
     pub transparency: bool,
     pub animations: bool,
     pub h24: bool,
-    pub polish: bool,
+    pub lang: Tongue,
 }
 pub fn system_look() -> SystemLook {
     const P: &str = r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize";
@@ -157,7 +158,12 @@ pub fn system_look() -> SystemLook {
             transparency: reg_u32(HKEY_CURRENT_USER, P, "EnableTransparency") != Some(0),
             animations: anim.as_bool(),
             h24,
-            polish: windows::Win32::Globalization::GetUserDefaultUILanguage() & 0x3ff == 0x15 || text(&lang).starts_with("pl"),
+            // The language of Windows, or else that of its dates and numbers.
+            lang: match windows::Win32::Globalization::GetUserDefaultUILanguage() & 0x3ff {
+                0x15 => Tongue::Pl,
+                0x10 => Tongue::It,
+                _ => Tongue::of(&text(&lang)).unwrap_or_default(),
+            },
         }
     }
 }

@@ -1,10 +1,14 @@
 //! The desktop picture: which it is, what it looks like, and changing it.
 use crate::image::{self, Pixels};
-use crate::util::take;
+use crate::util::{hwnd, take};
+use crate::wins::{class, pid};
 use windows::core::*;
-use windows::Win32::Foundation::RECT;
+use windows::Win32::Foundation::{HWND, POINT, RECT};
+use windows::Win32::Graphics::Gdi::*;
+use windows::Win32::Storage::Xps::{PrintWindow, PRINT_WINDOW_FLAGS};
 use windows::Win32::System::Com::*;
 use windows::Win32::UI::Shell::*;
+use windows::Win32::UI::WindowsAndMessaging::*;
 
 fn desktop() -> Result<IDesktopWallpaper> {
     unsafe { CoCreateInstance(&DesktopWallpaper, None, CLSCTX_ALL) }
@@ -14,8 +18,62 @@ fn desktop() -> Result<IDesktopWallpaper> {
 pub enum Picture {
     File(String),
     Colour(u8, u8, u8),
+    /// What a live wallpaper shows at this moment.
+    Frame(Pixels),
+}
+
+/// The window behind the desktop icons, if another program draws there: Wallpaper Engine and its like. Windows
+/// knows nothing about their picture.
+pub fn live() -> Option<isize> {
+    unsafe {
+        let next = |parent: Option<HWND>, after: Option<HWND>| FindWindowExW(parent, after, w!("WorkerW"), PCWSTR::null()).ok();
+        let progman = FindWindowW(w!("Progman"), PCWSTR::null()).ok()?;
+        // Inside of Progman since Windows 11 24H2, next to it before.
+        let old = std::iter::successors(next(None, None), |h| next(None, Some(*h)));
+        let foreign = |h: &HWND| {
+            let child = GetWindow(*h, GW_CHILD).ok();
+            std::iter::successors(child, |c| GetWindow(*c, GW_HWNDNEXT).ok()).any(|c| pid(c) != pid(progman) && class(c) != "SHELLDLL_DefView" && IsWindowVisible(c).as_bool())
+        };
+        let shell = |h: &HWND| pid(*h) == pid(progman) && IsWindowVisible(*h).as_bool();
+        next(Some(progman), None).into_iter().chain(old).filter(shell).find(foreign).map(|h| h.0 as isize)
+    }
+}
+/// The part of it on the monitor at a point.
+fn frame(x: i32, y: i32) -> Option<Pixels> {
+    let h = hwnd(live()?);
+    unsafe {
+        let mut r = RECT::default();
+        GetWindowRect(h, &mut r).ok()?;
+        let screen = GetDC(None);
+        let (dc, b) = (CreateCompatibleDC(Some(screen)), CreateCompatibleBitmap(screen, r.right - r.left, r.bottom - r.top));
+        ReleaseDC(None, screen);
+        let was = SelectObject(dc, b.into());
+        let ok = PrintWindow(h, dc, PRINT_WINDOW_FLAGS(PW_RENDERFULLCONTENT)).as_bool();
+        SelectObject(dc, was);
+        let all = image::from_hbitmap(b).filter(|_| ok);
+        let _ = DeleteObject(b.into());
+        let _ = DeleteDC(dc);
+        let all = all?;
+
+        let mut i = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+        let _ = GetMonitorInfoW(MonitorFromPoint(POINT { x, y }, MONITOR_DEFAULTTONEAREST), &mut i);
+        let within = |v: i32, max: u32| v.clamp(0, max as i32) as usize;
+        let (left, right) = (within(i.rcMonitor.left - r.left, all.w), within(i.rcMonitor.right - r.left, all.w));
+        let (top, bottom) = (within(i.rcMonitor.top - r.top, all.h), within(i.rcMonitor.bottom - r.top, all.h));
+        let mut bgra: Vec<u8> = all.bgra.chunks_exact(all.w as usize * 4).take(bottom).skip(top).flat_map(|l| &l[left * 4..right * 4]).copied().collect();
+        // Black all over: it does not let itself be read.
+        if bgra.as_chunks::<4>().0.iter().all(|p| p[..3] == [0; 3]) {
+            return None;
+        }
+        bgra.as_chunks_mut::<4>().0.iter_mut().for_each(|p| p[3] = 255);
+        Some(Pixels { w: (right - left) as u32, h: (bottom - top) as u32, bgra })
+    }
 }
 pub fn current(x: i32, y: i32) -> Picture {
+    frame(x, y).map_or_else(|| still(x, y), Picture::Frame)
+}
+/// The one Windows itself knows about.
+fn still(x: i32, y: i32) -> Picture {
     let read = || -> Result<Picture> {
         unsafe {
             let d = desktop()?;
@@ -56,6 +114,7 @@ pub fn pixels(p: &Picture, w: u32, h: u32) -> Pixels {
     let plain = |r: u8, g: u8, b: u8| Pixels { w, h, bgra: [b, g, r, 255].repeat((w * h) as usize) };
     match p {
         Picture::Colour(r, g, b) => plain(*r, *g, *b),
+        Picture::Frame(i) => crop(i, w, h),
         Picture::File(f) => match image::load(f, w.max(h) * 2) {
             Ok(i) => crop(&i, w, h),
             Err(_) => plain(20, 22, 30),
@@ -85,7 +144,7 @@ pub fn set(path: &str) -> bool {
 /// Pictures to choose from: next to the current one, in Pictures\Wallpapers, and the ones that come with Windows.
 pub fn choices(max: usize) -> Vec<String> {
     let mut dirs = vec![];
-    if let Picture::File(f) = current(0, 0) {
+    if let Picture::File(f) = still(0, 0) {
         dirs.extend(std::path::Path::new(&f).parent().filter(|p| !p.ends_with("Themes")).map(|p| p.to_path_buf()));
     }
     if let Some(h) = std::env::var_os("USERPROFILE") {

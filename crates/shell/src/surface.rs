@@ -217,6 +217,11 @@ pub enum Poke {
 pub const LEAP: f32 = 15.0;
 pub const STEP: f32 = 6.0;
 
+/// The spring for going to `r`, if that is next to where the frame is, in the same row or column.
+fn near(f: &Frame, r: Rect, spring: Option<Spring>) -> Option<Spring> {
+    spring.filter(|_| f.at().is_some_and(|a| (a.w - r.w).abs() < 1.0 && (a.cx() - r.cx()).abs().min((a.cy() - r.cy()).abs()) < 1.0 && (a.cx() - r.cx()).hypot(a.cy() - r.cy()) < r.w.max(r.h) * 1.6))
+}
+
 /// One content of the glass. Another panel is a new page fading in; another list under the
 /// same chrome keeps this page and cross-fades only the list.
 pub struct Page {
@@ -227,6 +232,7 @@ pub struct Page {
     body: Option<Body>,
     hover: Option<Frame>,
     ring: Option<Frame>,
+    slab: Option<Frame>,
     focus: Option<Frame>,
     caret: Option<Caret>,
     wave: Option<(Rect, Color, Wave)>,
@@ -256,6 +262,7 @@ impl Page {
             body: None,
             hover: None,
             ring: None,
+            slab: None,
             focus: None,
             caret: None,
             wave: None,
@@ -292,7 +299,7 @@ impl Page {
             glass.pin(&self.root, p.w, p.h)?;
             glass.pin(&self.above, p.w, p.h)?;
             // These are as large as the page.
-            for f in [self.hover.take(), self.ring.take(), self.focus.take()].into_iter().flatten() {
+            for f in [self.hover.take(), self.ring.take(), self.slab.take(), self.focus.take()].into_iter().flatten() {
                 self.drop_part(&f.visual);
             }
         }
@@ -362,6 +369,21 @@ impl Page {
                     self.drop_part(&f.visual);
                 }
             }
+        }
+        // To a neighbour it slides. Anywhere else it fades: it would cross all that lies between.
+        let slide = |f: &Frame| self.out.slab.and_then(|(r, _)| near(f, px(r, k), cx.motion.feedback()));
+        if let Some(f) = self.slab.take_if(|f| f.at() != self.out.slab.map(|s| px(s.0, k)) && slide(f).is_none()) {
+            let time = cx.motion.content_out();
+            f.hide(time)?;
+            self.gone.push((self.root.clone(), f.visual.cast()?, Instant::now() + time));
+        }
+        if let Some((r, q)) = self.out.slab {
+            if self.slab.is_none() {
+                let f = Frame::new(cx.gfx, area, 0.0, pal.slab())?;
+                kids.InsertAtBottom(&f.visual)?;
+                self.slab = Some(f);
+            }
+            self.slab.as_ref().unwrap().go(px(r, k), q * k, cx.motion.feedback(), cx.motion.content_out())?;
         }
         match self.out.wave {
             Some((r, c)) => {
@@ -654,11 +676,6 @@ impl Page {
         let glow = p.and_then(|p| self.spot(p).and_then(|s| Some((p, s.r, s.glow?))));
         let (time, spring) = (cx.motion.content_in().mul_f32(0.6), cx.motion.feedback());
         // Within a list the highlight slides, across the page it does not.
-        let near = |f: &Frame, r: Rect| {
-            spring.filter(|_| {
-                f.at().is_some_and(|a| (a.w - r.w).abs() < 1.0 && (a.cx() - r.cx()).abs().min((a.cy() - r.cy()).abs()) < 1.0 && (a.cx() - r.cx()).hypot(a.cy() - r.cy()) < r.w.max(r.h) * 1.6)
-            })
-        };
         let mut done = [false; 2];
         match glow {
             Some((Place::Chrome(_), r, q)) => {
@@ -669,13 +686,13 @@ impl Page {
                 }
                 let f = self.hover.as_ref().unwrap();
                 let r = px(r, k);
-                f.go(r, q * k, near(f, r), time)?;
+                f.go(r, q * k, near(f, r, spring), time)?;
                 done[0] = true;
             }
             Some((Place::Body(_), r, q)) => {
                 if let Some(b) = &self.body {
                     let r = px(r, k);
-                    b.hover.go(r, q * k, near(&b.hover, r), time)?;
+                    b.hover.go(r, q * k, near(&b.hover, r, spring), time)?;
                     done[1] = true;
                 }
             }

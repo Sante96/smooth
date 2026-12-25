@@ -4,7 +4,7 @@ use crate::ui::*;
 use smooth_compose::painter::Shared;
 use smooth_compose::Align;
 use smooth_core::agents::Phase;
-use smooth_core::color::{Color, Palette};
+use smooth_core::color::{rgb, Color, Palette};
 use smooth_core::config::{Ai, Count, Detail, Island};
 use smooth_core::date::{countdown, minutes, span, Date};
 use smooth_core::feeds::Sky;
@@ -87,7 +87,10 @@ fn detail(st: &State, i: Island) -> String {
     let s = &st.stats;
     match i {
         Island::Memory if s.mem_total > 0 => format!("{}, {}", percent(s.mem_used as f32 / s.mem_total as f32), bytes(s.mem_used)),
-        Island::Cpu => percent(s.cpu),
+        Island::Cpu => {
+            let net = detail(st, Island::Network);
+            format!("CPU {}, RAM {}, {net}", percent(s.cpu), percent(memory(st)))
+        }
         Island::Disk => s.disks.first().map_or(String::new(), |d| format!("{}: {} {}", d.letter, bytes(d.free), tr("free"))),
         Island::Network => format!("{} {}, {} {}", tr("Download"), speed(s.down), tr("Upload"), speed(s.up)),
         Island::Ai => {
@@ -126,7 +129,7 @@ fn whole(st: &State, i: Island) -> Option<(String, Act)> {
             _ => (tr("Home").to_string(), Act::Toggle(What::Home)),
         }),
         Island::Memory => w("Memory"),
-        Island::Cpu => w("Processor"),
+        Island::Cpu => w("Processor, memory and network"),
         Island::Disk => w("Disks"),
         Island::Network => w("Network"),
         Island::Ai => w("AI limits"),
@@ -171,14 +174,34 @@ pub fn limit(ai: &Ai, used: f32) -> String {
         Count::Used => p,
     }
 }
+/// The part of the memory in use.
+pub fn memory(st: &State) -> f32 {
+    st.stats.mem_used as f32 / st.stats.mem_total.max(1) as f32
+}
 pub fn speed(v: f64) -> String {
     format!("{}/s", bytes(v as u64))
 }
 
-fn gauge(f: &mut Flow, v: f32, glyph: char) {
+/// What stands for the processor and for the memory where both are shown.
+pub fn tones(c: &Palette) -> (Color, Color) {
+    if c.dark {
+        (rgb(0x4dd0e1), rgb(0xb794f6))
+    } else {
+        (rgb(0x0e7490), rgb(0x7c3aed))
+    }
+}
+/// A colour of its own, until there is a reason to warn.
+pub fn load_tone(c: &Palette, v: f32, tone: Color) -> Color {
+    if v > 0.8 {
+        load_color(c, v)
+    } else {
+        tone
+    }
+}
+fn gauge(f: &mut Flow, v: f32, glyph: char, tone: Color) {
     let c = f.c;
     f.add(24.0, |ui, r| {
-        ui.p.ring(r.cx(), r.cy(), 11.0, 2.4, v, load_color(&c, v), c.track);
+        ui.p.ring(r.cx(), r.cy(), 11.0, 2.4, v, load_tone(&c, v, tone), c.track);
         ui.p.icon(glyph, r, 10.0, c.dim);
     });
 }
@@ -291,31 +314,35 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
     match i {
         Island::Memory => {
             let s = &st.stats;
-            let v = if s.mem_total > 0 { s.mem_used as f32 / s.mem_total as f32 } else { 0.0 };
-            gauge(f, v, g::MEMORY);
+            let v = memory(st);
+            gauge(f, v, g::MEMORY, c.accent);
             f.gap(8.0);
             f.sized(&percent(v), "88%", 13.0, 600, c.text);
             f.gap(6.0);
             f.sized(&bytes(s.mem_used), &bytes(s.mem_total), 12.5, 400, c.dim);
         }
         Island::Cpu => {
-            let v = st.stats.cpu;
-            f.icon(g::CPU, 15.0, c.dim);
-            f.gap(7.0);
-            f.sized(&percent(v), "88%", 13.0, 600, c.text);
-            f.gap(8.0);
-            f.add(52.0, |ui, r| {
-                let mut h: Vec<f32> = st.cpu.iter().copied().collect();
-                while h.len() < 30 {
-                    h.insert(0, 0.0);
+            let s = &st.stats;
+            let (blue, violet) = tones(&c);
+            for (v, glyph, tone) in [(s.cpu, g::CPU, blue), (memory(st), g::MEMORY, violet)] {
+                gauge(f, v, glyph, tone);
+                f.gap(7.0);
+                f.sized(&percent(v), "88%", 13.0, 600, c.text);
+                f.gap(11.0);
+            }
+            let w = f.sh.measure("88.8 MB/s", 11.0, 600, None).0.ceil() + 15.0;
+            f.add(w, |ui, r| {
+                for (i, (arrow, v, tone)) in [("↓", s.down, c.accent), ("↑", s.up, c.good)].into_iter().enumerate() {
+                    let row = rect(r.x, r.cy() - 14.0 + i as f32 * 14.0, r.w, 14.0);
+                    ui.text(arrow, row, 11.0, 600, tone);
+                    ui.right(&speed(v), row, 11.0, 600, c.text);
                 }
-                ui.p.chart(rect(r.x, 11.0, r.w, r.h - 22.0), &h[h.len() - 30..], 1.6, load_color(&c, v), true);
             });
         }
         Island::Disk => {
             let d = st.stats.disks.first().cloned().unwrap_or_default();
             let v = if d.total > 0 { 1.0 - d.free as f32 / d.total as f32 } else { 0.0 };
-            gauge(f, v, g::DISK);
+            gauge(f, v, g::DISK, c.accent);
             f.gap(8.0);
             f.text(&bytes(d.free), 13.0, 600, c.text);
             f.gap(5.0);
@@ -429,7 +456,7 @@ fn apps(f: &mut Flow, st: &State, ctx: Ctx) {
             let name = st.app_name(&t.id);
             let on = t.windows.contains(&st.active);
             let alert = st.alert(t);
-            let open = if t.windows.is_empty() { String::new() } else { format!(", {}", plural(t.windows.len() as u64, "window", "windows", ["okno", "okna", "okien"])) };
+            let open = if t.windows.is_empty() { String::new() } else { format!(", {}", plural(t.windows.len() as u64, "window", "windows", ["okno", "okna", "okien"], ["finestra", "finestre"])) };
             let s = ui.spot(r.center(38.0, 34.0), &format!("{name}{open}"), 11.0, Act::App(t.id.clone()));
             s.alt = Act::Open(What::Menu(Menu::App(t.id.clone())));
             s.tip = Some(name.clone());
@@ -530,8 +557,14 @@ fn pill(f: &mut Flow, st: &State) {
             let n = list.len() as u64;
             let title = match n {
                 1 => a.title.clone(),
-                _ if waits => plural(n, "agent waits for you", "agents wait for you", ["agent czeka na Ciebie", "agenci czekają na Ciebie", "agentów czeka na Ciebie"]),
-                _ => plural(n, "agent at work", "agents at work", ["agent pracuje", "agenci pracują", "agentów pracuje"]),
+                _ if waits => plural(
+                    n,
+                    "agent waits for you",
+                    "agents wait for you",
+                    ["agent czeka na Ciebie", "agenci czekają na Ciebie", "agentów czeka na Ciebie"],
+                    ["agente ti aspetta", "agenti ti aspettano"],
+                ),
+                _ => plural(n, "agent at work", "agents at work", ["agent pracuje", "agenci pracują", "agentów pracuje"], ["agente al lavoro", "agenti al lavoro"]),
             };
             let w = f.sh.measure(&title, 13.0, 600, None).0.ceil() + 2.0;
             f.add(w.clamp(60.0, 230.0), |ui, r| {

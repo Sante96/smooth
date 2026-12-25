@@ -119,6 +119,9 @@ pub enum Slot {
     Bar(Island),
 }
 
+/// How strong the glow at the edge is.
+const TOUCH: f32 = 0.55;
+
 pub struct Overlay {
     pub m: Monitor,
     pub scale: f32,
@@ -135,7 +138,6 @@ pub struct Overlay {
     wall: Option<Layer>,
     lens: Lens,
     thumbs: Thumbs,
-    thumbs_at: Option<Instant>,
     strip: Option<Strip>,
     pub bar: Vec<(Island, Surface)>,
     /// What takes each of them over the edge and back.
@@ -181,8 +183,7 @@ impl Overlay {
         let root = c.CreateContainerVisual()?;
         target.SetRoot(&root)?;
         let (bars, panels) = (c.CreateContainerVisual()?, c.CreateContainerVisual()?);
-        let glow = st.pal.accent;
-        let touch = Touch::new(gfx, (620.0 * scale, 150.0 * scale), glow.alpha(0.55))?;
+        let touch = Touch::new(gfx, (620.0 * scale, 150.0 * scale), st.pal.accent.alpha(TOUCH))?;
         root.Children()?.InsertAtTop(&touch.visual)?;
         root.Children()?.InsertAtTop(&bars)?;
         root.Children()?.InsertAtTop(&panels)?;
@@ -201,7 +202,6 @@ impl Overlay {
             wall: None,
             lens: Lens::new(gfx)?,
             thumbs: Thumbs::new(show),
-            thumbs_at: None,
             strip: None,
             bar: vec![],
             carriers: vec![],
@@ -228,9 +228,9 @@ impl Overlay {
     }
     fn shadow(st: &State) -> f32 {
         if st.pal.dark {
-            1.0
+            0.45
         } else {
-            0.55
+            0.3
         }
     }
     /// Pixels of the window as units of the interface.
@@ -258,7 +258,7 @@ impl Overlay {
             s.redo(&cx, &self.style)?;
         }
         self.target = None;
-        Ok(())
+        self.touch.tint(&self.gfx, st.pal.accent.alpha(TOUCH))
     }
 
     /// Keep maximised windows off the bar.
@@ -447,9 +447,8 @@ impl Overlay {
             (None, None) => {}
         }
         if self.cargo.is_some() {
-            self.thumbs_at = None;
             let list = self.wanted_pictures();
-            self.thumbs.show(&list, 9.0 * self.scale);
+            self.thumbs.show(&list, 9.0 * self.scale, motion.popover(), None);
         }
 
         let k = self.scale;
@@ -492,9 +491,9 @@ impl Overlay {
         let list = self.wanted_pictures();
         if list.is_empty() {
             self.thumbs.clear();
-            self.thumbs_at = None;
         } else {
-            self.thumbs_at = Some(Instant::now() + if self.sheet.is_some() { motion.content_out() / 2 } else { motion.popover() });
+            let on = [&self.sheet, &self.pop].into_iter().flatten().find(|s| !s.page.out.thumbs.is_empty());
+            self.thumbs.show(&list, 9.0 * self.scale, motion.popover(), on.map(|s| &s.glass));
         }
     }
     fn wanted_pictures(&self) -> Vec<(isize, Rect)> {
@@ -802,12 +801,6 @@ impl Overlay {
             }
             keep
         });
-        if self.thumbs_at.is_some_and(|t| now >= t) {
-            self.thumbs_at = None;
-            let list = self.wanted_pictures();
-            self.thumbs.show(&list, 9.0 * self.scale);
-        }
-        soon(self.thumbs_at);
         let panels = &self.panels;
         self.fading_drags.retain(|(v, t)| {
             if now >= *t {

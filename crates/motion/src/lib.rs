@@ -83,6 +83,10 @@ impl Animated {
     pub fn target(&self) -> f32 {
         self.target
     }
+    /// When it was last sent somewhere.
+    pub fn start(&self) -> Instant {
+        self.start
+    }
     pub fn at(&self, now: Instant) -> (f32, f32) {
         if self.instant {
             return (self.target, 0.0);

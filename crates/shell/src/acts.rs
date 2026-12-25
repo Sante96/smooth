@@ -122,8 +122,7 @@ impl App {
                 wins::activate(h);
             }
             Act::CloseWindow(h) => {
-                wins::close(h);
-                self.after(Tick::Windows, 200);
+                self.close_window(h);
             }
 
             Act::Media(c) => {
@@ -369,6 +368,7 @@ impl App {
                     Err(e) => self.say(tr("That did not work"), &e),
                 }
                 self.st.claude_ready = crate::install::claude_ready();
+                self.after(Tick::Limits, 0);
                 self.dirty |= topic::VIEW | topic::LIMITS;
             }
             Act::LookForUpdate => self.look_for_update(),

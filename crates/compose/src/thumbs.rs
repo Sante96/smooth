@@ -1,6 +1,8 @@
 //! Live pictures of other windows, drawn by the window manager on top of everything else in ours.
+use crate::Glass;
 use smooth_shapes::{rect, Rect};
 use std::ffi::c_void;
+use std::time::{Duration, Instant};
 use windows::core::*;
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::DirectComposition::*;
@@ -29,6 +31,8 @@ pub struct Thumbs {
     win: HWND,
     tree: Option<Tree>,
     shown: Vec<Pic>,
+    /// The glass below was on its way when they were shown last, since then.
+    riding: Option<Instant>,
 }
 
 struct Pic {
@@ -44,7 +48,7 @@ struct Pic {
 
 impl Thumbs {
     pub fn new(win: isize) -> Thumbs {
-        Thumbs { win: HWND(win as _), tree: None, shown: vec![] }
+        Thumbs { win: HWND(win as _), tree: None, shown: vec![], riding: None }
     }
     fn tree(&mut self) -> Option<&Tree> {
         if self.tree.is_none() {
@@ -62,8 +66,11 @@ impl Thumbs {
         self.tree.as_ref()
     }
     /// Show exactly these windows at these places, in pixels of our window. Each is fitted inside its place.
-    pub fn show(&mut self, list: &[(isize, Rect)], radius: f32) {
-        if self.shown.len() == list.len() && self.shown.iter().zip(list).all(|(a, b)| a.source == b.0 && a.at == b.1) {
+    /// New ones fade in, and all of them travel with the glass they lie on.
+    pub fn show(&mut self, list: &[(isize, Rect)], radius: f32, time: Duration, on: Option<&Glass>) {
+        let on = on.filter(|g| !g.settled(Instant::now()));
+        let since = on.and_then(|g| g.start());
+        if since == self.riding && self.shown.len() == list.len() && self.shown.iter().zip(list).all(|(a, b)| a.source == b.0 && a.at == b.1) {
             return;
         }
         let mut old = std::mem::take(&mut self.shown);
@@ -73,17 +80,72 @@ impl Thumbs {
             let same = |p: &Pic| p.source == *source && (p.at.w - at.w).abs() < 1.5 && (p.at.h - at.h).abs() < 1.5;
             let pic = match old.iter().position(same) {
                 Some(i) => Some(old.remove(i).moved(*at)),
-                None => self.add(*source, *at, radius),
+                None => self.add(*source, *at, radius).inspect(|p| self.fade_in(p, time)),
             };
             self.shown.extend(pic);
         }
         for p in old {
             self.drop_pic(p);
         }
+        // Both set out with this change, however long it took to get here.
+        let from = since.filter(|_| since != self.riding).unwrap_or_else(Instant::now);
+        self.riding = since;
+        let _ = self.ride(on, from);
         if let Some(t) = &self.tree {
             unsafe {
                 let _ = t.dev.Commit();
             }
+        }
+    }
+    /// Slowly at first, while the glass below is still opening.
+    fn fade_in(&self, p: &Pic, time: Duration) {
+        if let (Some(t), Some(v), false) = (&self.tree, &p.page, time.is_zero()) {
+            let s = time.as_secs_f32();
+            let _ = (|| unsafe {
+                let a = t.dev.CreateAnimation()?;
+                a.AddCubic(0.0, 0.0, 0.0, 1.0 / (s * s), 0.0)?;
+                a.End(s as f64, 1.0)?;
+                v.cast::<IDCompositionVisual3>()?.SetOpacity(&a)
+            })();
+        }
+    }
+    /// The places given are those where the glass comes to rest. Until then the pictures are as far from
+    /// there as it is, and end where it ends. The window manager plays that by itself.
+    fn ride(&self, on: Option<&Glass>, from: Instant) -> Result<()> {
+        const STEP: Duration = Duration::from_millis(8);
+        /// The glass has a compositor of its own, which starts that much later. Measured on screen.
+        const LATE: Duration = Duration::from_millis(12);
+        let Some(t) = &self.tree else { return Ok(()) };
+        unsafe {
+            let Some(g) = on else {
+                t.host.SetOffsetX2(0.0)?;
+                t.host.SetOffsetY2(0.0)?;
+                return t.host.SetClip(None::<&IDCompositionClip>);
+            };
+            let (to, (ax, ay)) = (g.target().rect, g.anchor());
+            let from = from - LATE;
+            let mut way: Vec<Rect> = (0..250).map(|i| from + STEP * i).take_while(|t| !g.settled(*t)).map(|t| g.shape(t).rect).collect();
+            way.push(to);
+            let curve = |f: &dyn Fn(&Rect) -> f32| -> Result<IDCompositionAnimation> {
+                let a = t.dev.CreateAnimation()?;
+                let step = STEP.as_secs_f64();
+                for (i, w) in way.windows(2).enumerate() {
+                    let (x, y) = (f(&w[0]), f(&w[1]));
+                    a.AddCubic(i as f64 * step, x, (y - x) / step as f32, 0.0, 0.0)?;
+                }
+                a.End((way.len() - 1).max(1) as f64 * step, f(&to))?;
+                Ok(a)
+            };
+            let dx = |r: &Rect| r.x + r.w * ax - to.x - to.w * ax;
+            let dy = |r: &Rect| r.y + r.h * ay - to.y - to.h * ay;
+            t.host.SetOffsetX(&curve(&dx)?)?;
+            t.host.SetOffsetY(&curve(&dy)?)?;
+            let clip = t.dev.CreateRectangleClip()?;
+            clip.SetLeft(&curve(&|r| r.x - dx(r))?)?;
+            clip.SetRight(&curve(&|r| r.right() - dx(r))?)?;
+            clip.SetTop(&curve(&|r| r.y - dy(r))?)?;
+            clip.SetBottom(&curve(&|r| r.bottom() - dy(r))?)?;
+            t.host.SetClip(&clip)
         }
     }
     pub fn clear(&mut self) {

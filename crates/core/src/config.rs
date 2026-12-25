@@ -46,7 +46,7 @@ choice!(MotionStyle { Springy, Calm });
 choice!(MotionSpeed { Normal, Relaxed, Snappy });
 choice!(Clock { Auto, H24, H12 });
 choice!(Units { Celsius, Fahrenheit });
-choice!(Lang { Auto, En, Pl });
+choice!(Lang { Auto, En, Pl, It });
 choice!(Size { Normal, Small, Large, Larger });
 choice!(Engine { Google, DuckDuckGo, Bing, Brave });
 
@@ -280,12 +280,23 @@ impl Default for Look {
         }
     }
 }
+impl Bar {
+    /// Switch an island on, next to those it belongs with.
+    pub fn show(&mut self, i: Island) {
+        use Island::*;
+        const USUAL: [Island; 11] = [Disk, Memory, Cpu, Network, Github, ScreenTime, Wallpaper, Pill, Apps, Ai, Status];
+        self.order.retain(|o| *o != i);
+        let mut before = USUAL.iter().rev().skip_while(|u| **u != i).skip(1);
+        let at = before.find_map(|b| self.order.iter().position(|o| o == b)).map_or(0, |p| p + 1);
+        self.order.insert(at, i);
+    }
+}
 impl Default for Bar {
     fn default() -> Self {
         use Island::*;
         Self {
             edge: Edge::Bottom,
-            order: vec![Disk, Memory, Cpu, Status, Pill, Apps, Ai],
+            order: vec![Disk, Memory, Cpu, Pill, Apps, Ai, Status],
             all_screens: true,
             hide: Hide::Never,
             reserve_space: true,
@@ -426,6 +437,24 @@ mod tests {
             assert_eq!(c.bar.order.iter().filter(|i| **i == must).count(), 1);
         }
         assert_eq!(Config::parse("not toml ["), Config::default());
+    }
+    #[test]
+    fn an_island_comes_back_among_its_neighbours() {
+        use Island::*;
+        let mut b = Bar { order: vec![Pill, Apps, Ai, Status], ..Default::default() };
+        for i in [Cpu, Disk, Memory, Memory] {
+            b.show(i);
+        }
+        assert_eq!(b.order, [Disk, Memory, Cpu, Pill, Apps, Ai, Status]);
+        // What the user has moved stays there.
+        b.order = vec![Status, Pill, Apps, Cpu];
+        b.show(Ai);
+        b.show(Network);
+        assert_eq!(b.order, [Status, Pill, Apps, Ai, Cpu, Network]);
+        assert!(Island::ALL.iter().all(|i| {
+            b.show(*i);
+            b.order.contains(i)
+        }));
     }
     #[test]
     fn limits_count_down_unless_told_otherwise() {

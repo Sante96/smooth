@@ -11,6 +11,8 @@ use smooth_platform::wins::Win;
 
 const PAD: f32 = 18.0;
 const TOP: usize = 6;
+/// Where there is more to show than programs.
+const FEW: usize = 4;
 /// One window among those of an app.
 pub const PREVIEW: (f32, f32) = (230.0, 170.0);
 
@@ -24,7 +26,8 @@ pub fn size(st: &State, ctx: Ctx, w: &What) -> (f32, f32) {
             (cols * 236.0 + 20.0, (n.div_ceil(4) as f32 * 176.0 + 20.0).min(max))
         }
         What::Widget(i) => match i {
-            Island::Memory | Island::Cpu => (340.0, PAD * 2.0 + 30.0 + 92.0 + 34.0 + TOP as f32 * 38.0),
+            Island::Cpu => (380.0, PAD * 2.0 + 30.0 + 106.0 + 10.0 + 78.0 + 12.0 + 34.0 + FEW as f32 * 38.0 + 44.0),
+            Island::Memory => (340.0, PAD * 2.0 + 30.0 + 92.0 + 34.0 + TOP as f32 * 38.0),
             Island::Network => (340.0, PAD * 2.0 + 30.0 + 150.0 + 66.0),
             Island::Disk => (330.0, PAD * 2.0 + 34.0 + st.stats.disks.len().max(1) as f32 * 72.0 + 40.0),
             Island::Ai => (404.0, (PAD * 2.0 + 34.0 + if plans(st).next().is_none() { 210.0 } else { plans_height(st) - 10.0 }).min(max).min(620.0)),
@@ -70,38 +73,63 @@ pub fn draw(ui: &mut Ui, w: &What) {
     match i {
         Island::Memory => {
             let s = &st.stats;
-            let v = if s.mem_total > 0 { s.mem_used as f32 / s.mem_total as f32 } else { 0.0 };
+            let v = memory(st);
             title(ui, &mut a, tr("Memory"), &format!("{} / {}", bytes(s.mem_used), bytes(s.mem_total)));
             big(ui, &mut a, v, tr("in use"));
-            top(ui, a, true);
+            top(ui, a, true, TOP);
         }
         Island::Cpu => {
-            title(ui, &mut a, tr("Processor"), "");
-            let mut r = a.cut_top(80.0);
+            title(ui, &mut a, tr("Processor, memory and network"), "");
+            let s = &st.stats;
+            let (blue, violet) = tones(&c);
+            let two = a.cut_top(106.0).columns(2, 10.0);
+            for (r, (glyph, name, v, tone)) in two.iter().zip([(g::CPU, tr("Processor"), s.cpu, blue), (g::MEMORY, tr("Memory"), memory(st), violet)]) {
+                ui.card(*r);
+                let mut q = r.inset(14.0, 11.0);
+                let mut h = q.cut_top(18.0);
+                ui.p.icon(glyph, h.cut_left(15.0), 14.0, tone);
+                h.cut_left(7.0);
+                ui.text(name, h, 12.5, 600, c.dim);
+                ui.text(&percent(v), q.cut_top(32.0), 24.0, 600, c.text);
+                if glyph == g::CPU {
+                    let mut h: Vec<f32> = st.cpu.iter().copied().collect();
+                    while h.len() < 60 {
+                        h.insert(0, 0.0);
+                    }
+                    ui.p.chart(q, &h, 2.0, load_tone(&c, v, tone), true);
+                } else {
+                    ui.text(&format!("{} / {}", bytes(s.mem_used), bytes(s.mem_total)), q.cut_top(16.0), 11.5, 400, c.dim);
+                    let b = rect(q.x, q.bottom() - 7.0, q.w, 7.0);
+                    ui.p.fill(b, 3.5, c.track);
+                    ui.p.fill(rect(b.x, b.y, (b.w * v).max(7.0), b.h), 3.5, load_tone(&c, v, tone));
+                }
+            }
+            a.cut_top(10.0);
+            let r = a.cut_top(78.0);
             a.cut_top(12.0);
             ui.card(r);
-            r = r.inset(14.0, 12.0);
-            ui.text(&percent(st.stats.cpu), r.cut_left(86.0), 26.0, 600, c.text);
-            let mut h: Vec<f32> = st.cpu.iter().copied().collect();
-            while h.len() < 60 {
-                h.insert(0, 0.0);
+            let mut q = r.inset(14.0, 13.0);
+            let words = q.cut_left(104.0);
+            for (i, (arrow, v, tone)) in [("↓", s.down, c.accent), ("↑", s.up, c.good)].into_iter().enumerate() {
+                let row = rect(words.x, words.y + i as f32 * 27.0, words.w, 25.0);
+                ui.text(arrow, row, 14.0, 600, tone);
+                ui.text(&speed(v), rect(row.x + 18.0, row.y, row.w - 18.0, row.h), 14.0, 600, c.text);
             }
-            ui.p.chart(r, &h, 2.0, load_color(&c, st.stats.cpu), true);
-            top(ui, a, false);
+            traffic(ui, q);
+            let foot = a.cut_bottom(34.0);
+            top(ui, a, false, FEW);
+            let (label, act) = match st.argus() {
+                Some(a) => (format!("{} {}", tr("Open"), a.name), Act::App(a.id.clone())),
+                None => (tr("Task Manager").into(), Act::Url("taskmgr.exe".into())),
+            };
+            ui.button(foot, None, &label, Kind::Normal, act);
         }
         Island::Network => {
             title(ui, &mut a, tr("Network"), if st.net.name.is_empty() { tr("Not connected") } else { &st.net.name });
             let r = a.cut_top(138.0);
             a.cut_top(12.0);
             ui.card(r);
-            let peak = st.traffic.iter().flat_map(|t| [t.0, t.1]).fold(64.0 * 1024.0, f32::max);
-            for (k, col) in [(0, c.accent), (1, c.good)] {
-                let mut h: Vec<f32> = st.traffic.iter().map(|t| if k == 0 { t.0 } else { t.1 } / peak).collect();
-                while h.len() < 60 {
-                    h.insert(0, 0.0);
-                }
-                ui.p.chart(r.inset(12.0, 16.0), &h, 2.0, col, k == 0);
-            }
+            let peak = traffic(ui, r.inset(12.0, 16.0));
             ui.right(&speed(peak as f64), rect(r.x, r.y + 5.0, r.w - 10.0, 14.0), 10.5, 400, c.faint);
             for (r, (l, v, col)) in a.columns(2, 10.0).into_iter().zip([(tr("Download"), st.stats.down, c.accent), (tr("Upload"), st.stats.up, c.good)]) {
                 ui.card(r);
@@ -173,21 +201,31 @@ fn big(ui: &mut Ui, a: &mut Rect, v: f32, what: &str) {
     ui.text(what, rect(q.x, q.cy() + 7.0, q.w, 18.0), 12.5, 400, c.dim);
 }
 
+/// Down and up over the last minute or two. Returns what the top of the chart stands for.
+fn traffic(ui: &mut Ui, r: Rect) -> f32 {
+    let (st, c) = (ui.st, ui.c);
+    let peak = st.traffic.iter().flat_map(|t| [t.0, t.1]).fold(64.0 * 1024.0, f32::max);
+    for (k, col) in [(0, c.accent), (1, c.good)] {
+        let mut h: Vec<f32> = st.traffic.iter().map(|t| if k == 0 { t.0 } else { t.1 } / peak).collect();
+        while h.len() < 60 {
+            h.insert(0, 0.0);
+        }
+        ui.p.chart(r, &h, 2.0, col, k == 0);
+    }
+    peak
+}
+
 /// Small loads with a digit after the point, or everything would be 0%.
 fn share(v: f32) -> String {
     let p = v * 100.0;
     let s = if p < 9.95 { format!("{p:.1}%") } else { format!("{p:.0}%") };
-    if smooth_core::i18n::polish() {
-        s.replace('.', ",")
-    } else {
-        s
-    }
+    smooth_core::i18n::decimal(s)
 }
-fn top(ui: &mut Ui, mut a: Rect, memory: bool) {
+fn top(ui: &mut Ui, mut a: Rect, memory: bool, n: usize) {
     let (st, c) = (ui.st, ui.c);
     ui.text(if memory { tr("Takes the most memory") } else { tr("Works the hardest") }, a.cut_top(28.0), 12.5, 600, c.dim);
     a.cut_top(6.0);
-    for p in st.top.iter().take(TOP) {
+    for p in st.top.iter().take(n) {
         let mut r = a.cut_top(38.0);
         ui.picture(&IconRef::App(p.exe.clone()), r.cut_left(26.0).center(24.0, 24.0));
         r.cut_left(10.0);
@@ -354,7 +392,13 @@ fn plan(ui: &mut Ui, r: Rect, p: &Plan) {
     }
     if p.spare > 0 {
         ui.text(
-            &plural(p.spare as u64, "reset left to use", "resets left to use", ["reset do wykorzystania", "resety do wykorzystania", "resetów do wykorzystania"]),
+            &plural(
+                p.spare as u64,
+                "reset left to use",
+                "resets left to use",
+                ["reset do wykorzystania", "resety do wykorzystania", "resetów do wykorzystania"],
+                ["azzeramento da usare", "azzeramenti da usare"],
+            ),
             q.cut_top(LINE),
             12.0,
             400,

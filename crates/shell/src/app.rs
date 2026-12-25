@@ -13,7 +13,7 @@ use smooth_core::agents::{Agent, Phase};
 use smooth_core::color::{Color, Palette};
 use smooth_core::config::{Agents, Config, Edge, Glass, Hide, Island, Lang, MotionSpeed, MotionStyle, Seat, Theme};
 use smooth_core::edit::TextBox;
-use smooth_core::i18n::tr;
+use smooth_core::i18n::{tr, Tongue};
 use smooth_core::release::{Memory, News, Version};
 use smooth_core::stash::StashKind;
 use smooth_core::store::{self, KeptTimer};
@@ -321,7 +321,7 @@ impl App {
         os::privacy::watch(a.link.post(Msg::InUse));
         os::apps::watch(a.link.post(|()| Msg::AppsChanged));
         a.refresh_apps();
-        a.wallpaper();
+        a.wallpaper(None);
         a.power();
         let now = Instant::now();
         for t in [Tick::Minute, Tick::Weather, Tick::Calendars, Tick::Github, Tick::Limits, Tick::Agents, Tick::Look] {
@@ -516,6 +516,10 @@ impl App {
                 self.dirty |= topic::CLOCK | topic::AGENDA;
                 self.power();
                 self.screen_time();
+                // A live wallpaper does not say when it is another one.
+                if self.visible && !self.game && smooth_platform::wallpaper::live().is_some() {
+                    self.wallpaper(Some(self.st.accent));
+                }
                 self.after(Tick::Minute, (60 - self.st.now.rem_euclid(60)) as u64 * 1000 + 20);
             }
             Tick::Second => {
@@ -626,7 +630,7 @@ impl App {
                 }
             }
             Tick::Limits => {
-                jobs::limits(&self.link, &self.st.cfg.ai);
+                jobs::limits(&self.link, &self.st.cfg.ai, self.visible);
                 self.after(Tick::Limits, if self.st.cfg.bar.order.contains(&Island::Ai) { 60_000 } else { 600_000 });
             }
             Tick::Agents if self.st.cfg.alerts.agents != Agents::Off => {
@@ -693,14 +697,14 @@ impl App {
             Ev::Settings(what) => {
                 // SPI_SETDESKWALLPAPER
                 if what == 0x14 {
-                    self.wallpaper();
+                    self.wallpaper(None);
                 }
                 let look = util::system_look();
                 if look != self.st.look {
                     self.st.look = look;
                     self.look();
                     self.restyle();
-                    self.wallpaper();
+                    self.wallpaper(None);
                 }
                 self.after(Tick::Display, 400);
             }
@@ -1067,10 +1071,11 @@ impl App {
     /// Everything about how it looks: language, colours, motion.
     pub fn look(&mut self) {
         let (cfg, sys) = (&self.st.cfg, self.st.look);
-        smooth_core::i18n::set_polish(match cfg.general.language {
-            Lang::Auto => sys.polish,
-            Lang::En => false,
-            Lang::Pl => true,
+        smooth_core::i18n::set(match cfg.general.language {
+            Lang::Auto => sys.lang,
+            Lang::En => Tongue::En,
+            Lang::Pl => Tongue::Pl,
+            Lang::It => Tongue::It,
         });
         let dark = match cfg.look.theme {
             Theme::Dark => true,
@@ -1105,10 +1110,10 @@ impl App {
         }
         self.dirty = topic::ALL;
     }
-    pub fn wallpaper(&self) {
+    pub fn wallpaper(&self, now: Option<Color>) {
         let v = if self.wallpaper_glass() { self.screens.iter().map(|s| (s.m.id, s.m.x, s.m.y, s.m.w, s.m.h)).collect() } else { vec![] };
         let main = self.screens.first().map_or((0, 0), |s| (s.m.x + s.m.w / 2, s.m.y + s.m.h / 2));
-        jobs::wallpaper(&self.link, main, v);
+        jobs::wallpaper(&self.link, main, v, now);
     }
 
     fn monitors(&self) -> Vec<util::Monitor> {
@@ -1170,25 +1175,32 @@ impl App {
                 taskbar::give_back(Duration::ZERO);
             }
         }
-        self.wallpaper();
+        self.wallpaper(None);
         self.look_around();
     }
 
-    /// Hide the taskbar, take the keys: whatever the settings say.
-    pub fn take_over(&mut self) {
+    /// During a game only the Windows key is ours, or the Start of Windows would open over it.
+    fn take_keys(&self) {
         let g = &self.st.cfg.general;
-        let on = !self.run.trial;
-        keys::WIN.store(on && g.win_key, Relaxed);
+        let win = !self.run.trial && g.win_key;
+        let on = !self.run.trial && !self.game;
+        keys::WIN.store(win, Relaxed);
         keys::ALT_TAB.store(on && g.alt_tab, Relaxed);
         keys::VOLUME.store(on && g.media_keys, Relaxed);
         // The list of Windows does the job when ours has nothing to show.
         let clips = g.clips_key && self.st.cfg.feeds.clipboard;
         keys::CLIPS.store(on && clips, Relaxed);
-        if on && !self.game && (g.win_key || g.alt_tab || g.media_keys || clips) {
+        if win || on && (g.alt_tab || g.media_keys || clips) {
             keys::start(self.link.post(Msg::Key));
         } else {
             keys::stop();
         }
+    }
+    /// Hide the taskbar, take the keys: whatever the settings say.
+    pub fn take_over(&mut self) {
+        self.take_keys();
+        let g = &self.st.cfg.general;
+        let on = !self.run.trial;
         if on && g.replace_taskbar {
             taskbar::hide();
             self.after(Tick::Cover, 500);
@@ -1294,7 +1306,7 @@ impl App {
         }
     }
 
-    /// Step aside on screens where something covers everything; let go of the keys during games.
+    /// Step aside on screens where something covers everything; let go of most keys during games.
     pub fn look_around(&mut self) {
         let front = wins::foreground();
         let mut covered: Vec<isize> = vec![];
@@ -1319,7 +1331,7 @@ impl App {
             self.game = game;
             if game {
                 self.close(false);
-                keys::stop();
+                self.take_keys();
             } else {
                 self.take_over();
             }
@@ -1495,6 +1507,8 @@ impl App {
                     if !self.screens.iter().any(|s| s.input == front) {
                         self.before = front;
                     }
+                    // A game had it hidden, and what is hidden gets no keys.
+                    win::visible(h, true);
                     win::focus(h);
                 }
             }
@@ -1586,6 +1600,9 @@ impl App {
             wins::activate(self.before);
         }
         self.before = 0;
+        if self.game {
+            self.screens.iter().for_each(|s| s.vanish(true));
+        }
     }
     pub fn forget_password(&mut self) {
         self.st.wifi_ask = None;
@@ -1907,7 +1924,7 @@ impl App {
             }
             self.look();
             if was.look.glass != now.look.glass {
-                self.wallpaper();
+                self.wallpaper(None);
             }
             self.after(Tick::Restyle, 25);
         }
