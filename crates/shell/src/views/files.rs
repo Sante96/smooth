@@ -1,0 +1,204 @@
+//! The window for folders, except for the list itself: that is a window of Windows, on top of its card.
+use crate::state::*;
+use crate::ui::*;
+use smooth_core::color::{rgb, Color};
+use smooth_core::files::{first_shown, parts, status};
+use smooth_core::i18n::tr;
+use smooth_core::rect;
+
+/// How high the part is by which the window can be taken, where nothing can be clicked.
+pub const HEAD: f32 = 56.0;
+const ROUND: f32 = 14.0;
+/// Between two pieces of the path.
+const GAP: f32 = 16.0;
+
+pub fn draw(ui: &mut Ui) {
+    let (st, c) = (ui.st, ui.c);
+    let (f, a) = (&st.files, ui.p.area());
+    let p = parts(a.w, a.h);
+    // Through the list one sees the glass, but it adds this light to it: the rest has to match.
+    let light = Color::WHITE.alpha(0.105);
+    ui.p.fill(p.card, ROUND, if !f.solid { light } else { list_color(c.dark) });
+
+    let mut x = a.x + 12.0;
+    for (glyph, label, act) in [(g::BACK, tr("Back"), FilesAct::Back), (g::FORWARD, tr("Forward"), FilesAct::Forward), (g::UP, tr("One folder up"), FilesAct::Up)] {
+        let r = rect(x, 12.0, 34.0, 32.0);
+        ui.p.icon(glyph, r, 13.0, c.text);
+        ui.spot(r, label, 10.0, Act::Files(act));
+        x += 36.0;
+    }
+    let mut x = p.card.x.max(x + 8.0);
+    let end = a.w - 12.0 - 114.0;
+    path(ui, &mut x, end - 16.0);
+
+    let max = if f.full { (g::RESTORE, tr("Restore")) } else { (g::MAXIMISE, tr("Maximise")) };
+    for (i, (glyph, label, act)) in [(g::MINIMISE, tr("Minimise"), FilesAct::Min), (max.0, max.1, FilesAct::Max), (g::LEAVE, tr("Close"), FilesAct::Close)].into_iter().enumerate() {
+        let r = rect(end + i as f32 * 38.0, 12.0, 36.0, 32.0);
+        ui.p.icon(glyph, r, 10.0, c.text);
+        ui.spot(r, label, 10.0, Act::Files(act));
+    }
+
+    if let Some(side) = p.side {
+        ui.p.fill(side, ROUND, if f.solid { c.card } else { light });
+        places(ui, side);
+    }
+
+    let foot = rect(p.card.x + 8.0, p.card.bottom() + 3.0, p.card.w - 8.0, 30.0);
+    let views = [(g::TILES, tr("Icons"), false), (g::LIST, tr("Details"), true)];
+    for (i, (glyph, label, details)) in views.into_iter().enumerate() {
+        let r = rect(foot.right() - 72.0 + i as f32 * 37.0, foot.y + 1.0, 35.0, 28.0);
+        let on = f.details == details;
+        if on {
+            ui.p.fill(r, 9.0, c.track);
+        }
+        ui.p.icon(glyph, r, 13.0, c.text);
+        ui.spot(r, label, 9.0, Act::Files(FilesAct::Details(details))).role = Role::Radio(on);
+    }
+    let label = tr("Open in File Explorer");
+    let w = ui.p.measure(label, 12.0, 400).ceil() + 38.0;
+    let r = rect(foot.right() - 80.0 - w, foot.y + 1.0, w, 28.0);
+    ui.p.icon(g::EXPLORER, rect(r.x + 8.0, r.y, 16.0, r.h), 13.0, c.dim);
+    ui.text(label, rect(r.x + 29.0, r.y, w - 34.0, r.h), 12.0, 400, c.dim);
+    ui.spot(r, label, 9.0, Act::Files(FilesAct::Explorer));
+    ui.text(&status(f.count, f.selected), rect(foot.x, foot.y, (r.x - foot.x - 8.0).max(0.0), foot.h), 12.0, 400, c.dim);
+}
+
+/// What the list lies on where nothing shines through.
+pub fn list_color(dark: bool) -> Color {
+    if dark {
+        rgb(0x191919)
+    } else {
+        Color::WHITE
+    }
+}
+
+fn path(ui: &mut Ui, x: &mut f32, end: f32) {
+    let (f, c) = (&ui.st.files, ui.c);
+    let widths: Vec<f32> = f.trail.iter().map(|s| ui.p.measure(s, 14.0, 600).ceil() + 20.0).collect();
+    for i in first_shown(&widths, GAP, end - *x)..widths.len() {
+        let last = i + 1 == widths.len();
+        let r = rect(*x, 12.0, widths[i].min(end - *x).max(24.0), 32.0);
+        ui.center(&f.trail[i], r.inset(8.0, 0.0), 14.0, if last { 600 } else { 400 }, if last { c.text } else { c.dim });
+        ui.spot(r, &f.trail[i], 10.0, Act::Files(FilesAct::Crumb(i)));
+        *x = r.right();
+        if !last {
+            ui.p.icon(g::RIGHT, rect(*x, 12.0, GAP, 32.0), 9.0, c.faint);
+            *x += GAP;
+        }
+    }
+}
+
+fn places(ui: &mut Ui, side: smooth_core::Rect) {
+    let (st, c) = (ui.st, ui.c);
+    let f = &st.files;
+    let mut a = side.inset(6.0, 8.0);
+    // shortcut: what does not fit is left out, until the column can be scrolled (piece 3).
+    for (name, glyph, path) in &f.places {
+        if a.h < 36.0 {
+            return;
+        }
+        row(ui, a.cut_top(36.0), *glyph, name, path);
+        a.cut_top(2.0);
+    }
+    if a.h < 13.0 + 52.0 {
+        return;
+    }
+    if !f.places.is_empty() {
+        ui.p.fill(rect(a.x + 10.0, a.y + 6.0, a.w - 20.0, 1.0), 0.0, c.line);
+        a.cut_top(13.0);
+    }
+    for d in &st.stats.disks {
+        if a.h < 52.0 {
+            return;
+        }
+        let r = a.cut_top(52.0);
+        a.cut_top(2.0);
+        let name = if d.label.is_empty() { format!("{} ({}:)", tr("Disk"), d.letter) } else { format!("{} ({}:)", d.label, d.letter) };
+        row(ui, rect(r.x, r.y, r.w, 32.0), g::DISK, &name, &format!("{}:\\", d.letter));
+        let s = ui.out.spots.last_mut().unwrap();
+        (s.r, s.detail) = (r, format!("{} {}", bytes(d.free), tr("free")));
+        if let Some((slab, _)) = ui.out.slab.as_mut().filter(|s| s.0.y == r.y) {
+            *slab = r;
+        }
+        let t = rect(r.x + 38.0, r.y + 24.0, r.w - 46.0, 14.0);
+        ui.text(&format!("{} {}", bytes(d.free), tr("free")), t, 10.5, 400, c.dim);
+        let v = 1.0 - d.free as f32 / d.total.max(1) as f32;
+        let b = rect(t.x, r.y + 42.0, t.w, 3.0);
+        ui.p.fill(b, 1.5, c.track);
+        ui.p.fill(rect(b.x, b.y, (b.w * v).max(3.0), b.h), 1.5, super::bar::load_color(&c, v));
+    }
+    for l in &f.remote {
+        if a.h < 36.0 {
+            return;
+        }
+        row(ui, a.cut_top(36.0), g::NETWORK, &format!("{l}:"), &format!("{l}:\\"));
+        a.cut_top(2.0);
+    }
+}
+
+fn row(ui: &mut Ui, r: smooth_core::Rect, glyph: char, name: &str, path: &str) {
+    let c = ui.c;
+    let on = !path.is_empty() && ui.st.files.here.eq_ignore_ascii_case(path);
+    if on {
+        ui.out.slab = Some((r, 10.0));
+    }
+    ui.p.icon(glyph, rect(r.x + 8.0, r.y, 22.0, r.h), 15.0, if on { c.text } else { c.accent });
+    ui.text(name, rect(r.x + 38.0, r.y, r.w - 44.0, r.h), 13.0, if on { 600 } else { 400 }, c.text);
+    ui.spot(r, name, 10.0, Act::Files(FilesAct::Place(path.into())));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use smooth_compose::Gfx;
+    use smooth_core::Rect;
+
+    fn drawn(w: f32, h: f32) -> Vec<Spot> {
+        let gfx = Gfx::new().unwrap();
+        let mut st = crate::render::demo(true, None, None);
+        crate::render::folders(&mut st, false);
+        let mut out = Out::default();
+        gfx.offscreen(w as u32, h as u32, 1.0, |p| {
+            let mut ui = Ui::new(p, &st, Ctx { apps: 0, monitor: 0, w, h });
+            draw(&mut ui);
+            out = ui.out;
+        })
+        .unwrap();
+        out.spots
+    }
+    #[test]
+    fn everything_can_be_clicked_and_the_list_is_free() {
+        let _queue = crate::render::queue().unwrap();
+        let spots = drawn(1180.0, 740.0);
+        let count = |t: fn(&FilesAct) -> bool| spots.iter().filter(|s| matches!(&s.act, Act::Files(a) if t(a))).count();
+        for one in [
+            count(|a| matches!(a, FilesAct::Back)),
+            count(|a| matches!(a, FilesAct::Forward)),
+            count(|a| matches!(a, FilesAct::Up)),
+            count(|a| matches!(a, FilesAct::Details(true))),
+            count(|a| matches!(a, FilesAct::Details(false))),
+            count(|a| matches!(a, FilesAct::Explorer)),
+            count(|a| matches!(a, FilesAct::Min)),
+            count(|a| matches!(a, FilesAct::Max)),
+            count(|a| matches!(a, FilesAct::Close)),
+        ] {
+            assert_eq!(one, 1);
+        }
+        assert_eq!(count(|a| matches!(a, FilesAct::Crumb(_))), 4);
+        assert_eq!(count(|a| matches!(a, FilesAct::Place(_))), 6 + 2 + 1);
+        let apart = |a: Rect, b: Rect| a.right() <= b.x || b.right() <= a.x || a.bottom() <= b.y || b.bottom() <= a.y;
+        for s in &spots {
+            assert!(!s.label.is_empty() && apart(s.r, parts(1180.0, 740.0).list), "{}", s.label);
+        }
+        for (i, s) in spots.iter().enumerate() {
+            assert!(spots[..i].iter().all(|o| apart(o.r, s.r)), "{}", s.label);
+        }
+
+        let small = drawn(640.0, 420.0);
+        assert!(!small.iter().any(|s| matches!(s.act, Act::Files(FilesAct::Place(_)))));
+        assert!(small.iter().any(|s| matches!(s.act, Act::Files(FilesAct::Crumb(3)))));
+        for (i, s) in small.iter().enumerate() {
+            assert!(s.r.x >= 0.0 && s.r.right() <= 640.0 && small[..i].iter().all(|o| apart(o.r, s.r)), "{}", s.label);
+        }
+    }
+}

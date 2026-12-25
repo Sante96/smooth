@@ -38,6 +38,19 @@ pub mod g {
     pub const LEFT: char = '\u{E76B}';
     pub const DOWN: char = '\u{E70D}';
     pub const BACK: char = '\u{E72B}';
+    pub const FORWARD: char = '\u{E72A}';
+    pub const UP: char = '\u{E74A}';
+    pub const MINIMISE: char = '\u{E921}';
+    pub const MAXIMISE: char = '\u{E922}';
+    pub const RESTORE: char = '\u{E923}';
+    /// The cross of a window, thinner than `CLOSE`.
+    pub const LEAVE: char = '\u{E8BB}';
+    pub const TILES: char = '\u{F0E2}';
+    pub const LIST: char = '\u{E8FD}';
+    pub const EXPLORER: char = '\u{EC50}';
+    pub const DESKTOP: char = '\u{E8FC}';
+    pub const MUSIC: char = '\u{E8D6}';
+    pub const VIDEO: char = '\u{E714}';
     pub const FOLDER: char = '\u{E8B7}';
     pub const FILE: char = '\u{E8A5}';
     pub const GLOBE: char = '\u{E774}';

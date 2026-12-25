@@ -27,55 +27,60 @@ use std::time::{Duration, Instant};
 use windows::core::Result;
 use windows::Win32::System::WinRT::*;
 
+/// What the compositor needs on this thread, for as long as it is used.
+pub fn queue() -> Result<windows::System::DispatcherQueueController> {
+    unsafe {
+        RoInitialize(RO_INIT_SINGLETHREADED)?;
+        CreateDispatcherQueueController(DispatcherQueueOptions { dwSize: size_of::<DispatcherQueueOptions>() as u32, threadType: DQTYPE_THREAD_CURRENT, apartmentType: DQTAT_COM_STA })
+    }
+}
+
 /// `what out.png [light] [pl|it] [scale=1.5] [wall=picture.jpg] [accent=#rrggbb]`; with an accent the
 /// picture is used as it is, so that several views can be put back into one scene.
 pub fn run(args: &[String]) -> Result<()> {
-    unsafe {
-        RoInitialize(RO_INIT_SINGLETHREADED)?;
-        let _queue = CreateDispatcherQueueController(DispatcherQueueOptions { dwSize: size_of::<DispatcherQueueOptions>() as u32, threadType: DQTYPE_THREAD_CURRENT, apartmentType: DQTAT_COM_STA })?;
-        let has = |f: &str| args.iter().any(|a| a == f);
-        let val = |f: &str| args.iter().find_map(|a| a.strip_prefix(f)?.strip_prefix('='));
-        smooth_core::i18n::set(args.iter().skip(1).find_map(|a| Tongue::of(a)).unwrap_or_default());
-        let gfx = Gfx::new()?;
-        let scale: f32 = val("scale").and_then(|s| s.parse().ok()).unwrap_or(1.0);
-        let mut st = demo(!has("light"), val("wall"), val("accent").and_then(Color::parse));
-        let name = args.first().map_or("bar", |s| s.as_str());
-        if name == "layers" {
-            let dir = std::path::PathBuf::from(args.get(1).map_or(".", |s| s.as_str()));
-            let names: Vec<_> = args[2.min(args.len())..].iter().filter(|a| *a != "light" && Tongue::of(a).is_none() && !a.contains('=')).collect();
-            // Sharp enough to be seen from up close.
-            crate::icons::SIZE.store(256, std::sync::atomic::Ordering::Relaxed);
-            let picture = |f: &str| val(f).and_then(|p| os::image::load(p, 512).ok()).map(|p| Bitmap::new(p.w, p.h, p.bgra));
-            let mut icons = std::collections::HashMap::from([("Notes".to_string(), picture("icon"))]);
-            icons.insert(format!("{}{}", crate::icons::FACE, val("face").unwrap_or("")), picture("face"));
-            let staged = || {
-                let mut st = demo(!has("light"), None, val("accent").and_then(Color::parse));
-                st.notes[0].face = val("face").map(|f| smooth_core::toast::Face { path: f.into(), round: true });
-                if let Some(p) = val("cover").and_then(|p| os::image::load(p, 640).ok()) {
-                    let tint = smooth_core::color::accent(&p.rgba());
-                    st.cover = Some((Arc::new(p.clone()), Bitmap::new(p.w, p.h, p.bgra), tint));
-                }
-                st
-            };
-            return layers(&gfx, staged, icons, &dir, &names, scale);
-        }
-        let Some(list) = pick(&mut st, name) else {
-            eprintln!("unknown view: {name}");
-            std::process::exit(2);
-        };
-        let out = args.get(1).cloned().unwrap_or("out.png".into());
-        // The first pass finds out which pictures are needed.
-        for _ in 0..2 {
-            let (w, h, px) = paint(&gfx, &st, &list, scale)?;
-            let wanted: Vec<String> = st.wanted.borrow_mut().drain().collect();
-            for k in wanted {
-                let i = crate::icons::load(&k).map(|p| Bitmap::new(p.w, p.h, p.bgra));
-                st.icons.borrow_mut().insert(k, i);
+    let _queue = queue()?;
+    let has = |f: &str| args.iter().any(|a| a == f);
+    let val = |f: &str| args.iter().find_map(|a| a.strip_prefix(f)?.strip_prefix('='));
+    smooth_core::i18n::set(args.iter().skip(1).find_map(|a| Tongue::of(a)).unwrap_or_default());
+    let gfx = Gfx::new()?;
+    let scale: f32 = val("scale").and_then(|s| s.parse().ok()).unwrap_or(1.0);
+    let mut st = demo(!has("light"), val("wall"), val("accent").and_then(Color::parse));
+    let name = args.first().map_or("bar", |s| s.as_str());
+    if name == "layers" {
+        let dir = std::path::PathBuf::from(args.get(1).map_or(".", |s| s.as_str()));
+        let names: Vec<_> = args[2.min(args.len())..].iter().filter(|a| *a != "light" && Tongue::of(a).is_none() && !a.contains('=')).collect();
+        // Sharp enough to be seen from up close.
+        crate::icons::SIZE.store(256, std::sync::atomic::Ordering::Relaxed);
+        let picture = |f: &str| val(f).and_then(|p| os::image::load(p, 512).ok()).map(|p| Bitmap::new(p.w, p.h, p.bgra));
+        let mut icons = std::collections::HashMap::from([("Notes".to_string(), picture("icon"))]);
+        icons.insert(format!("{}{}", crate::icons::FACE, val("face").unwrap_or("")), picture("face"));
+        let staged = || {
+            let mut st = demo(!has("light"), None, val("accent").and_then(Color::parse));
+            st.notes[0].face = val("face").map(|f| smooth_core::toast::Face { path: f.into(), round: true });
+            if let Some(p) = val("cover").and_then(|p| os::image::load(p, 640).ok()) {
+                let tint = smooth_core::color::accent(&p.rgba());
+                st.cover = Some((Arc::new(p.clone()), Bitmap::new(p.w, p.h, p.bgra), tint));
             }
-            os::image::save_png(std::path::Path::new(&out), &Pixels { w, h, bgra: px })?;
-        }
-        Ok(())
+            st
+        };
+        return layers(&gfx, staged, icons, &dir, &names, scale);
     }
+    let Some(list) = pick(&mut st, name) else {
+        eprintln!("unknown view: {name}");
+        std::process::exit(2);
+    };
+    let out = args.get(1).cloned().unwrap_or("out.png".into());
+    // The first pass finds out which pictures are needed.
+    for _ in 0..2 {
+        let (w, h, px) = paint(&gfx, &st, &list, scale)?;
+        let wanted: Vec<String> = st.wanted.borrow_mut().drain().collect();
+        for k in wanted {
+            let i = crate::icons::load(&k).map(|p| Bitmap::new(p.w, p.h, p.bgra));
+            st.icons.borrow_mut().insert(k, i);
+        }
+        os::image::save_png(std::path::Path::new(&out), &Pixels { w, h, bgra: px })?;
+    }
+    Ok(())
 }
 
 fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
@@ -142,6 +147,10 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             What::Home
         }
         "switcher" => What::Switcher,
+        "files" | "files-solid" => {
+            folders(st, name.ends_with("solid"));
+            What::Files
+        }
         "windows" => What::Windows("Notes".into()),
         "carried" => What::Carried(61),
         "quick" => What::Quick(Quick::Main),
@@ -186,6 +195,22 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             _ => return None,
         },
     }])
+}
+
+/// A folder that is open.
+pub fn folders(st: &mut State, solid: bool) {
+    let place = |name: &str, glyph| (name.to_string(), glyph, format!(r"C:\Users\ada\{name}"));
+    st.files = FilesView {
+        trail: ["This PC", "Games (D:)", "Ada", "Pictures"].map(String::from).into(),
+        here: r"C:\Users\ada\Pictures".into(),
+        count: 16,
+        selected: 2,
+        details: false,
+        places: vec![place("Desktop", g::DESKTOP), place("Downloads", g::DOWNLOAD), place("Documents", g::FILE), place("Pictures", g::PICTURE), place("Music", g::MUSIC), place("Videos", g::VIDEO)],
+        remote: vec!['N'],
+        solid,
+        full: false,
+    };
 }
 
 /// Somebody has been copying for a while; the pictures are the ones Windows comes with.
@@ -403,9 +428,24 @@ pub fn view(p: &mut Painter, st: &State, ctx: Ctx, w: &What, r: Rect) -> Out {
     });
     out
 }
+/// Where Windows would draw its files.
+fn listed(p: &Painter, st: &State) {
+    let r = smooth_core::files::parts(p.area().w, p.area().h).list;
+    for i in 0..st.files.count as usize {
+        let a = rect(r.x + 16.0 + (i % 9) as f32 * 96.0, r.y + 8.0 + (i / 9) as f32 * 110.0, 88.0, 100.0);
+        if i < st.files.selected as usize {
+            p.fill(a, 4.0, st.pal.glow);
+        }
+        p.icon(if i % 3 == 2 { g::FILE } else { g::FOLDER }, rect(a.x, a.y, a.w, 70.0), 46.0, st.pal.warn);
+        p.text(&format!("img {i}"), rect(a.x, a.y + 72.0, a.w, 20.0), Ui::style(12.0, 400, st.pal.text, smooth_compose::Align::Center));
+    }
+}
 fn paint(gfx: &Rc<Gfx>, st: &State, list: &[What], scale: f32) -> Result<(u32, u32, Vec<u8>)> {
     let sh = &gfx.shared;
     let mut ctx = Ctx { apps: 10, monitor: 1, w: 1920.0, h: 1080.0 };
+    if list == [What::Files] {
+        (ctx.w, ctx.h) = (1180.0, 740.0);
+    }
     let (w, h) = match list.first() {
         None => (1920.0, 130.0),
         Some(x) => {
@@ -433,6 +473,9 @@ fn paint(gfx: &Rc<Gfx>, st: &State, list: &[What], scale: f32) -> Result<(u32, u
                 let r = rect(40.0, 40.0, w - 80.0, h - 80.0);
                 glass(p, st, r, views::radius(x, r.h));
                 view(p, st, ctx, x, r);
+                if *x == What::Files {
+                    p.inner(r, |p| listed(p, st));
+                }
             }
         }
     })?;
@@ -440,7 +483,7 @@ fn paint(gfx: &Rc<Gfx>, st: &State, list: &[What], scale: f32) -> Result<(u32, u
 }
 
 /// A made-up day, so that every view has something to show.
-fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
+pub fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
     let mut cfg = Config::default();
     cfg.general.name = "Ada".into();
     cfg.bar.order = vec![Island::Wallpaper, Island::Github, Island::Cpu, Island::Memory, Island::Pill, Island::Apps, Island::Ai, Island::Disk, Island::Status];

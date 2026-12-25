@@ -35,6 +35,8 @@ pub enum Backdrop {
     /// The wallpaper, blurred once. Placed at the origin of the overlay.
     Wallpaper(CompositionBrush),
     Solid,
+    /// Nothing of its own: the window has the glass of Windows already.
+    Behind,
 }
 
 pub struct GlassStyle {
@@ -220,6 +222,11 @@ impl Glass {
             }
             Backdrop::Wallpaper(b) => self.backdrop.SetBrush(b)?,
             Backdrop::Solid => self.backdrop.SetBrush(&c.CreateColorBrushWithColor(ui_color(p.solid))?)?,
+            Backdrop::Behind => {}
+        }
+        let own = !matches!(s.backdrop, Backdrop::Behind);
+        for v in [&self.backdrop, &self.tint, &self.shadow] {
+            v.SetIsVisible(own)?;
         }
         if let Some(f) = &*self.frost.borrow() {
             let live = matches!(s.backdrop, Backdrop::Live);

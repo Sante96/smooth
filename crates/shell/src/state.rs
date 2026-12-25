@@ -45,6 +45,8 @@ pub enum What {
     Tip(String),
     Settings(Page),
     Welcome(u8),
+    /// The window for folders, around the list of Windows.
+    Files,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -217,6 +219,45 @@ pub enum Act {
     ColorPicker,
     Quit,
     RestartExplorer,
+    Files(FilesAct),
+}
+
+/// What can be clicked in the window for folders.
+#[derive(Clone, Debug, PartialEq)]
+pub enum FilesAct {
+    Back,
+    Forward,
+    Up,
+    /// A piece of the path, counted from the left.
+    Crumb(usize),
+    /// A folder from the column on the left.
+    Place(String),
+    Details(bool),
+    /// The same folder in the window of Windows.
+    Explorer,
+    Min,
+    Max,
+    Close,
+}
+
+/// What that window shows around the list. Fixed drives are in `stats.disks`.
+#[derive(Clone, Debug, Default)]
+pub struct FilesView {
+    /// The names of the folders down to the open one.
+    pub trail: Vec<String>,
+    /// Its path.
+    pub here: String,
+    pub count: u32,
+    pub selected: u32,
+    pub details: bool,
+    /// Name, glyph and path.
+    pub places: Vec<(String, char, String)>,
+    /// Letters of network drives: how much room they have may take long to find out.
+    pub remote: Vec<char>,
+    /// The list lies on a plain colour instead of glass.
+    pub solid: bool,
+    /// It fills the screen.
+    pub full: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -414,6 +455,7 @@ pub struct State {
     pub monitor: isize,
     pub claude_ready: bool,
     pub autostart: bool,
+    pub files: FilesView,
 }
 
 impl State {
@@ -491,6 +533,7 @@ impl State {
             monitor: 0,
             claude_ready: false,
             autostart: false,
+            files: FilesView::default(),
         }
     }
     pub fn today(&self) -> Date {
