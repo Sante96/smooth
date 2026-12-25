@@ -1,5 +1,6 @@
 //! The file list of Windows, inside a window of ours. Only Windows touches the files.
 use crate::util::{hwnd, id, take};
+use smooth_core::color::{rgb, Color};
 use smooth_core::files::Target;
 use std::cell::{Cell, RefCell};
 use std::ffi::c_void;
@@ -9,6 +10,7 @@ use std::sync::atomic::{AtomicI32, Ordering::Acquire};
 use std::time::{Duration, Instant};
 use windows::core::*;
 use windows::Win32::Foundation::*;
+use windows::Win32::Graphics::Gdi::{CreateRectRgn, RedrawWindow, SetWindowRgn, RDW_ALLCHILDREN, RDW_ERASE, RDW_INVALIDATE, RDW_UPDATENOW};
 use windows::Win32::System::Com::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Ole::{IOleWindow, OleFlushClipboard, OleGetClipboard};
@@ -24,6 +26,8 @@ pub enum News {
     Moved,
     /// Other contents, or another selection.
     Changed,
+    /// The file under the pointer: left, top, right, bottom, in pixels of our window.
+    Over(Option<[i32; 4]>),
 }
 /// A place on the way to a folder. `path` is what Windows can open again: `C:\Users`, but also `::{…}`.
 #[derive(Clone, Debug, PartialEq)]
@@ -44,6 +48,9 @@ struct Shared {
     ears: Cell<HWND>,
     tell: Box<dyn Fn(News)>,
     dark: bool,
+    covered: Cell<bool>,
+    /// Of the marks in the list.
+    accent: Rc<Cell<Color>>,
     look: Cell<(bool, u32)>,
     here: RefCell<Option<IShellItem>>,
     /// Where we were sent, until we are there, and what to select then.
@@ -113,10 +120,56 @@ fn rect([x, y, w, h]: [i32; 4]) -> RECT {
 }
 
 impl Shared {
-    /// Before the first folder there is only a white sheet, which nobody should see.
-    fn uncover(&self, on: bool) {
-        if let Ok(h) = self.eb.cast::<IOleWindow>().and_then(|w| unsafe { w.GetWindow() }) {
-            let _ = unsafe { ShowWindow(h, if on { SW_SHOWNA } else { SW_HIDE }) };
+    /// Scroll bars and marks that look like ours.
+    fn dress(self: &Rc<Self>, v: &IShellView) {
+        unsafe extern "system" fn each(h: HWND, all: LPARAM) -> BOOL {
+            (*(all.0 as *mut Vec<HWND>)).push(h);
+            true.into()
+        }
+        let mut all: Vec<HWND> = vec![];
+        if let Ok(h) = unsafe { v.GetWindow() } {
+            all.push(h);
+            let _ = unsafe { EnumChildWindows(Some(h), Some(each), LPARAM(&mut all as *mut _ as isize)) };
+        }
+        // Light text on black, which the glass behind shows through. Black behind dark text could not be read.
+        if let Some(p) = v.cast::<IVisualProperties>().ok().filter(|_| self.dark) {
+            if unsafe { p.SetColor(VPCF_TEXT, COLORREF(0xf6f6f6)) }.is_ok() {
+                let _ = unsafe { p.SetColor(VPCF_BACKGROUND, COLORREF(0)) };
+            }
+        }
+        for h in all {
+            crate::backdrop::plain(h, self.dark);
+            match crate::wins::class(h).as_str() {
+                "ScrollBar" => crate::scrollbar::dress(h, self.dark),
+                "DirectUIHWND" => {
+                    let me = Rc::downgrade(self);
+                    crate::marks::watch(
+                        h,
+                        self.dark,
+                        self.accent.clone(),
+                        Rc::new(move |r| {
+                            if let Some(s) = me.upgrade() {
+                                s.say(News::Over(r));
+                            }
+                        }),
+                    );
+                }
+                _ => {}
+            }
+        }
+    }
+    /// Before the first files there are only a sheet and some words, which nobody should see. Only cut away: it may have the keyboard.
+    fn cover(&self, on: bool) {
+        if self.covered.replace(on) == on {
+            return;
+        }
+        let Ok(h) = self.eb.cast::<IOleWindow>().and_then(|w| unsafe { w.GetWindow() }) else { return };
+        unsafe {
+            SetWindowRgn(h, on.then(|| CreateRectRgn(0, 0, 0, 0)), true);
+            if !on {
+                // At once, or a light list is black for a moment.
+                let _ = RedrawWindow(Some(h), None, None, RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN | RDW_UPDATENOW);
+            }
         }
     }
     fn view<T: Interface>(&self) -> Option<T> {
@@ -203,7 +256,8 @@ impl Shared {
     fn arrived(&self, i: IShellItem) {
         let pick = if self.aims_at(&i) { self.aim.take().and_then(|a| a.1) } else { None };
         if self.here.replace(Some(i.clone())).is_none() {
-            self.uncover(true);
+            // A slow folder says that it is at work.
+            unsafe { SetTimer(Some(self.ears.get()), SHOW, 300, None) };
         }
         if !self.sought.get() {
             // Whether the last folder is still there does not matter any more.
@@ -312,6 +366,8 @@ impl Folder {
                 ears: Default::default(),
                 tell: Box::new(tell),
                 dark,
+                covered: Default::default(),
+                accent: Rc::new(Cell::new(rgb(0x808080))),
                 look: Cell::new((false, 80)),
                 here: Default::default(),
                 aim: Default::default(),
@@ -330,7 +386,7 @@ impl Folder {
             SetWindowLongPtrW(h, GWLP_USERDATA, Rc::as_ptr(&f.s) as isize);
             let on: IExplorerBrowserEvents = Events(Rc::downgrade(&f.s)).into();
             f.events = f.s.eb.Advise(&on)?;
-            f.s.uncover(false);
+            f.s.cover(true);
             Ok(f)
         }
     }
@@ -381,6 +437,13 @@ impl Folder {
         let _ = unsafe { self.s.eb.SetRect(None, rect(r)) };
     }
     /// With details, or as icons of this size.
+    pub fn accent(&self, c: Color) {
+        if self.s.accent.replace(c) != c {
+            if let Some(Ok(h)) = self.s.view::<IShellView>().map(|v| unsafe { v.GetWindow() }) {
+                let _ = unsafe { RedrawWindow(Some(h), None, None, RDW_INVALIDATE | RDW_ALLCHILDREN) };
+            }
+        }
+    }
     pub fn view(&self, details: bool, icon: u32) {
         self.s.look.set((details, icon));
         self.s.show();
@@ -474,6 +537,7 @@ const HEARD: u32 = WM_APP;
 const FOUND: u32 = WM_APP + 1;
 const RETRY: usize = 1;
 const LOOK: usize = 2;
+const SHOW: usize = 3;
 /// Windows can say what happens to folders only to a window.
 unsafe extern "system" fn ears(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     unsafe {
@@ -489,6 +553,7 @@ unsafe extern "system" fn ears(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
             let _ = KillTimer(Some(h), w.0);
             match w.0 {
                 RETRY => s.retry(),
+                SHOW => s.cover(false),
                 _ => s.look_around(),
             }
             return LRESULT(0);
@@ -523,8 +588,8 @@ impl IExplorerBrowserEvents_Impl for Events_Impl {
     }
     fn OnViewCreated(&self, v: Ref<IShellView>) -> Result<()> {
         let Some((s, v)) = self.0.upgrade().zip(v.as_ref()) else { return Ok(()) };
-        if s.dark {
-            darken(v);
+        if !crate::places::high_contrast() {
+            s.dress(v);
         }
         // Not every place has a view that says what happens in it.
         let _ = s.link(v);
@@ -546,26 +611,6 @@ impl IExplorerBrowserEvents_Impl for Events_Impl {
         Ok(())
     }
 }
-/// Light text on black, which the glass behind shows through.
-fn darken(v: &IShellView) {
-    unsafe extern "system" fn each(h: HWND, _: LPARAM) -> BOOL {
-        crate::backdrop::darken(h);
-        true.into()
-    }
-    unsafe {
-        if let Ok(p) = v.cast::<IVisualProperties>() {
-            // Black behind dark text could not be read.
-            if p.SetColor(VPCF_TEXT, COLORREF(0xf6f6f6)).is_ok() {
-                let _ = p.SetColor(VPCF_BACKGROUND, COLORREF(0));
-            }
-        }
-        if let Ok(h) = v.GetWindow() {
-            crate::backdrop::darken(h);
-            let _ = EnumChildWindows(Some(h), Some(each), LPARAM(0));
-        }
-    }
-}
-
 #[implement(DShellFolderViewEvents)]
 struct Changes(Weak<Shared>);
 impl DShellFolderViewEvents_Impl for Changes_Impl {}
@@ -582,6 +627,7 @@ impl IDispatch_Impl for Changes_Impl {
     fn Invoke(&self, id: i32, _: *const GUID, _: u32, _: DISPATCH_FLAGS, _: *const DISPPARAMS, _: *mut VARIANT, _: *mut EXCEPINFO, _: *mut u32) -> Result<()> {
         if let (DISPID_SELECTIONCHANGED | DISPID_FILELISTENUMDONE | DISPID_CONTENTSCHANGED, Some(s)) = (id as u32, self.0.upgrade()) {
             s.say(News::Changed);
+            s.cover(false);
         }
         Ok(())
     }

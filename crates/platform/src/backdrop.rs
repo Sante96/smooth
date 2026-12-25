@@ -56,8 +56,13 @@ pub fn dark_lists(on: bool) -> bool {
     true
 }
 
-/// One window of a list, scroll bars included. Only after `dark_lists(true)`.
-pub(crate) fn darken(h: HWND) {
+/// One window of a list. With a name for its theme the list draws no marks and no bar behind the names of the columns: those are ours.
+/// Dark only after `dark_lists(true)`.
+pub(crate) fn plain(h: HWND, dark: bool) {
+    if !dark {
+        let _ = unsafe { SetWindowTheme(h, w!("Explorer"), None) };
+        return;
+    }
     let Some(f) = themes(ALLOW_FOR_WINDOW) else { return };
     unsafe {
         let f: unsafe extern "system" fn(HWND, BOOL) -> BOOL = std::mem::transmute(f);

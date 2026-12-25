@@ -5,7 +5,7 @@ use crate::state::{Act, FilesAct, State, What};
 use crate::surface::{Cx, Place, Surface};
 use crate::ui::{g, Ctx};
 use crate::views::{files::HEAD, topic};
-use smooth_compose::parts::Lens;
+use smooth_compose::parts::{Frame, Lens};
 use smooth_compose::{Backdrop, Gfx, GlassStyle, Shape};
 use smooth_core::color::{rgb, Color, Palette};
 use smooth_core::config::{Config, Glass};
@@ -36,6 +36,7 @@ use windows::Win32::UI::HiDpi::*;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::UI::Composition::Desktop::DesktopWindowTarget;
+use windows_numerics::{Vector2, Vector3};
 
 const CLASS: PCWSTR = w!("SmoothFiles");
 /// Whose window it is: a copy with other data is another program.
@@ -96,6 +97,8 @@ struct Face {
     at: Option<(f32, f32)>,
     on: Option<Place>,
     down: Option<(Place, FilesAct)>,
+    /// The mark on the file under the pointer, above the list.
+    over: (DesktopWindowTarget, Frame),
     _target: DesktopWindowTarget,
 }
 
@@ -155,7 +158,35 @@ impl Face {
         let surface = Surface::new(&cx, &style, (pw as f32, ph as f32), &What::Files, rect(0.0, 0.0, size.0, size.1), (0.0, 0.0))?;
         root.Children()?.InsertAtTop(&surface.glass.root)?;
         surface.glass.show()?;
-        Ok(Face { gfx, st, motion, lens, style, surface, scale, size, flat: false, at: None, on: None, down: None, _target: target })
+        let over = Face::over(h, &gfx, &st)?;
+        Ok(Face { over, gfx, st, motion, lens, style, surface, scale, size, flat: false, at: None, on: None, down: None, _target: target })
+    }
+    fn over(h: isize, gfx: &Gfx, st: &State) -> Result<(DesktopWindowTarget, Frame)> {
+        let target = unsafe { gfx.compositor.cast::<ICompositorDesktopInterop>()?.CreateDesktopWindowTarget(hwnd(h), true)? };
+        let root = gfx.compositor.CreateContainerVisual()?;
+        target.SetRoot(&root)?;
+        let f = Frame::new(gfx, (0.0, 0.0), 0.0, Face::shade(st))?;
+        root.Children()?.InsertAtTop(&f.visual)?;
+        Ok((target, f))
+    }
+    /// One sees the file through it.
+    fn shade(st: &State) -> Color {
+        st.pal.accent.alpha(0.18)
+    }
+    /// Move the mark there, in pixels of the window.
+    fn mark(&self, r: Option<[i32; 4]>) -> Result<()> {
+        let k = self.scale;
+        let list = crate::surface::px(parts(self.size.0, self.size.1).list, k);
+        let r = r.map(|r| r.map(|v| v as f32)).map(|[a, b, c, d]| rect(a - list.x, b - list.y, c - a, d - b));
+        let (time, spring) = (self.motion.content_in().mul_f32(0.6), self.motion.feedback());
+        let f = &self.over.1;
+        // What sticks out of the list is cut off.
+        f.visual.SetOffset(Vector3 { X: list.x, Y: list.y, Z: 0.0 })?;
+        f.visual.SetSize(Vector2 { X: list.w, Y: list.h })?;
+        match r {
+            Some(r) => f.go(r, 6.0 * k, spring, time),
+            None => f.hide(time),
+        }
     }
     fn with<R>(&mut self, f: impl FnOnce(&Cx, &mut Surface, &GlassStyle) -> R) -> R {
         let cx = Cx { gfx: &self.gfx, st: &self.st, motion: self.motion, ctx: Ctx { apps: 0, monitor: 0, w: self.size.0, h: self.size.1 }, scale: self.scale, lens: &self.lens };
@@ -185,6 +216,7 @@ impl Face {
             self.style = s;
         }
         let _ = self.with(|cx, s, style| s.redo(cx, style));
+        let _ = self.over.1.color(&self.gfx, Face::shade(&self.st));
     }
     /// The pointer is there, in pixels of the window.
     fn point(&mut self, at: Option<(i32, i32)>) {
@@ -270,11 +302,25 @@ impl Win {
         })?);
         self.folder.replace(Some(f.clone()));
         f.view(details, self.icon);
+        self.tint();
         f.go(to);
         Ok(())
     }
+    /// The colour of the marks in the list.
+    fn tint(&self) {
+        let c = self.face.borrow().st.pal.accent;
+        if let Some(f) = self.folder() {
+            f.accent(c);
+        }
+    }
     /// Said from inside the list, sometimes hundreds of times in a row.
     fn told(&self, n: News) {
+        if let News::Over(r) = n {
+            if let Ok(f) = self.face.try_borrow() {
+                let _ = f.mark(r);
+            }
+            return;
+        }
         if n == News::Moved {
             self.moved.set(true);
         }
@@ -345,6 +391,8 @@ impl Win {
         if again {
             f.paint();
         }
+        drop(f);
+        self.tint();
         had
     }
     /// Follow the size of the window.
@@ -383,6 +431,7 @@ impl Win {
                 self.anew.set(true);
             }
         }
+        self.tint();
         self.fit();
     }
     /// When something has to be taken away after its animation.

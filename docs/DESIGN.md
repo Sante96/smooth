@@ -212,6 +212,11 @@ The glass is made in two ways, because a list of Windows can only be drawn on bl
 - Dark: the whole window has the acrylic of Windows (`platform/backdrop.rs`) with our tint, and one looks through the list too.
 - Light, without transparency, with high contrast, or where Windows lacks what the first needs: our own glass around a list on a solid sheet.
 
+The marks and the scroll bars are ours too (`platform/marks.rs`, `platform/scrollbar.rs`). With a name for its theme the list draws none of its own.
+What is selected is painted into the list right after it has painted itself, so that it scrolls with the files. The mark under the pointer glides,
+so it lies in a layer above the list. Where the files are, the list says through the interface for screen readers. With high contrast all of this
+stays with Windows.
+
 The acrylic and the dark lists are not documented. If a function is missing, the second way is used.
 
 ## Notification-area icons
