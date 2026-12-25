@@ -11,7 +11,7 @@ use windows::core::*;
 use windows::Win32::Foundation::*;
 use windows::Win32::System::Com::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::System::Ole::{OleFlushClipboard, OleGetClipboard};
+use windows::Win32::System::Ole::{IOleWindow, OleFlushClipboard, OleGetClipboard};
 use windows::Win32::System::Variant::VARIANT;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::Shell::Common::*;
@@ -113,6 +113,12 @@ fn rect([x, y, w, h]: [i32; 4]) -> RECT {
 }
 
 impl Shared {
+    /// Before the first folder there is only a white sheet, which nobody should see.
+    fn uncover(&self, on: bool) {
+        if let Ok(h) = self.eb.cast::<IOleWindow>().and_then(|w| unsafe { w.GetWindow() }) {
+            let _ = unsafe { ShowWindow(h, if on { SW_SHOWNA } else { SW_HIDE }) };
+        }
+    }
     fn view<T: Interface>(&self) -> Option<T> {
         unsafe { self.eb.GetCurrentView() }.ok()
     }
@@ -196,7 +202,9 @@ impl Shared {
     }
     fn arrived(&self, i: IShellItem) {
         let pick = if self.aims_at(&i) { self.aim.take().and_then(|a| a.1) } else { None };
-        self.here.replace(Some(i.clone()));
+        if self.here.replace(Some(i.clone())).is_none() {
+            self.uncover(true);
+        }
         if !self.sought.get() {
             // Whether the last folder is still there does not matter any more.
             self.turn();
@@ -322,6 +330,7 @@ impl Folder {
             SetWindowLongPtrW(h, GWLP_USERDATA, Rc::as_ptr(&f.s) as isize);
             let on: IExplorerBrowserEvents = Events(Rc::downgrade(&f.s)).into();
             f.events = f.s.eb.Advise(&on)?;
+            f.s.uncover(false);
             Ok(f)
         }
     }
