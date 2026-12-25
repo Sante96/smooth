@@ -42,6 +42,8 @@ closer look and draw on it. If you do nothing, it goes away by itself, and is in
 of their own (`timer 10`, `yt lo-fi`, `gh rust`), and the web. A right click on an app pins it, runs it as administrator, shows where
 its file is, or uninstalls it.
 
+**Folders** can open in a window of the same glass, with the list of Windows inside: *Settings → General → Open folders with Smooth*.
+
 **Alt+Tab** shows live windows. Type to filter, press a number to jump, Delete to close.
 
 **AI plan limits** of all your accounts are one small mark on the bar, a ring for each that empties as the plan is used,

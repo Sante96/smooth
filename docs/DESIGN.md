@@ -194,6 +194,26 @@ Windows keeps it on its screen otherwise. Everything is posted, never sent, so a
 
 The live picture is moved, not registered again, or it would blink with every step of the mouse.
 
+## Folders
+
+With *Open folders with Smooth*, folders open in a window of ours (`shell/files.rs`) instead of Explorer's. The list in it is the one of
+Windows (`IExplorerBrowser`, `platform/folder.rs`), and only Windows touches the files: copying, deleting, undoing, menus and questions are all its
+own. Ours is what lies around it. What lies between Smooth and Explorer goes through `files::open`: Win+E, the button on the bar, search, “Show in
+folder”. What other programs open stays with Explorer.
+
+Every window is a process, `smooth --files <folder>`. A copy that was begun there does not depend on the bar, nor on another window. When the window
+closes, the process hides and stays until everything it began is done, and at least ten seconds, because Windows does not say when it starts something.
+
+The bar speaks to these windows with messages. `WM_COPYDATA` asks “do you show this folder?”, so that the same folder does not open twice; the
+registered message `SmoothFilesCall` brings new colours, asks to close, or to open again with the program that is there after an update.
+
+The glass is made in two ways, because a list of Windows can only be drawn on black that lets everything through, or on a solid colour:
+
+- Dark: the whole window has the acrylic of Windows (`platform/backdrop.rs`) with our tint, and one looks through the list too.
+- Light, without transparency, with high contrast, or where Windows lacks what the first needs: our own glass around a list on a solid sheet.
+
+The acrylic and the dark lists are not documented. If a function is missing, the second way is used.
+
 ## Notification-area icons
 
 Programs send their icons to the window of class `Shell_TrayWnd`. Smooth has one of the same name in front of Explorer's, reads each request, and
@@ -267,6 +287,7 @@ In `%LOCALAPPDATA%\Smooth` (or the folder in `SMOOTH_HOME`):
 | `timer.json` | there only during an update: the timer that was running |
 | `update.json` | which version ran last, and which one you have been told about |
 | `claude.json` | the last plan limits Claude Code reported |
+| `files.json` | how the window for folders looked last, and where it was; only those windows write it |
 | `crash.txt` | the last panic, if there was one; it is not sent anywhere |
 
 Every file is written next to the old one and then swapped in, so a power cut leaves either the old or the new version.

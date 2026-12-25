@@ -3,6 +3,14 @@
 What is under a version here becomes the text of its release, and what the program shows before it updates. So it is written for
 those who use Smooth: what they will notice, in plain words.
 
+## Next
+
+### New
+
+- Folders can open in a window that looks like the rest of Smooth, with your places and disks on the left. Files, menus and copying work as in File
+  Explorer, because the list is the same one. Switch it on under *Settings → General → Open folders with Smooth*; Win+E and File Explorer on the bar
+  use it too. Folders that other programs open still come up in File Explorer.
+
 ## 0.4.1
 
 ### Fixed
