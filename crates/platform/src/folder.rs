@@ -1,7 +1,8 @@
 //! The file list of Windows, inside a window of ours. Only Windows touches the files.
-use crate::util::{hwnd, take};
+use crate::util::{hwnd, id, take};
 use smooth_core::files::Target;
 use std::cell::{Cell, RefCell};
+use std::ffi::c_void;
 use std::path::Path;
 use std::rc::{Rc, Weak};
 use std::sync::atomic::{AtomicI32, Ordering::Acquire};
@@ -10,8 +11,9 @@ use windows::core::*;
 use windows::Win32::Foundation::*;
 use windows::Win32::System::Com::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::System::Ole::OleFlushClipboard;
+use windows::Win32::System::Ole::{OleFlushClipboard, OleGetClipboard};
 use windows::Win32::System::Variant::VARIANT;
+use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::Shell::Common::*;
 use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
@@ -307,9 +309,33 @@ impl Folder {
         if !(WM_KEYFIRST..=WM_KEYLAST).contains(&m.message) {
             return false;
         }
+        let down = |k: VIRTUAL_KEY| unsafe { GetKeyState(k.0 as i32) } < 0;
+        let paste = m.message == WM_KEYDOWN && m.wParam.0 == VK_V.0 as usize && down(VK_CONTROL) && !down(VK_SHIFT) && !down(VK_MENU);
+        // While a name is typed, it is text that is pasted.
+        if paste && crate::wins::class(m.hwnd) != "Edit" && self.paste_aside() {
+            return true;
+        }
         let Ok(list) = self.s.eb.cast::<IInputObject>() else { return false };
         // Not through the wrapper, which takes the `S_FALSE` of a key that was not used for a success.
         unsafe { (list.vtable().TranslateAcceleratorIO)(list.as_raw(), m) == S_OK }
+    }
+    /// Files whose program does not allow for it (Explorer does) are pasted by Windows on the thread that asks, and until the
+    /// last one is there nothing else happens on it. So a thread of their own asks for them. It is in the count of `Work`.
+    fn paste_aside(&self) -> bool {
+        unsafe {
+            let from = OleGetClipboard().and_then(|d| d.cast::<IDataObjectAsyncCapability>());
+            if from.and_then(|d| d.GetAsyncMode()).is_ok_and(|on| on.as_bool()) {
+                return false;
+            }
+            let Some(Ok(h)) = self.s.view::<IShellView>().map(|v| v.GetWindow()) else { return false };
+            let Some(here) = self.s.here.borrow().clone() else { return false };
+            let what = Box::into_raw(Box::new((path(&here), id(h))));
+            let begun = SHCreateThread(Some(paste), Some(what as _), (CTF_OLEINITIALIZE | CTF_THREAD_REF) as u32, None).is_ok();
+            if !begun {
+                drop(Box::from_raw(what));
+            }
+            begun
+        }
     }
     /// The same as dropping it.
     pub fn close(self) {}
@@ -324,6 +350,30 @@ impl Drop for Folder {
             let _ = self.s.eb.Destroy();
             let _ = DestroyWindow(self.s.ears.get());
         }
+    }
+}
+
+/// Into this folder, on behalf of this window.
+unsafe extern "system" fn paste(what: *mut c_void) -> u32 {
+    unsafe {
+        let (to, h) = *Box::from_raw(what as *mut (String, isize));
+        let menu = parse(to.as_ref()).and_then(|i| i.BindToHandler::<_, IShellFolder>(None, &BHID_SFObject).ok()).and_then(|f| f.CreateViewObject(hwnd(h)).ok());
+        if let Some(menu) = menu {
+            // What goes wrong is said by Windows.
+            let _ = order(&menu, hwnd(h), s!("paste"));
+        }
+    }
+    0
+}
+/// What a click in a menu of Windows does.
+fn order(menu: &IContextMenu, h: HWND, verb: PCSTR) -> Result<()> {
+    unsafe {
+        let m = CreatePopupMenu()?;
+        let what = CMINVOKECOMMANDINFO { cbSize: size_of::<CMINVOKECOMMANDINFO>() as u32, hwnd: h, lpVerb: verb, nShow: SW_SHOWNORMAL.0, ..Default::default() };
+        // The commands are there only once the menu is filled.
+        let done = menu.QueryContextMenu(m, 0, 1, 0x7fff, CMF_NORMAL).ok().and_then(|_| menu.InvokeCommand(&what));
+        let _ = DestroyMenu(m);
+        done
     }
 }
 
@@ -445,8 +495,7 @@ impl Work {
             // Fails only without memory, and then nothing is counted.
             let _ = SHCreateThreadRef(count.as_ptr(), &mut o);
             SHSetInstanceExplorer(o.as_ref());
-            // With this one, what was copied here is pasted by threads of its own. What comes from another program is
-            // pasted on our thread all the same, and the list does not come back before that is done.
+            // With this one, what was copied here is pasted by threads of its own.
             let _ = SHSetThreadRef(o.as_ref());
         }
         std::mem::forget(o);
@@ -480,9 +529,9 @@ impl Work {
         }
     }
 }
-/// Copying and moving are in the count from the start. For what may not be, deleting or undoing, this is the time its window has
-/// to appear.
-const QUIET: Duration = Duration::from_secs(1);
+/// What was copied here is in the count from the start. What was copied in Explorer is not, nor may be deleting or undoing: this is
+/// the time their window has to appear. It took half a second with 10000 files.
+const QUIET: Duration = Duration::from_secs(10);
 /// Somebody may keep our data without working on it, and the process must end some day: a count without a window, which every
 /// long operation has, is believed for this long.
 const LEAK: Duration = Duration::from_secs(60);
@@ -506,13 +555,13 @@ fn operating() -> bool {
 mod tests {
     use super::*;
     use crate::clipboard::{self, Clip};
-    use crate::util::{id, monitors};
+    use crate::util::monitors;
     use std::io::{Read, Seek, SeekFrom, Write};
     use std::path::PathBuf;
+    use std::sync::{Mutex, MutexGuard};
     use windows::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
     use windows::Win32::System::DataExchange::CountClipboardFormats;
     use windows::Win32::System::Ole::{OleInitialize, OleSetClipboard};
-    use windows::Win32::UI::Input::KeyboardAndMouse::*;
 
     /// A folder of our own, gone at the end however the test ends.
     struct Temp(PathBuf);
@@ -575,17 +624,9 @@ mod tests {
     const THIS_PC: &str = "::{20D04FE0-3AEA-1069-A2D8-08002B30309D}";
 
     /// What a click in the menu of the list does.
-    fn order(f: &Folder, on: _SVGIO, verb: PCSTR) {
-        unsafe {
-            let v = f.s.view::<IShellView>().unwrap();
-            let menu: IContextMenu = v.GetItemObject(on).unwrap();
-            let h = CreatePopupMenu().unwrap();
-            menu.QueryContextMenu(h, 0, 1, 0x7fff, CMF_NORMAL).unwrap();
-            let what = CMINVOKECOMMANDINFO { cbSize: size_of::<CMINVOKECOMMANDINFO>() as u32, hwnd: v.GetWindow().unwrap(), lpVerb: verb, nShow: SW_SHOWNOACTIVATE.0, ..Default::default() };
-            let done = menu.InvokeCommand(&what);
-            DestroyMenu(h).unwrap();
-            done.unwrap();
-        }
+    fn choose(f: &Folder, on: _SVGIO, verb: PCSTR) {
+        let v = f.s.view::<IShellView>().unwrap();
+        unsafe { order(&v.GetItemObject(on).unwrap(), v.GetWindow().unwrap(), verb) }.unwrap();
     }
     /// Whether the list takes a key pressed in the window that has the keyboard.
     fn press(f: &Folder, k: VIRTUAL_KEY) -> bool {
@@ -601,13 +642,15 @@ mod tests {
         (crate::util::text(&class), crate::util::text(&words))
     }
 
-    /// What the user had copied, put back at the end.
-    struct Clipboard(isize, Option<Clip>);
+    /// What the user had copied, put back at the end. There is only one, so these tests go one at a time.
+    struct Clipboard(isize, Option<Clip>, #[allow(dead_code)] MutexGuard<'static, ()>);
+    static ONE: Mutex<()> = Mutex::new(());
     impl Clipboard {
         fn keep(owner: isize) -> Clipboard {
+            let one = ONE.lock().unwrap_or_else(|e| e.into_inner());
             let c = clipboard::read(owner);
             assert!(c.is_some() || unsafe { CountClipboardFormats() } == 0, "what is on the clipboard could not be put back");
-            Clipboard(owner, c)
+            Clipboard(owner, c, one)
         }
     }
     impl Drop for Clipboard {
@@ -736,52 +779,117 @@ mod tests {
         until("goes up", || at(&f) == text(temp.0.parent().unwrap()));
     }
 
+    /// Windows gives a copy its full size at once, so the end has to be told from nothing.
+    fn big(p: &Path) {
+        let mut f = std::fs::File::create(p).unwrap();
+        f.seek(SeekFrom::Start((2 << 30) - 4)).unwrap();
+        f.write_all(b"last").unwrap();
+    }
+    fn whole(p: &Path) -> bool {
+        let mut end = [0; 4];
+        std::fs::File::open(p).and_then(|mut f| f.seek(SeekFrom::End(-4)).and_then(|_| f.read_exact(&mut end))).is_ok_and(|_| &end == b"last")
+    }
+    fn room(p: &Path) {
+        let mut free = 0;
+        unsafe { GetDiskFreeSpaceExW(&HSTRING::from(p), Some(&mut free), None, None) }.unwrap();
+        assert!(free > 6 << 30, "not enough room");
+    }
+    /// A list where this file is copied or cut.
+    fn picked(host: &Host, p: &Path, verb: PCSTR) -> Folder {
+        let f = Folder::new(host.0, [0, 0, 800, 500], false, |_| ()).unwrap();
+        f.go(&Target::Select(text(p)));
+        until("selects", || f.counts().1 == 1);
+        choose(&f, SVGIO_SELECTION, verb);
+        f
+    }
+
     #[test]
     #[ignore = "needs a desktop and 4 GB, and uses the clipboard"]
     fn a_copy_outlives_its_window() {
         let (host, temp) = (Host::new(), Temp::new("copy"));
         let _clipboard = Clipboard::keep(host.0);
-        let mut free = 0;
-        unsafe { GetDiskFreeSpaceExW(&HSTRING::from(temp.0.as_path()), Some(&mut free), None, None) }.unwrap();
-        assert!(free > 6 << 30, "not enough room");
-        let (from, to) = (temp.0.join("from"), temp.0.join("to"));
-        std::fs::create_dir(&from).unwrap();
-        std::fs::create_dir(&to).unwrap();
-        // Windows gives the copy its full size at once, so the end has to be told from nothing.
-        let mut f = std::fs::File::create(from.join("big.bin")).unwrap();
-        f.seek(SeekFrom::Start((2 << 30) - 4)).unwrap();
-        f.write_all(b"last").unwrap();
-        drop(f);
-        let whole = || {
-            let mut end = [0; 4];
-            std::fs::File::open(to.join("big.bin")).and_then(|mut f| f.seek(SeekFrom::End(-4)).and_then(|_| f.read_exact(&mut end))).is_ok_and(|_| &end == b"last")
-        };
-
-        let copied = || {
-            let f = Folder::new(host.0, [0, 0, 800, 500], false, |_| ()).unwrap();
-            f.go(&Target::Select(text(&from.join("big.bin"))));
-            until("selects", || f.counts() == (1, 1));
-            order(&f, SVGIO_SELECTION, s!("copy"));
-            f
-        };
+        room(&temp.0);
+        let (from, to) = (temp.0.join("from").join("big.bin"), temp.0.join("from").join("to"));
+        std::fs::create_dir_all(&to).unwrap();
+        big(&from);
         // With nothing at work the end comes soon, even with files of ours on the clipboard.
         let work = Work::watch();
-        copied().close();
+        picked(&host, &from, s!("copy")).close();
         let t = Instant::now();
         work.wait();
-        assert!(t.elapsed() < Duration::from_secs(2), "{:?}", t.elapsed());
+        assert!(t.elapsed() < QUIET + Duration::from_secs(1), "{:?}", t.elapsed());
 
         let work = Work::watch();
-        let f = copied();
+        let f = picked(&host, &from, s!("copy"));
         f.go_to(&text(&to));
         until("opens", || at(&f) == text(&to));
         // Windows has only just begun when the window goes.
-        order(&f, SVGIO_BACKGROUND, s!("paste"));
+        choose(&f, SVGIO_BACKGROUND, s!("paste"));
         f.close();
-        assert!(!whole(), "the copy was over before the window closed");
+        assert!(!whole(&to.join("big.bin")), "the copy was over before the window closed");
         assert!(work.0.load(Acquire) > 1, "nothing holds the count");
         work.wait();
         assert_eq!(std::fs::metadata(to.join("big.bin")).unwrap().len(), 2 << 30);
-        assert!(whole());
+        assert!(whole(&to.join("big.bin")));
+    }
+
+    /// Another program, gone at the end.
+    struct Other(std::process::Child);
+    impl Drop for Other {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+
+    #[test]
+    #[ignore = "needs a desktop and 4 GB, and uses the clipboard"]
+    fn files_of_another_program_are_pasted() {
+        const ROLE: &str = "SMOOTH_TEST_COPIES";
+        if let Ok(how) = std::env::var(ROLE) {
+            let (verb, file) = how.split_once(' ').unwrap();
+            // Explorer has threads for the files it gives away, other programs do not.
+            let _work = (verb == "explorer").then(Work::watch);
+            let host = Host::new();
+            let _f = picked(&host, file.as_ref(), if verb == "cut" { s!("cut") } else { s!("copy") });
+            let t = Instant::now();
+            while t.elapsed() < Duration::from_secs(60) {
+                pump();
+            }
+            return;
+        }
+        let (host, temp) = (Host::new(), Temp::new("paste"));
+        let _clipboard = Clipboard::keep(host.0);
+        room(&temp.0);
+        for how in ["copy", "cut", "explorer"] {
+            let (from, to) = (temp.0.join(how).join("big.bin"), temp.0.join(how).join("to"));
+            std::fs::create_dir_all(&to).unwrap();
+            big(&from);
+            let me = std::env::current_exe().unwrap();
+            let other = std::process::Command::new(me).args(["files_of_another_program", "--ignored"]).env(ROLE, format!("{how} {}", text(&from))).spawn();
+            let _other = Other(other.unwrap());
+            until("is copied elsewhere", || clipboard::read(host.0) == Some(Clip::Files(vec![text(&from)])));
+
+            let work = Work::watch();
+            let f = Folder::new(host.0, [0, 0, 800, 500], false, |_| ()).unwrap();
+            f.go_to(&text(&to));
+            until("opens", || at(&f) == text(&to));
+            unsafe { f.s.eb.cast::<IInputObject>().unwrap().UIActivateIO(true, std::ptr::null()) }.unwrap();
+            until("has the keyboard", || focused().0 == "DirectUIHWND");
+            let mut keys = [0; 256];
+            keys[VK_CONTROL.0 as usize] = 0x80;
+            unsafe { SetKeyboardState(&keys) }.unwrap();
+            let t = Instant::now();
+            assert!(press(&f, VK_V));
+            let took = t.elapsed();
+            unsafe { SetKeyboardState(&[0; 256]) }.unwrap();
+            let to = to.join("big.bin");
+            assert!(took < Duration::from_millis(500) && (how == "cut" || !whole(&to)), "{how}: the window stood still for {took:?}");
+            f.close();
+            assert!(how == "explorer" || work.0.load(Acquire) > 1, "{how}: nothing holds the count");
+            work.wait();
+            assert!(whole(&to), "{how}: not all is there");
+            assert_eq!(from.exists(), how != "cut");
+        }
     }
 }
