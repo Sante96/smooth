@@ -867,8 +867,9 @@ mod tests {
             big(&from);
             let me = std::env::current_exe().unwrap();
             let other = std::process::Command::new(me).args(["files_of_another_program", "--ignored"]).env(ROLE, format!("{how} {}", text(&from))).spawn();
-            let _other = Other(other.unwrap());
-            until("is copied elsewhere", || clipboard::read(host.0) == Some(Clip::Files(vec![text(&from)])));
+            let other = Other(other.unwrap());
+            // Looking inside all the time would keep the other one from writing.
+            until("is copied elsewhere", || crate::wins::pid(hwnd(clipboard::owner())) == other.0.id() && clipboard::read(host.0) == Some(Clip::Files(vec![text(&from)])));
 
             let work = Work::watch();
             let f = Folder::new(host.0, [0, 0, 800, 500], false, |_| ()).unwrap();
