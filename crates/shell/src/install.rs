@@ -1,6 +1,7 @@
 //! Everything written outside the data folder: starting with Windows, the installed copy, and
 //! the connection to Claude Code. All of it belongs to the current user and can be undone.
 use crate::win::{call, Call};
+use smooth_core::files;
 use smooth_core::i18n::tr;
 use smooth_core::store::write_atomic;
 use smooth_core::usage::{self, Plan};
@@ -56,8 +57,36 @@ fn shortcut() -> PathBuf {
     folder("APPDATA", r"Microsoft\Windows\Start Menu\Programs\Smooth.lnk")
 }
 
+/// The shortcut to the window for folders is in the user's language, so it is known by what is in it.
+fn folder_links() -> Vec<PathBuf> {
+    let id: Vec<u8> = files::ID.encode_utf16().flat_map(u16::to_le_bytes).collect();
+    let all = std::fs::read_dir(folder("APPDATA", r"Microsoft\Windows\Start Menu\Programs")).into_iter().flatten().flatten().map(|e| e.path());
+    all.filter(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("lnk")) && std::fs::read(p).is_ok_and(|b| b.windows(id.len()).any(|w| w == id))).collect()
+}
+/// Put it into the Start menu, or take it away.
+pub fn folders(on: bool) -> Done {
+    for p in folder_links() {
+        let _ = std::fs::remove_file(p);
+    }
+    let at = shortcut().with_file_name(format!("{}.lnk", tr("Folders")));
+    // One with that name may be the user's own.
+    if !on || at.exists() {
+        return Ok(());
+    }
+    let icon = folder("SystemRoot", r"System32\imageres.dll");
+    apps::write_link(&at, &exe().to_string_lossy(), "--files", tr("Your folders, the way Smooth looks"), Some((files::ID, &icon.to_string_lossy(), FOLDER)))
+}
+/// The icon of a folder in `imageres.dll`.
+const FOLDER: i32 = -3;
+
+/// Close the windows for folders. Nothing may be touched while one of them is still copying.
+fn close_folders() -> Done {
+    crate::files::leave().then_some(()).ok_or_else(|| wrong(tr("Files are still being copied. Try again when that is done.")))
+}
+
 /// Ask the running copy to leave, and wait until its file is free.
 fn stop(file: &Path) -> Done {
+    close_folders()?;
     call(Call::Quit);
     for _ in 0..60 {
         if !file.exists() || std::fs::OpenOptions::new().write(true).open(file).is_ok() {
@@ -79,7 +108,7 @@ pub fn install() -> Done {
         std::fs::copy(&from, &to).map_err(wrong)?;
     }
     let path = to.to_string_lossy();
-    apps::write_link(&shortcut(), &path, "", tr("A shell for Windows 11"))?;
+    apps::write_link(&shortcut(), &path, "", tr("A shell for Windows 11"), None)?;
     let size = to.metadata().map(|m| m.len() / 1024).unwrap_or(0) as u32;
     for (k, v) in [
         ("DisplayName", APP),
@@ -122,12 +151,14 @@ pub fn uninstall() -> Done {
         return Ok(());
     }
     let to = home().join("smooth.exe");
+    close_folders()?;
     call(Call::Quit);
     std::thread::sleep(Duration::from_millis(1500));
     taskbar::restore();
     let _ = claude_undo();
     set_autostart(false)?;
     let _ = std::fs::remove_file(shortcut());
+    let _ = folders(false);
     if exe() == to {
         crate::update::clean();
     }

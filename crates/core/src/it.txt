@@ -492,3 +492,7 @@ Restore = Ripristina
 Icons = Icone
 Details = Dettagli
 Open in File Explorer = Apri in Esplora file
+Open folders with Smooth = Apri le cartelle con Smooth
+Win+E and File Explorer on the bar too = Anche Win+E ed Esplora file sulla barra
+Files are still being copied. Try again when that is done. = È ancora in corso una copia di file. Riprova quando è finita.
+Your folders, the way Smooth looks = Le tue cartelle, nello stile di Smooth

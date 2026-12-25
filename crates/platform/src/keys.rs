@@ -20,6 +20,8 @@ pub enum Key {
     Search,
     /// Win+V: what was copied.
     Clips,
+    /// Win+E.
+    Files,
     /// Alt+Tab pressed; true goes backwards.
     Switch(bool),
     /// Alt released: go to the chosen window.
@@ -35,6 +37,7 @@ pub static WIN: AtomicBool = AtomicBool::new(false);
 pub static ALT_TAB: AtomicBool = AtomicBool::new(false);
 pub static VOLUME: AtomicBool = AtomicBool::new(false);
 pub static CLIPS: AtomicBool = AtomicBool::new(false);
+pub static FILES: AtomicBool = AtomicBool::new(false);
 /// Set by the shell while the window switcher is open.
 pub static SWITCHING: AtomicBool = AtomicBool::new(false);
 static THREAD: AtomicU32 = AtomicU32::new(0);
@@ -79,6 +82,7 @@ struct On {
     alt_tab: bool,
     volume: bool,
     clips: bool,
+    files: bool,
     switching: bool,
 }
 
@@ -192,6 +196,7 @@ impl Machine {
             if !self.alt && !self.down[VK_LCONTROL.0 as usize] && !self.down[VK_RCONTROL.0 as usize] {
                 let k = match vk {
                     0x56 if on.clips && !self.shift => Some(Key::Clips),
+                    0x45 if on.files && !self.shift => Some(Key::Files),
                     _ if !on.win => None,
                     0x31..=0x39 => Some(Key::App(vk as usize - 0x31, self.shift)),
                     0x41 if !self.shift => Some(Key::Quick),
@@ -246,7 +251,14 @@ unsafe extern "system" fn hook(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
             let k = &*(l.0 as *const KBDLLHOOKSTRUCT);
             if k.dwExtraInfo != OURS {
                 let down = matches!(w.0 as u32, WM_KEYDOWN | WM_SYSKEYDOWN);
-                let on = On { win: WIN.load(Relaxed), alt_tab: ALT_TAB.load(Relaxed), volume: VOLUME.load(Relaxed), clips: CLIPS.load(Relaxed), switching: SWITCHING.load(Relaxed) };
+                let on = On {
+                    win: WIN.load(Relaxed),
+                    alt_tab: ALT_TAB.load(Relaxed),
+                    volume: VOLUME.load(Relaxed),
+                    clips: CLIPS.load(Relaxed),
+                    files: FILES.load(Relaxed),
+                    switching: SWITCHING.load(Relaxed),
+                };
                 let v = STATE.with_borrow_mut(|(m, post)| {
                     let held = |v: VIRTUAL_KEY| GetAsyncKeyState(v.0 as i32) < 0;
                     let v = VIRTUAL_KEY(k.vkCode as u16);
@@ -324,7 +336,7 @@ pub fn stop() {
 #[cfg(test)]
 mod tests {
     use super::*;
-    const ALL: On = On { win: true, alt_tab: true, volume: true, clips: true, switching: false };
+    const ALL: On = On { win: true, alt_tab: true, volume: true, clips: true, files: false, switching: false };
     fn run(m: &mut Machine, on: &On, keys: &[(u16, bool)]) -> Vec<Verdict> {
         keys.iter().map(|k| m.step(k.0, k.1, on)).collect()
     }
@@ -372,6 +384,20 @@ mod tests {
         assert!(v.iter().all(|v| *v == Verdict::default()));
     }
     #[test]
+    fn win_e_opens_our_folders() {
+        const E: u16 = 0x45;
+        for on in [On { files: true, ..ALL }, On { win: false, files: true, ..ALL }] {
+            let v = run(&mut Machine::default(), &on, &[(LWIN, true), (E, true), (E, true), (E, false), (LWIN, false)]);
+            assert_eq!(v[1], Verdict { swallow: true, mask: false, key: Some(Key::Files) });
+            assert_eq!((v[2].key, v[2].swallow, v[3].swallow), (None, true, true));
+            assert_eq!(v[4], Verdict { swallow: false, mask: true, key: None }, "start must not open afterwards");
+        }
+        for other in [VK_LSHIFT.0, VK_LCONTROL.0, ALT] {
+            let v = run(&mut Machine::default(), &On { files: true, ..ALL }, &[(LWIN, true), (other, true), (E, true), (E, false)]);
+            assert!(v.iter().all(|v| !v.swallow && v.key.is_none()));
+        }
+    }
+    #[test]
     fn alt_tab() {
         let mut m = Machine::default();
         let v = run(&mut m, &ALL, &[(ALT, true), (TAB, true)]);
@@ -408,7 +434,7 @@ mod tests {
     }
     #[test]
     fn everything_off_changes_nothing() {
-        let off = On { win: false, alt_tab: false, volume: false, clips: false, switching: false };
+        let off = On { win: false, alt_tab: false, volume: false, clips: false, files: false, switching: false };
         let v = run(&mut Machine::default(), &off, &[(LWIN, true), (0x31, true), (0x56, true), (LWIN, false), (ALT, true), (TAB, true), (ALT, false), (VK_VOLUME_UP.0, true)]);
         assert!(v.iter().all(|v| *v == Verdict::default()));
     }

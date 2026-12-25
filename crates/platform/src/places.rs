@@ -13,12 +13,14 @@ use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 /// Desktop, Downloads, Documents, Pictures, Music and Videos, each with its name and path.
-pub fn known() -> [Option<(String, String)>; 6] {
-    [FOLDERID_Desktop, FOLDERID_Downloads, FOLDERID_Documents, FOLDERID_Pictures, FOLDERID_Music, FOLDERID_Videos].map(|id| unsafe {
+pub fn known() -> Vec<Option<(String, String)>> {
+    let all = [FOLDERID_Desktop, FOLDERID_Downloads, FOLDERID_Documents, FOLDERID_Pictures, FOLDERID_Music, FOLDERID_Videos];
+    let all = all.into_iter().map(|id| unsafe {
         let i: IShellItem = SHGetKnownFolderItem(&id, KF_FLAG_DEFAULT, None).ok()?;
         let name = |how| i.GetDisplayName(how).map(crate::util::take).ok();
         Some((name(SIGDN_NORMALDISPLAY)?, name(SIGDN_FILESYSPATH)?))
-    })
+    });
+    all.collect()
 }
 /// The letters of the drives that are somewhere else.
 pub fn remote() -> Vec<char> {

@@ -6,6 +6,7 @@ use crate::state::*;
 use crate::surface::{Poke, STEP};
 use crate::views::topic;
 use smooth_core::edit::TextBox;
+use smooth_core::files::Target;
 use smooth_core::i18n::tr;
 use smooth_core::removal::Remove;
 use smooth_core::stash::StashKind;
@@ -329,19 +330,27 @@ impl App {
             Act::Url(u) => {
                 self.expect();
                 self.close(false);
+                let ours = self.st.cfg.files.ours.then_some(self.st.accent);
                 let shot = u.starts_with("ms-screenclip:");
                 util::thread("open", move || {
                     if shot {
                         // Our own panel should not be in the picture.
                         std::thread::sleep(Duration::from_millis(350));
                     }
-                    util::open(&u);
+                    match ours {
+                        Some(accent) if std::path::Path::new(&u).is_dir() => crate::files::open(&Target::Folder(u), accent),
+                        _ => drop(util::open(&u)),
+                    }
                 });
             }
             Act::Reveal(p) => {
                 self.expect();
                 self.close(false);
-                util::thread("open", move || util::reveal(&p));
+                let ours = self.st.cfg.files.ours.then_some(self.st.accent);
+                util::thread("open", move || match ours {
+                    Some(accent) if std::path::Path::new(&p).parent().is_some_and(|d| d.is_dir()) => crate::files::open(&Target::Select(p), accent),
+                    _ => util::reveal(&p),
+                });
             }
             Act::Copy(t) => {
                 if self.copy(&t) {
@@ -440,12 +449,15 @@ impl App {
         self.poke(id, Poke::Hop(STEP));
         wins::activate(w);
     }
-    fn launch(&mut self, id: String, admin: bool) {
+    pub fn launch(&mut self, id: String, admin: bool) {
         self.expect();
         self.close(false);
         self.starts(&id);
-        util::thread("launch", move || {
-            apps::launch(&id, admin);
+        let folders = [smooth_core::tasks::EXPLORER, smooth_core::files::ID].iter().any(|f| f.eq_ignore_ascii_case(&id));
+        let ours = (self.st.cfg.files.ours && folders && !admin).then_some(self.st.accent);
+        util::thread("launch", move || match ours {
+            Some(accent) => crate::files::open(&Target::ThisPc, accent),
+            None => drop(apps::launch(&id, admin)),
         });
     }
     fn timer(&mut self, secs: i64, focus: bool) {

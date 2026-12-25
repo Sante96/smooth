@@ -11,9 +11,11 @@ use windows::Win32::Graphics::Gdi::DeleteObject;
 use windows::Win32::Storage::EnhancedStorage::*;
 use windows::Win32::Storage::FileSystem::{FindCloseChangeNotification, FindFirstChangeNotificationW, FindNextChangeNotification, FILE_NOTIFY_CHANGE_DIR_NAME, FILE_NOTIFY_CHANGE_FILE_NAME};
 use windows::Win32::Storage::Packaging::Appx::{GetStagedPackageOrigin, PackageOrigin, PackageOrigin_Inbox};
+use windows::Win32::System::Com::StructuredStorage::PROPVARIANT;
 use windows::Win32::System::Com::*;
 use windows::Win32::System::Registry::{RegCloseKey, RegNotifyChangeKeyValue, RegOpenKeyExW, HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_NOTIFY, KEY_READ, REG_NOTIFY_CHANGE_NAME};
 use windows::Win32::System::Threading::{CreateEventW, WaitForMultipleObjects, INFINITE};
+use windows::Win32::UI::Shell::PropertiesSystem::IPropertyStore;
 use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::{DestroyIcon, HICON};
 
@@ -398,13 +400,19 @@ fn link_target(lnk: &str) -> Option<String> {
     }
 }
 
-/// Put a shortcut to a program in a folder.
-pub fn write_link(at: &Path, exe: &str, args: &str, about: &str) -> Result<()> {
+/// Put a shortcut to a program in a folder. `own`: the name under which its windows go, and an icon: a file and a number in it.
+pub fn write_link(at: &Path, exe: &str, args: &str, about: &str, own: Option<(&str, &str, i32)>) -> Result<()> {
     unsafe {
         let l: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER)?;
         l.SetPath(&HSTRING::from(exe))?;
         l.SetArguments(&HSTRING::from(args))?;
         l.SetDescription(&HSTRING::from(about))?;
+        if let Some((id, icon, n)) = own {
+            l.SetIconLocation(&HSTRING::from(icon), n)?;
+            let s = l.cast::<IPropertyStore>()?;
+            s.SetValue(&PKEY_AppUserModel_ID, &PROPVARIANT::from(id))?;
+            s.Commit()?;
+        }
         l.cast::<IPersistFile>()?.Save(&HSTRING::from(at.as_os_str()), true)
     }
 }
@@ -555,5 +563,22 @@ mod tests {
             let _ = CloseHandle(stop);
         }
         let _ = std::fs::remove_dir_all(&dir);
+    }
+    #[test]
+    fn a_shortcut_with_a_name_of_its_own() {
+        use std::time::Duration;
+        let at = std::env::temp_dir().join(format!("smooth-link-{}.lnk", std::process::id()));
+        let to = at.clone();
+        let (tx, rx) = std::sync::mpsc::channel();
+        // From a thread like those the shell uses.
+        crate::util::thread("link", move || {
+            let exe = std::env::current_exe().unwrap();
+            let _ = tx.send(write_link(&to, &exe.to_string_lossy(), "--files", "", Some((smooth_core::files::ID, r"C:\Windows\System32\imageres.dll", -3))));
+        });
+        rx.recv_timeout(Duration::from_secs(10)).unwrap().unwrap();
+        let b = std::fs::read(&at).unwrap();
+        std::fs::remove_file(&at).unwrap();
+        let id: Vec<u8> = smooth_core::files::ID.encode_utf16().flat_map(u16::to_le_bytes).collect();
+        assert!(b.windows(id.len()).any(|w| w == id));
     }
 }

@@ -1080,6 +1080,7 @@ impl App {
                     st.accent = accent;
                     self.look();
                     self.restyle();
+                    crate::files::tell_look(accent);
                 }
                 self.dirty |= topic::WALL;
             }
@@ -1195,7 +1196,10 @@ impl App {
         // The list of Windows does the job when ours has nothing to show.
         let clips = g.clips_key && self.st.cfg.feeds.clipboard;
         keys::CLIPS.store(on && clips, Relaxed);
-        if win || on && (g.alt_tab || g.media_keys || clips) {
+        // During a game too, or the other window would open.
+        let files = !self.run.trial && self.st.cfg.files.ours;
+        keys::FILES.store(files, Relaxed);
+        if win || files || on && (g.alt_tab || g.media_keys || clips) {
             keys::start(self.link.post(Msg::Key));
         } else {
             keys::stop();
@@ -1273,7 +1277,9 @@ impl App {
         for w in &list {
             let own = smooth_core::tasks::own_shortcut(&w.aumid, &st.shortcuts, &apps).map(str::to_string);
             let app = || smooth_core::tasks::match_app(&w.aumid, &w.exe, &apps).map(|i| st.apps[i].id.clone());
-            let id = own.or_else(app).unwrap_or_else(|| {
+            let folders = st.cfg.files.ours && w.aumid == smooth_core::files::ID;
+            let folders = || folders.then(|| smooth_core::tasks::folder_button(st.pins()).to_string());
+            let id = own.or_else(folders).or_else(app).unwrap_or_else(|| {
                 // A pinned program that is not in the app list goes by its path.
                 if !w.exe.is_empty() {
                     w.exe.clone()
@@ -1943,7 +1949,7 @@ impl App {
         }
         let g = |c: &Config| {
             let g = &c.general;
-            (g.replace_taskbar, g.win_key, g.alt_tab, g.media_keys, g.clips_key && c.feeds.clipboard, c.bar.reserve_space, c.bar.hide)
+            (g.replace_taskbar, g.win_key, g.alt_tab, g.media_keys, g.clips_key && c.feeds.clipboard, c.bar.reserve_space, c.bar.hide, c.files.ours)
         };
         if g(&was) != g(&now) {
             self.take_over();
@@ -1974,7 +1980,11 @@ impl App {
             self.st.github.clear();
             self.later(Tick::Github, 0);
         }
-        if was.bar.pins != now.bar.pins || was.bar.hidden_apps != now.bar.hidden_apps {
+        if was.files != now.files && !self.run.trial {
+            let on = now.files.ours;
+            util::thread("shortcut", move || drop(crate::install::folders(on)));
+        }
+        if was.bar.pins != now.bar.pins || was.bar.hidden_apps != now.bar.hidden_apps || was.files != now.files {
             self.windows();
         }
         if was.bar.pins != now.bar.pins || was.bar.start_pins != now.bar.start_pins {
@@ -1992,6 +2002,7 @@ impl App {
         let mut ok = true;
         if u.config {
             ok &= st.cfg.save(&file("config.toml")).is_ok();
+            crate::files::tell_look(st.accent);
         }
         if u.todos {
             ok &= store::save(&file("todos.json"), &st.todos).is_ok();

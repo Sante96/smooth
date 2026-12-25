@@ -119,6 +119,14 @@ pub struct Config {
     pub games: Games,
     pub feeds: Feeds,
     pub ai: Ai,
+    pub files: Files,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Files {
+    /// Folders open in our window instead of Explorer's.
+    pub ours: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -385,6 +393,7 @@ impl Config {
             games: section(&t, "games"),
             feeds: section(&t, "feeds"),
             ai: section(&t, "ai"),
+            files: section(&t, "files"),
         };
         c.repair();
         c
@@ -474,5 +483,10 @@ mod tests {
     fn values_are_clamped() {
         let c = Config::parse("[look]\ntint = 9.0\naccent = \"red\"\n[alerts]\nseconds = 0\n");
         assert_eq!((c.look.tint, c.look.accent.as_str(), c.alerts.seconds), (0.95, "", 2));
+    }
+    #[test]
+    fn folders_are_left_to_windows_unless_asked() {
+        assert!(!Config::parse("[general]\nname = \"A\"").files.ours);
+        assert!(Config::parse("[files]\nours = true").files.ours);
     }
 }

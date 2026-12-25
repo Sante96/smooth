@@ -43,6 +43,11 @@ pub fn pins_first(order: &mut [String], pins: &[String]) {
     order.sort_by_key(|id| pins.iter().position(|p| p == id).unwrap_or(pins.len()));
 }
 
+/// The button our windows for folders share: the one one is used to, unless they were pinned by themselves.
+pub fn folder_button(pins: &[String]) -> &'static str {
+    pins.iter().find(|p| p.as_str() == crate::files::ID).map_or(EXPLORER, |_| crate::files::ID)
+}
+
 /// Finds the installed app a window belongs to. `apps` are `(id, program behind the shortcut)`.
 pub fn match_app(aumid: &str, exe: &str, apps: &[(&str, &str)]) -> Option<usize> {
     let same = |a: &str, b: &str| a.eq_ignore_ascii_case(b);
@@ -140,6 +145,12 @@ mod tests {
         // Already in front: that one stays, instead of the next one coming or it being put away.
         assert_eq!(to_show(&[1], 1), Some(1));
         assert_eq!(to_show(&[1, 2], 2), Some(2));
+    }
+    #[test]
+    fn whose_button_folders_use() {
+        assert_eq!(folder_button(&s(&["a", EXPLORER])), EXPLORER);
+        assert_eq!(folder_button(&[]), EXPLORER);
+        assert_eq!(folder_button(&s(&[EXPLORER, crate::files::ID])), crate::files::ID);
     }
     #[test]
     fn pins_first_then_open_ones() {

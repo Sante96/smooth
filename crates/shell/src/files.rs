@@ -52,7 +52,7 @@ const THIS_PC: &str = "::{20D04FE0-3AEA-1069-A2D8-08002B30309D}";
 
 /// What was found out on other threads.
 enum Late {
-    Places([Option<(String, String)>; 6]),
+    Places(Vec<Option<(String, String)>>),
     Drives(Vec<stats::Disk>, Vec<char>),
     Accent(Color),
 }

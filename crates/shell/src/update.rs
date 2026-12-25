@@ -109,10 +109,7 @@ fn replace(exe: &Path, bytes: &[u8], r: &Release, trial: bool) -> Result<(), Str
         let _ = std::fs::remove_file(&new);
         return Err(tr("The new version does not start on this computer").into());
     }
-    let _ = std::fs::remove_file(&old);
-    // Windows lets a program that is running be renamed, but not overwritten.
-    let swapped = std::fs::rename(exe, &old).and_then(|_| std::fs::rename(&new, exe).inspect_err(|_| drop(std::fs::rename(&old, exe))));
-    swapped.map_err(|e| format!("{} {e}", tr("Smooth cannot change its own file:")))?;
+    swap(exe)?;
     let mut c = Command::new(&old);
     c.args(["--handover", &std::process::id().to_string(), &r.version.to_string()]).args(trial.then_some("--try"));
     c.creation_flags(CREATE_NEW_PROCESS_GROUP.0 | DETACHED_PROCESS.0).spawn().map(drop).map_err(|e| {
@@ -120,6 +117,18 @@ fn replace(exe: &Path, bytes: &[u8], r: &Release, trial: bool) -> Result<(), Str
         let _ = std::fs::rename(&old, exe);
         e.to_string()
     })
+}
+/// Put the new file in the place of this one, which is kept.
+fn swap(exe: &Path) -> Result<(), String> {
+    let (new, old) = (new(exe), old(exe));
+    // A window for folders that runs from it is at work until its files are copied.
+    if std::fs::remove_file(&old).is_err() && old.exists() {
+        let _ = std::fs::remove_file(&new);
+        return Err(tr("Files are still being copied. Try again when that is done.").into());
+    }
+    // Windows lets a program that is running be renamed, but not overwritten.
+    let swapped = std::fs::rename(exe, &old).and_then(|_| std::fs::rename(&new, exe).inspect_err(|_| drop(std::fs::rename(&old, exe))));
+    swapped.map_err(|e| format!("{} {e}", tr("Smooth cannot change its own file:")))
 }
 /// What a program answers to `--version`, if it does so within a moment.
 fn says(exe: &Path) -> Option<String> {
@@ -169,6 +178,8 @@ pub fn hand_over(pid: u32, version: &str, args: &[String]) {
         }
     });
     if ok {
+        // The windows for folders still run from this file.
+        crate::files::renew();
         return;
     }
     // Its guard may still be busy with the taskbar, so the file can be renamed but not deleted.
@@ -189,6 +200,23 @@ mod tests {
         let exe = Path::new(r"C:\Some.folder\smooth.exe");
         assert_eq!(new(exe), Path::new(r"C:\Some.folder\smooth.new.exe"));
         assert_eq!(old(exe).with_extension("").with_extension("exe"), exe);
+    }
+    #[test]
+    fn an_old_copy_in_use_is_said() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = std::env::temp_dir().join(format!("smooth-update-old-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let exe = dir.join("smooth.exe");
+        std::fs::write(&exe, "the one before").unwrap();
+        std::fs::write(old(&exe), "older still").unwrap();
+        let held = std::fs::OpenOptions::new().read(true).share_mode(0).open(old(&exe)).unwrap();
+        assert_eq!(swap(&exe), Err(tr("Files are still being copied. Try again when that is done.").into()));
+        assert_eq!(std::fs::read_to_string(&exe).unwrap(), "the one before");
+        drop(held);
+        std::fs::write(new(&exe), "the new one").unwrap();
+        assert_eq!(swap(&exe), Ok(()));
+        assert_eq!([&exe, &old(&exe)].map(|f| std::fs::read_to_string(f).unwrap()), ["the new one", "the one before"]);
+        std::fs::remove_dir_all(dir).unwrap();
     }
     /// Something that is not the program must leave the running one alone.
     #[test]
