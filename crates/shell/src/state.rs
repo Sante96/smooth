@@ -6,7 +6,7 @@ use smooth_core::config::{Agents, Config, Island};
 use smooth_core::date::Date;
 use smooth_core::edit::TextBox;
 use smooth_core::feeds::{Town, Weather};
-use smooth_core::files::{Deed, Look, Order};
+use smooth_core::files::{By, Deed, Extra, Group, Look, Order};
 use smooth_core::ics::Event;
 use smooth_core::release::{Release, Version};
 use smooth_core::stash::{Sort, Stash};
@@ -244,6 +244,11 @@ pub enum FilesAct {
     NewTab,
     Tab(usize),
     Shut(usize),
+    /// The same folder once more; in a window of its own; close all others; open again the one that was closed last.
+    Twin(usize),
+    Alone(usize),
+    Rest(usize),
+    Reopen,
     /// A file, with whatever opens it.
     Open(String),
     /// Open a favourite in a tab of its own, or take it off the list.
@@ -257,6 +262,9 @@ pub enum FilesAct {
     Clear,
     Look(Look),
     Sort(Order),
+    Group(Group),
+    /// Show how the names of files end, and hidden files. Everywhere.
+    Show(bool, bool),
     /// Something with the files.
     Do(Deed),
     Menu(FilesMenu),
@@ -269,9 +277,12 @@ pub enum FilesAct {
 pub enum FilesMenu {
     New,
     Sort,
+    /// Behind a line of the one before.
+    Group,
     View,
-    /// Of a favourite.
+    /// Of a favourite, and of a tab.
     Place(usize),
+    Tab(usize),
 }
 
 /// A folder in the column on the left.
@@ -300,6 +311,11 @@ pub struct FilesView {
     /// The name and the path of the folder in every tab, and which one is seen.
     pub tabs: Vec<(String, String)>,
     pub tab: usize,
+    /// Which tab is which, wherever they stand.
+    pub ids: Vec<u32>,
+    /// One will be a window of its own if it is let go now. And whether one was closed that can come back.
+    pub leaving: bool,
+    pub shut: bool,
     /// The names of the folders down to the open one.
     pub trail: Vec<String>,
     /// Its path.
@@ -313,6 +329,14 @@ pub struct FilesView {
     pub busy: bool,
     pub look: Look,
     pub order: Option<Order>,
+    /// What was chosen for groups, and what they are made of now.
+    pub group: Group,
+    pub grouped: Option<Option<By>>,
+    /// Whether Windows shows how the names of files end, and hidden files. Only while the menu is open that says so.
+    pub shown: (bool, bool),
+    /// How large the selected files are together, and what else can be done with them.
+    pub size: Option<u64>,
+    pub extra: Option<Extra>,
     /// There are files on the clipboard.
     pub paste: bool,
     pub places: Vec<Favourite>,

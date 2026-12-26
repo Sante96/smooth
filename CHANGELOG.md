@@ -12,8 +12,10 @@ those who use Smooth: what they will notice, in plain words.
   use it too, and so do folders and the recycle bin on the desktop, with a double click or Enter. Folders that other programs open still come up in File Explorer. Every folder remembers how you look at it: Ctrl and the wheel go through
   all views, from a list to large pictures. The wheel alone glides instead of jumping by rows, and files fade out
   at the edges of the list instead of being cut off. Where files stand in groups, such as in Downloads, the groups follow the order: by date, size,
-  kind or name.
-  A row at the top makes new folders and text documents, cuts, copies, pastes, renames and deletes, sorts, and changes the view. A click beside the
+  kind or name. In the menu *Sort* one can choose other groups, or none.
+  A row at the top makes new folders and text documents, cuts, copies, pastes, renames and deletes, sorts, and changes the view. It also unpacks
+  archives, turns pictures and makes one the background, when that is what is selected. *View* shows or hides the endings of names and hidden files,
+  and selects everything or all that is not selected. The line at the bottom says how large the selected files are together. A click beside the
   path, or Ctrl+L, lets you write or paste one. Ctrl+F searches the folder and all that is below it while you type; where Windows keeps no index, it
   looks at the names.
   It opens on a first page with your folders, your disks and how full they are, the files used last and the folders used often. The column on the
@@ -22,7 +24,8 @@ those who use Smooth: what they will notice, in plain words.
   files held over a folder for a moment open it. In the recycle bin two buttons empty it or put everything back. F5 or the button beside the arrows
   reads the folder again.
   The window has tabs: + or Ctrl+T opens one, Ctrl+Tab goes to the next, the middle button closes them or opens a folder in a new one, and they can be
-  dragged into another order. The places on the left are yours: drag a folder between them to add it, drag them to sort them, and take them off with a
+  dragged into another order, or out of the window to become one of their own. A right click duplicates one or closes the others, and Ctrl+Shift+T
+  brings back the one that was closed last. The places on the left are yours: drag a folder between them to add it, drag them to sort them, and take them off with a
   right click. USB sticks come and go by themselves, network drives show how much room they have, and the recycle bin is at the bottom. Files can be
   dropped on all of these, on the path and on the tabs.
   The space bar shows a file in large without opening it: pictures, pages, the beginning of texts. The arrow keys go on to the next one, and space,

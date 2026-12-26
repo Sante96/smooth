@@ -4,7 +4,7 @@ use crate::state::*;
 use crate::ui::*;
 use smooth_compose::{Align, Painter, TextStyle};
 use smooth_core::color::{rgb, Color, Palette};
-use smooth_core::files::{first_shown, on_disk, parts, status, tab_width, By, Deed, Look, Order, BIN, GALLERY, LINUX, NETWORK, TAB_GAP, THIS_PC};
+use smooth_core::files::{first_shown, on_disk, parts, status, tab_width, By, Deed, Extra, Group, Look, Order, BIN, GALLERY, LINUX, NETWORK, TAB_GAP, THIS_PC};
 use smooth_core::i18n::tr;
 use smooth_core::{rect, Rect};
 use smooth_platform::places::{Drive, Kid, Kind};
@@ -46,7 +46,10 @@ pub fn draw(ui: &mut Ui) {
     path(ui, rect(x, r.y, r.x - 8.0 - x, r.h));
     search(ui, r);
 
-    tabs(ui, p.tabs);
+    // Seen is a picture of their own, in which they glide.
+    ui.p.clip(Rect::default());
+    tabs(ui);
+    ui.p.unclip();
     let end = a.w - 12.0 - 114.0;
     let max = if f.full { (g::RESTORE, tr("Restore")) } else { (g::MAXIMISE, tr("Maximise")) };
     for (i, (glyph, label, act)) in [(g::MINIMISE, tr("Minimise"), FilesAct::Min), (max.0, max.1, FilesAct::Max), (g::LEAVE, tr("Close"), FilesAct::Close)].into_iter().enumerate() {
@@ -91,7 +94,7 @@ pub fn draw(ui: &mut Ui) {
         let s = ui.spot(r, label, 9.0, Act::Files(FilesAct::Look(look)));
         (s.role, s.tip) = (Role::Radio(on), Some(format!("{label}\n{}", tr("Ctrl and the wheel change the view"))));
     }
-    let mut words = status(f.count, f.selected);
+    let mut words = status(f.count, f.selected, f.size.map(|n| if n < 1000 { format!("{n} B") } else { bytes(n) }));
     if f.busy {
         words = format!("{} {words}", tr("Searching…"));
     }
@@ -144,16 +147,21 @@ fn lit(ui: &Ui, r: Rect, q: f32, act: &FilesAct) {
     }
 }
 
-/// Every folder that is open here, and room to take the window by.
-fn tabs(ui: &mut Ui, row: Rect) {
+/// The button that opens another tab.
+pub const PLUS: u32 = u32::MAX;
+/// Every folder that is open here, and room to take the window by. Returns where each of them is.
+pub fn tabs(ui: &mut Ui) -> Vec<(u32, Rect)> {
     let (f, c) = (&ui.st.files, ui.c);
+    let row = parts(ui.p.area().w, 100.0).tabs;
+    let mut all = vec![];
     let w = tab_width(f.tabs.len(), row.w);
     let mut x = row.x;
     for (i, (name, path)) in f.tabs.iter().enumerate() {
         let (r, on) = (rect(x, row.y, w, row.h), i == f.tab);
         x += w + TAB_GAP;
+        all.push((f.ids.get(i).copied().unwrap_or(i as u32), r));
         if on {
-            ui.out.slab = Some((r, 10.0));
+            ui.out.slab = (!f.leaving).then_some((r, 10.0));
         }
         lit(ui, r, 10.0, &FilesAct::Tab(i));
         let (wide, cross) = (w >= 80.0, w >= 80.0 || on && w >= 44.0);
@@ -164,6 +172,7 @@ fn tabs(ui: &mut Ui, row: Rect) {
         ui.text(name, rect(from, r.y, (r.right() - if cross { 30.0 } else { 6.0 } - from).max(0.0), r.h), 13.0, if on { 600 } else { 400 }, if on { c.text } else { c.dim });
         let s = ui.spot(r, name, 10.0, Act::Files(FilesAct::Tab(i)));
         (s.role, s.tip) = (Role::Radio(on), Some(if on_disk(path) { format!("{name}\n{path}") } else { name.clone() }));
+        s.alt = Act::Files(FilesAct::Menu(FilesMenu::Tab(i)));
         if cross {
             let (r, label) = (rect(r.right() - 28.0, r.y + 7.0, 20.0, 20.0), tr("Close the tab"));
             ui.p.icon(g::LEAVE, r, 8.0, c.dim);
@@ -172,7 +181,10 @@ fn tabs(ui: &mut Ui, row: Rect) {
     }
     let (r, label) = (rect(x, row.y, 34.0, row.h), tr("New tab"));
     ui.p.icon(g::ADD, r, 12.0, c.text);
-    ui.spot(r, label, 10.0, Act::Files(FilesAct::NewTab)).tip = Some(format!("{label}\nCtrl+T"));
+    let s = ui.spot(r, label, 10.0, Act::Files(FilesAct::NewTab));
+    s.tip = Some(format!("{label}\nCtrl+T"));
+    all.push((PLUS, r));
+    all
 }
 
 /// New things, what can be done with the selected ones, and how all of them are seen: the row that File Explorer has too.
@@ -236,6 +248,24 @@ fn tools(ui: &mut Ui, row: Rect) {
             ui.spot(r, label, 10.0, Act::Files(FilesAct::Do(d))).tip = Some(format!("{label}\n{keys}"));
         }
     }
+    let extra: &[(char, &str, Deed)] = match f.extra {
+        Some(Extra::Archive) if real => &[(g::ZIP, tr("Extract all"), Deed::Unpack)],
+        Some(Extra::Pictures) if real => &[(g::UNDO, tr("Rotate left"), Deed::Left), (g::REDO, tr("Rotate right"), Deed::Right), (g::BRUSH, tr("Set as the background"), Deed::Wallpaper)],
+        _ => &[],
+    };
+    if !extra.is_empty() {
+        line(ui, &mut x);
+    }
+    for (glyph, label, d) in extra {
+        // There is one background.
+        if *d == Deed::Wallpaper && f.selected > 1 {
+            continue;
+        }
+        let r = rect(x, row.y, 38.0, row.h);
+        x += 40.0;
+        ui.p.icon(*glyph, r, 15.0, c.accent);
+        ui.spot(r, label, 10.0, Act::Files(FilesAct::Do(*d))).tip = Some(label.to_string());
+    }
     line(ui, &mut x);
     menu(ui, &mut x, g::SORT, tr("Sort"), true, FilesMenu::Sort);
     menu(ui, &mut x, g::TILES, tr("View"), true, FilesMenu::View);
@@ -246,6 +276,17 @@ pub type Line = Option<(char, &'static str, FilesAct)>;
 pub fn lines(f: &FilesView, m: FilesMenu) -> Vec<Line> {
     match m {
         FilesMenu::New => vec![Some((g::FOLDER, tr("Folder"), FilesAct::Do(Deed::NewFolder))), Some((g::FILE, tr("Text document"), FilesAct::Do(Deed::NewText)))],
+        FilesMenu::Group => {
+            let now = match f.group {
+                Group::Usual if f.grouped.is_some() => Group::Same,
+                Group::Usual => Group::Off,
+                g => g,
+            };
+            let to = |g, label| Some((if g == now { g::CHECK } else { ' ' }, label, FilesAct::Group(g)));
+            let mut all = vec![to(Group::Off, tr("No groups")), to(Group::Same, tr("As they are sorted")), None];
+            all.extend([(By::Name, tr("Name")), (By::Date, tr("Date modified")), (By::Size, tr("Size")), (By::Kind, tr("Type"))].map(|(b, l)| to(Group::By(b), l)));
+            all
+        }
         FilesMenu::View => [
             (tr("Very large icons"), Look::Icons(256)),
             (tr("Large icons"), Look::Icons(96)),
@@ -270,9 +311,36 @@ pub fn lines(f: &FilesView, m: FilesMenu) -> Vec<Line> {
             };
             Some((if now == l { g::CHECK } else { ' ' }, label, FilesAct::Look(l)))
         })
-        .into(),
+        .into_iter()
+        .chain({
+            let (ends, hidden) = f.shown;
+            let mark = |on| if on { g::CHECK } else { ' ' };
+            [
+                None,
+                Some((mark(ends), tr("File name endings"), FilesAct::Show(!ends, hidden))),
+                Some((mark(hidden), tr("Hidden files"), FilesAct::Show(ends, !hidden))),
+                None,
+                Some((' ', tr("Select all"), FilesAct::Do(Deed::All))),
+                Some((' ', tr("Invert the selection"), FilesAct::Do(Deed::Others))),
+            ]
+        })
+        .collect(),
         FilesMenu::Place(i) => {
             vec![Some((g::ADD, tr("Open in a new tab"), FilesAct::Aside(i))), Some((g::UNPIN, tr("Remove from this list"), FilesAct::Forget(i)))]
+        }
+        FilesMenu::Tab(i) => {
+            let mut all = vec![Some((g::COPY, tr("Duplicate the tab"), FilesAct::Twin(i)))];
+            if f.tabs.len() > 1 {
+                all.push(Some((g::WINDOW, tr("Move to a new window"), FilesAct::Alone(i))));
+            }
+            if f.shut {
+                all.push(Some((g::UNDO, tr("Reopen the closed tab"), FilesAct::Reopen)));
+            }
+            all.extend([None, Some((g::CLOSE, tr("Close the tab"), FilesAct::Shut(i)))]);
+            if f.tabs.len() > 1 {
+                all.push(Some((' ', tr("Close the other tabs"), FilesAct::Rest(i))));
+            }
+            all
         }
         FilesMenu::Sort => {
             let down = f.order.is_some_and(|o| o.down);
@@ -280,13 +348,16 @@ pub fn lines(f: &FilesView, m: FilesMenu) -> Vec<Line> {
             let by = |b, label| Some((mark(f.order.is_some_and(|o| o.by == b)), label, FilesAct::Sort(Order { by: b, down })));
             // Sorted by something else, it is the names whose direction one chooses.
             let to = |d, label| Some((mark(f.order.is_some() && down == d), label, FilesAct::Sort(Order { by: f.order.map_or(By::Name, |o| o.by), down: d })));
-            vec![by(By::Name, tr("Name")), by(By::Date, tr("Date modified")), by(By::Size, tr("Size")), by(By::Kind, tr("Type")), None, to(false, tr("Ascending")), to(true, tr("Descending"))]
+            vec![by(By::Name, tr("Name")), by(By::Date, tr("Date modified")), by(By::Size, tr("Size")), by(By::Kind, tr("Type")), None, to(false, tr("Ascending")), to(true, tr("Descending")), None, Some((' ', tr("Groups"), FilesAct::Menu(FilesMenu::Group)))]
         }
     }
 }
-/// The same as a page of a menu. The numbers are those of the lines.
-pub fn page(all: &[Line]) -> popup::Page {
-    let item = |(i, l): (usize, &Line)| l.as_ref().map(|l| popup::Item { id: i, glyph: Some(l.0).filter(|c| *c != ' '), label: l.1.into(), ..Default::default() });
+/// The same as a page of a menu. The numbers are those of the lines, counted from `first`.
+pub fn page(all: &[Line], first: usize) -> popup::Page {
+    let item = |(i, l): (usize, &Line)| {
+        let sub = |a: &FilesAct| matches!(a, FilesAct::Menu(_));
+        l.as_ref().map(|l| popup::Item { id: first + i, glyph: Some(l.0).filter(|c| *c != ' '), label: l.1.into(), sub: sub(&l.2), ..Default::default() })
+    };
     popup::Page { tools: vec![], lines: all.iter().enumerate().map(item).collect() }
 }
 
@@ -876,8 +947,13 @@ mod tests {
         let f = FilesView { order: Some(Order { by: By::Date, down: true }), ..Default::default() };
         let all = lines(&f, FilesMenu::Sort);
         assert_eq!(all.iter().flatten().filter(|l| l.0 == g::CHECK).map(|l| l.2.clone()).collect::<Vec<_>>(), [FilesAct::Sort(f.order.unwrap()), FilesAct::Sort(f.order.unwrap())]);
-        let p = page(&all);
-        assert_eq!(p.lines.iter().map(|l| l.as_ref().map(|i| (i.id, i.glyph.is_some()))).collect::<Vec<_>>()[3..], [Some((3, false)), None, Some((5, false)), Some((6, true))]);
+        let p = page(&all, 0);
+        assert_eq!(p.lines.iter().map(|l| l.as_ref().map(|i| (i.id, i.glyph.is_some()))).collect::<Vec<_>>()[3..7], [Some((3, false)), None, Some((5, false)), Some((6, true))]);
+        assert!(p.lines.last().unwrap().as_ref().is_some_and(|i| i.sub) && p.lines[0].as_ref().is_some_and(|i| !i.sub));
+        // Nobody chose anything, and Windows has put them in groups.
+        let on = |f| lines(&f, FilesMenu::Group).into_iter().flatten().filter(|l| l.0 == g::CHECK).map(|l| l.2).collect::<Vec<_>>();
+        assert_eq!(on(FilesView { grouped: Some(None), ..Default::default() }), [FilesAct::Group(Group::Same)]);
+        assert_eq!(on(FilesView::default()), [FilesAct::Group(Group::Off)]);
     }
     fn apart(a: Rect, b: Rect) -> bool {
         a.right() <= b.x + 0.01 || b.right() <= a.x + 0.01 || a.bottom() <= b.y + 0.01 || b.bottom() <= a.y + 0.01

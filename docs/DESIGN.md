@@ -277,6 +277,12 @@ Every tab has a list of its own (`Tab` in `shell/files.rs`), and only one is sho
 pictures. A tab that is closed is taken apart in the loop of the program and nowhere else, as its list may be in the middle of something. After an
 update a window opens again with all of its tabs: `--files --tab=1 <folder> <folder>`.
 
+The tabs are painted once, and each is seen through a small window of its own onto that picture (`Row`), so that it glides when there are more or fewer of
+them or when one is dragged. One that is let go outside of the row begins in a new process with `--at=x,y,width,height`, and is closed here only if that began.
+
+Whether endings and hidden files are shown is one switch for all of Windows (`SHGetSetSettings`), as in Explorer. Everybody is told with the message
+Explorer sends (`ShellState`), our lists too. Groups follow the order unless somebody chose otherwise (`core/files.rs`, `Group`).
+
 The first page is our view of “This PC”: to Windows it is a folder like any other, so back, up, tabs and the search know it without being told. While
 it is open its list is hidden, and `home` in `views/files.rs` is drawn instead, in a layer of its own that can fade. What was used last and often comes
 from the quick access of Windows (`platform/places.rs`, `used`), so it is empty where Windows was told to remember nothing. The pictures of files are

@@ -5,7 +5,7 @@ use crate::slide::{paper, Shot, Slide, Still, Way};
 use crate::util::{hwnd, id, take};
 use crate::wheel::Beat;
 use smooth_core::color::{rgb, Color};
-use smooth_core::files::{on_disk, typed, unused, By, Deed, Look, Order, Target};
+use smooth_core::files::{extra, on_disk, typed, unused, By, Deed, Extra, Group, Look, Order, Target};
 use smooth_core::i18n::tr;
 use std::cell::{Cell, RefCell};
 use std::ffi::c_void;
@@ -25,7 +25,7 @@ use windows::Win32::System::Environment::ExpandEnvironmentStringsW;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Ole::{IOleWindow, OleFlushClipboard, OleGetClipboard};
 use windows::Win32::System::SystemServices::SFGAO_FOLDER;
-use windows::Win32::System::Variant::VARIANT;
+use windows::Win32::System::Variant::{VARIANT, VT_UI8};
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::Shell::Common::*;
@@ -55,6 +55,8 @@ pub enum News {
     Look(Look),
     /// Or sorted it.
     Order(Order),
+    /// Or had the files put together in other groups.
+    Group(Group),
     /// The pointer rests on a file, there in our window: its name, and what Windows has to say about it. Or it does not any more.
     Tip(Option<(String, String, [i32; 2])>),
     /// A menu is wanted, there on the screen: for the files that are selected, or for the folder.
@@ -78,7 +80,7 @@ struct Search {
     base: IShellItem,
     words: String,
 }
-type Looks = dyn Fn(&str) -> (Look, Option<Order>);
+type Looks = dyn Fn(&str) -> (Look, Option<Order>, Group);
 /// Windows calls back in the middle of our calls, so nothing here stays borrowed during one.
 struct Shared {
     eb: IExplorerBrowser,
@@ -113,6 +115,7 @@ struct Shared {
     dressing: Cell<bool>,
     /// The way the list was sorted when it was last heard of.
     order: Cell<Option<Order>>,
+    group: Cell<Group>,
     /// Something new that is to be named as soon as the list has it, and how often that was looked for.
     fresh: RefCell<Option<(String, u32)>>,
     /// Goes up with every file the pointer rests on.
@@ -539,6 +542,7 @@ impl Shared {
         }
         // Windows has a view of its own for every folder.
         if found.is_some() {
+            self.group.set(Group::Usual);
             self.dress_up(Look::Details);
             self.widen();
             self.order.set(self.order());
@@ -575,10 +579,13 @@ impl Shared {
     fn show(&self) {
         let here = self.here.borrow().as_ref().map(path);
         let looks = self.looks.borrow().clone();
-        if let Some((look, order)) = here.map(|p| looks(&p)) {
+        if let Some((look, order, group)) = here.map(|p| looks(&p)) {
             self.dress_up(look);
+            self.group.set(group);
             if let Some(o) = order {
                 self.sort(o);
+            } else if group != Group::Usual {
+                self.group(group);
             }
             self.order.set(self.order());
         }
@@ -619,15 +626,29 @@ impl Shared {
             let _ = unsafe { v.SetSortColumns(&[column]) };
         }
     }
-    /// Where there are groups, they are made of what the files are sorted by.
+    fn group(&self, g: Group) {
+        self.group.set(g);
+        self.regroup(self.order().unwrap_or(Order { by: By::Name, down: false }));
+    }
+    /// What the groups are made of now.
+    fn grouped(&self) -> Option<PROPERTYKEY> {
+        let mut by = PROPERTYKEY::default();
+        unsafe { self.view::<IFolderView2>()?.GetGroupBy(&mut by, None) }.ok()?;
+        Some(by).filter(|b| *b != PROPERTYKEY::default())
+    }
+    /// Unless something else was chosen, groups are made of what the files are sorted by, where there are any.
     fn regroup(&self, o: Order) {
         let Some(v) = self.view::<IFolderView2>() else { return };
         let (mut by, mut up) = (PROPERTYKEY::default(), BOOL(0));
         let known = unsafe { v.GetGroupBy(&mut by, Some(&mut up)) }.is_ok();
-        if !known || by == PROPERTYKEY::default() || (by, up.as_bool()) == (key(o.by), !o.down) {
+        let (now, want) = (by != PROPERTYKEY::default(), self.group.get().by(by != PROPERTYKEY::default(), o.by));
+        // Groups that do not follow the order begin with A, or with today.
+        let to = want.map(|b| (key(b), if b == o.by { !o.down } else { b != By::Date }));
+        if !known || to == now.then_some((by, up.as_bool())) {
             return;
         }
-        let new = unsafe { v.SetGroupBy(&key(o.by), !o.down) }.is_ok();
+        let (by, up) = to.unwrap_or_default();
+        let new = unsafe { v.SetGroupBy(&by, up) }.is_ok();
         if new && self.order() == Some(o) {
             // The files only go to their new groups when they are sorted, and not by the order they have already.
             let other = Order { down: !o.down, ..o };
@@ -741,7 +762,7 @@ impl Shared {
     }
     fn say(&self, n: News) {
         // How results look and are sorted is not for the folder.
-        if matches!(n, News::Look(_) | News::Order(_)) && self.searching() {
+        if matches!(n, News::Look(_) | News::Order(_) | News::Group(_)) && self.searching() {
             return;
         }
         // A panic cannot cross Windows: the program would end, and a copy with it.
@@ -831,6 +852,7 @@ impl Folder {
                 looks: RefCell::new(Rc::new(|_| Default::default())),
                 dressing: Default::default(),
                 order: Default::default(),
+                group: Default::default(),
                 fresh: Default::default(),
                 tip: Default::default(),
                 here: Default::default(),
@@ -936,6 +958,48 @@ impl Folder {
         let n = |which| unsafe { v.ItemCount(which) }.unwrap_or(0) as u32;
         (n(SVGIO_ALLVIEW), n(SVGIO_SELECTION))
     }
+    /// How large the selected files are together, if Windows knows that without looking: not if there is a folder among them. And what else can
+    /// be done with them.
+    pub fn picked(&self) -> (Option<u64>, Option<Extra>) {
+        // shortcut: of more than these nothing is said, it would hold up the window. Counting them on a thread would do for all.
+        const MOST: u32 = 5000;
+        let all = || unsafe {
+            let all = self.s.view::<IFolderView2>()?.GetSelection(false).ok()?;
+            let n = all.GetCount().ok().filter(|n| (1..=MOST).contains(n))?;
+            Some((0..n).filter_map(|i| all.GetItemAt(i).ok()).collect::<Vec<_>>())
+        };
+        let Some(all) = all() else { return (None, None) };
+        let names: Vec<String> = all.iter().map(|i| name(i, SIGDN_PARENTRELATIVEPARSING)).collect();
+        (all.iter().map(size).sum(), extra(names.iter().map(String::as_str)))
+    }
+    /// What the groups are made of: `None` without any, `Some(None)` for something we have no name for.
+    pub fn grouped(&self) -> Option<Option<By>> {
+        let by = self.s.grouped()?;
+        Some([By::Name, By::Date, By::Size, By::Kind].into_iter().find(|b| key(*b) == by))
+    }
+    /// This folder, from now on.
+    pub fn group(&self, g: Group) {
+        self.s.group(g);
+        self.s.say(News::Group(g));
+    }
+    /// Select everything, or what is not selected now.
+    fn mark(&self, others: bool) -> Result<()> {
+        let Some((v, h)) = self.s.view::<IFolderView2>().zip(self.s.view::<IShellView>().and_then(|v| unsafe { v.GetWindow() }.ok())) else { return Ok(()) };
+        unsafe {
+            let n = v.ItemCount(SVGIO_ALLVIEW)?;
+            let mut on = vec![false; n as usize];
+            let mut at = -1;
+            while let Some(i) = v.GetSelectedItem(at).ok().filter(|i| others && *i > at && *i < n) {
+                on[i as usize] = true;
+                at = i;
+            }
+            SendMessageW(h, WM_SETREDRAW, Some(WPARAM(0)), None);
+            let done = (0..n).try_for_each(|i| v.SelectItem(i, if on[i as usize] { 0 } else { SVSI_SELECT.0 as u32 }));
+            SendMessageW(h, WM_SETREDRAW, Some(WPARAM(1)), None);
+            let _ = RedrawWindow(Some(h), None, None, RDW_INVALIDATE | RDW_ALLCHILDREN);
+            done
+        }
+    }
     /// Whether it is certain that there is nothing in the folder.
     pub fn empty(&self) -> bool {
         self.s.whole.get() && self.counts().0 == 0
@@ -1007,7 +1071,7 @@ impl Folder {
         }
     }
     /// Asked for every folder that is opened.
-    pub fn looks(&self, f: impl Fn(&str) -> (Look, Option<Order>) + 'static) {
+    pub fn looks(&self, f: impl Fn(&str) -> (Look, Option<Order>, Group) + 'static) {
         self.s.looks.replace(Rc::new(f));
     }
     pub fn order(&self) -> Option<Order> {
@@ -1050,6 +1114,12 @@ impl Folder {
             Deed::Restore => menu(if self.counts().1 > 0 { SVGIO_SELECTION } else { SVGIO_ALLVIEW }, s!("undelete")),
             Deed::Paste if unsafe { view.GetWindow() }.is_ok_and(|h| self.paste_aside(h)) => Ok(()),
             Deed::Paste => menu(SVGIO_BACKGROUND, s!("paste")),
+            Deed::All => self.mark(false),
+            Deed::Others => self.mark(true),
+            Deed::Unpack => menu(SVGIO_SELECTION, s!("extract")),
+            Deed::Left => menu(SVGIO_SELECTION, s!("rotate270")),
+            Deed::Right => menu(SVGIO_SELECTION, s!("rotate90")),
+            Deed::Wallpaper => menu(SVGIO_SELECTION, s!("setdesktopwallpaper")),
         };
     }
     /// Of several lists in the same place only one is seen.
@@ -1144,6 +1214,38 @@ impl Drop for Folder {
     }
 }
 
+/// Whether Windows shows how the names of files end, and hidden files.
+pub fn shown() -> (bool, bool) {
+    let mut s = SHELLSTATEA::default();
+    unsafe { SHGetSetSettings(Some(&mut s), SSF_SHOWEXTENSIONS | SSF_SHOWALLOBJECTS, false) };
+    let bits = s._bitfield1;
+    (bits & ENDINGS != 0, bits & HIDDEN != 0)
+}
+/// The same switches as in File Explorer: they count for all of its windows and the desktop.
+pub fn show(endings: bool, hidden: bool) {
+    let mut s = SHELLSTATEA { _bitfield1: if endings { ENDINGS } else { 0 } | if hidden { HIDDEN } else { 0 }, ..Default::default() };
+    unsafe {
+        SHGetSetSettings(Some(&mut s), SSF_SHOWEXTENSIONS | SSF_SHOWALLOBJECTS, true);
+    }
+    // What File Explorer says when its options change. Some windows take long to answer.
+    crate::util::thread("options", || unsafe {
+        SendMessageTimeoutW(HWND_BROADCAST, WM_SETTINGCHANGE, WPARAM(0), LPARAM(w!("ShellState").0 as isize), SMTO_ABORTIFHUNG, 1000, None);
+    });
+}
+/// `fShowAllObjects` and `fShowExtensions` in `SHELLSTATE`.
+const HIDDEN: i32 = 1;
+const ENDINGS: i32 = 2;
+
+/// As the folder has it, without looking at the file.
+fn size(i: &IShellItem) -> Option<u64> {
+    unsafe {
+        let (mut folder, mut child) = (None, std::ptr::null_mut());
+        i.cast::<IParentAndItem>().ok()?.GetParentAndItem(None, Some(&mut folder), Some(&mut child)).ok()?;
+        let v = folder.and_then(|f| f.cast::<IShellFolder2>().ok()).and_then(|f| f.GetDetailsEx(child, &PKEY_Size).ok());
+        ILFree(Some(child));
+        v.filter(|v| v.vt() == VT_UI8).and_then(|v| u64::try_from(&v).ok())
+    }
+}
 fn key(by: By) -> PROPERTYKEY {
     match by {
         By::Name => PKEY_ItemNameDisplay,
@@ -1706,6 +1808,27 @@ mod tests {
         unsafe { v.SetSortColumns(&[SORTCOLUMN { propkey: key(By::Name), direction: SORT_ASCENDING }]) }.unwrap();
         f.s.sorted();
         assert_eq!(groups(), (key(By::Name), true));
+        // Groups that stay whatever the order is, and none.
+        f.group(Group::By(By::Date));
+        f.sort(Order { by: By::Kind, down: true });
+        assert_eq!((groups(), f.grouped()), ((key(By::Date), false), Some(Some(By::Date))));
+        f.group(Group::Off);
+        f.sort(Order { by: By::Date, down: true });
+        assert_eq!(f.grouped(), None);
+        f.group(Group::Same);
+        assert_eq!(groups(), (key(By::Date), false));
+
+        std::fs::write(temp.0.join("b.zip"), "bbb").unwrap();
+        std::fs::create_dir(temp.0.join("c")).unwrap();
+        until("has all", || f.counts().0 == 3);
+        assert_eq!(f.picked(), (None, None));
+        f.act(Deed::All);
+        assert_eq!((f.counts().1, f.picked()), (3, (None, None)), "a folder has no size");
+        f.go(&Target::Select(text(&temp.0.join("b.zip"))));
+        until("selects it", || f.counts().1 == 1 && f.chosen().is_some_and(|c| c.1.ends_with("b.zip")));
+        assert_eq!(f.picked(), (Some(3), Some(Extra::Archive)));
+        f.act(Deed::Others);
+        assert!(f.counts().1 == 2 && f.chosen().is_some_and(|c| !c.1.ends_with("b.zip")));
         f.close();
     }
 
@@ -1827,7 +1950,7 @@ mod tests {
         })
         .unwrap();
         let big = Order { by: By::Size, down: true };
-        f.looks(move |p| (Look::Details, p.ends_with("(2)").then_some(big)));
+        f.looks(move |p| (Look::Details, p.ends_with("(2)").then_some(big), Group::Usual));
         f.go_to(&text(&temp.0));
         until("opens", || f.counts().0 == 2);
         f.focus();

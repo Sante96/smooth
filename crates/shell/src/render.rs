@@ -10,7 +10,7 @@ use smooth_core::config::{Agents, Config, Island};
 use smooth_core::date::Date;
 use smooth_core::edit::TextBox;
 use smooth_core::feeds::{Sky, Town, Weather};
-use smooth_core::files::{By, Look, Order, GALLERY, NETWORK, THIS_PC};
+use smooth_core::files::{By, Extra, Look, Order, GALLERY, NETWORK, THIS_PC};
 use smooth_core::i18n::{tr, Tongue};
 use smooth_core::ics::Event;
 use smooth_core::release::{Note, Release, Version};
@@ -210,6 +210,9 @@ pub fn folders(st: &mut State, solid: bool) {
     st.files = FilesView {
         tabs: ["Pictures", "Music", "Projects"].map(|n| (n.into(), format!(r"C:\Users\ada\{n}"))).into(),
         tab: 0,
+        ids: vec![],
+        leaving: false,
+        shut: false,
         trail: ["This PC", "Games (D:)", "Ada", "Pictures"].map(String::from).into(),
         here: r"C:\Users\ada\Pictures".into(),
         count: 16,
@@ -219,6 +222,11 @@ pub fn folders(st: &mut State, solid: bool) {
         busy: false,
         look: Look::default(),
         order: Some(Order { by: By::Name, down: false }),
+        group: Default::default(),
+        grouped: None,
+        shown: (true, false),
+        size: Some(4_310_000),
+        extra: Some(Extra::Pictures),
         paste: true,
         places: vec![place("Desktop", g::DESKTOP), place("Downloads", g::DOWNLOAD), place("Documents", g::FILE), place("Pictures", g::PICTURE), place("Music", g::MUSIC), place("Videos", g::VIDEO)],
         drives: vec![
@@ -517,6 +525,7 @@ fn paint(gfx: &Rc<Gfx>, st: &State, list: &[What], scale: f32) -> Result<(u32, u
                 glass(p, st, r, views::radius(x, r.h));
                 view(p, st, ctx, x, r);
                 if *x == What::Files {
+                    p.inner(r, |p| drop(views::files::tabs(&mut Ui::new(p, st, ctx))));
                     p.inner(r, |p| if st.files.home { drop(views::files::home(&mut Ui::new(p, st, ctx))) } else { listed(p, st) });
                 }
             }

@@ -51,6 +51,12 @@ pub fn targets(args: &[String]) -> (Vec<Target>, usize) {
     (all.clone(), on.min(all.len() - 1))
 }
 
+/// Where a window is to stand: `--at=x,y,width,height`.
+pub fn standing(arg: &str) -> Option<[i32; 4]> {
+    let v: Vec<i32> = arg.strip_prefix("--at=")?.split(',').map_while(|n| n.parse().ok()).collect();
+    v.try_into().ok()
+}
+
 /// What somebody typed as a path, the way Windows wants it: copied with its quotes, or with the wrong slashes.
 pub fn typed(text: &str) -> Target {
     let t = text.trim().trim_matches('"').trim();
@@ -117,14 +123,14 @@ pub fn first_shown(widths: &[f32], gap: f32, room: f32) -> usize {
     0
 }
 
-/// The line at the foot of the window.
-pub fn status(items: u32, selected: u32) -> String {
+/// The line at the foot of the window. `size` is that of the selected ones, in words, where it is known.
+pub fn status(items: u32, selected: u32, size: Option<String>) -> String {
     let all = plural(items.into(), "item", "items", ["element", "elementy", "elementów"], ["elemento", "elementi"]);
     if selected == 0 {
         return all;
     }
     let some = plural(selected.into(), "selected", "selected", ["zaznaczony", "zaznaczone", "zaznaczonych"], ["selezionato", "selezionati"]);
-    format!("{all}, {some}")
+    format!("{all}, {some}{}", size.map(|s| format!(" ({s})")).unwrap_or_default())
 }
 
 /// How the files of a folder are laid out.
@@ -171,6 +177,44 @@ pub struct Order {
     /// From the last to the first.
     pub down: bool,
 }
+/// How the files of a folder stand together.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub enum Group {
+    /// As Windows has it: downloads in groups, others not. The groups follow the order.
+    #[default]
+    Usual,
+    /// Not at all.
+    Off,
+    /// By what they are sorted by.
+    Same,
+    By(By),
+}
+impl Group {
+    /// What the groups are made of, `None` for no groups; `now` is what they are made of already.
+    pub fn by(self, now: bool, order: By) -> Option<By> {
+        match self {
+            Group::Usual => now.then_some(order),
+            Group::Off => None,
+            Group::Same => Some(order),
+            Group::By(b) => Some(b),
+        }
+    }
+}
+/// What else can be done with files that are all of one kind.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Extra {
+    Archive,
+    Pictures,
+}
+pub fn extra<'a>(mut names: impl Iterator<Item = &'a str>) -> Option<Extra> {
+    let one = |n: &str| match n.rsplit_once('.')?.1.to_lowercase().as_str() {
+        "zip" => Some(Extra::Archive),
+        "jpg" | "jpeg" | "png" | "bmp" | "tif" | "tiff" => Some(Extra::Pictures),
+        _ => None,
+    };
+    let first = one(names.next()?)?;
+    names.all(|n| one(n) == Some(first)).then_some(first)
+}
 
 /// What can be done to files here. Windows does it.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -185,6 +229,14 @@ pub enum Deed {
     /// Of the bin: all of it for good, or everything back to where it was; if something is selected, only that.
     Empty,
     Restore,
+    /// Select everything, or what is not selected.
+    All,
+    Others,
+    /// What `Extra` files have.
+    Unpack,
+    Left,
+    Right,
+    Wallpaper,
 }
 
 /// Whether this is a folder on a disk, where files can be made.
@@ -233,6 +285,7 @@ pub struct Prefs {
     pub looks: Looks,
     /// Folders that somebody sorted. For the others Windows knows best: downloads go by date.
     pub orders: Looks<Option<Order>>,
+    pub groups: Looks<Group>,
     /// The folders on the left. `None`: those of Windows.
     pub places: Option<Vec<String>>,
     pub place: Option<[i32; 4]>,
@@ -280,7 +333,17 @@ mod tests {
         assert_eq!(all(&[]), (vec![Target::ThisPc], 0));
         assert_eq!(all(&["--tab=1", r"C:\a", r"C:\b"]), (vec![f(r"C:\a"), f(r"C:\b")], 1));
         assert_eq!(all(&["--tab=9", r"C:\a"]), (vec![f(r"C:\a")], 0));
+        assert_eq!((standing("--at=-5,6,700,800"), standing("--at=1,2,3"), standing(r"C:\a")), (Some([-5, 6, 700, 800]), None, None));
         assert_eq!(all(&["--select", r"C:\a\b.txt"]), (vec![Target::Select(r"C:\a\b.txt".into())], 0));
+    }
+    #[test]
+    fn groups_and_what_else_can_be_done() {
+        assert_eq!((Group::Usual.by(false, By::Name), Group::Usual.by(true, By::Size)), (None, Some(By::Size)));
+        assert_eq!((Group::Off.by(true, By::Name), Group::Same.by(false, By::Kind), Group::By(By::Date).by(false, By::Name)), (None, Some(By::Kind), Some(By::Date)));
+        let of = |n: &[&'static str]| extra(n.iter().copied());
+        assert_eq!((of(&["a.JPG", "b.png"]), of(&["a.zip"]), of(&["a.zip", "b.png"]), of(&["zip"]), of(&[])), (Some(Extra::Pictures), Some(Extra::Archive), None, None, None));
+        // Written by an older one of ours.
+        assert!(serde_json::from_str::<Prefs>("{\"looks\":[]}").unwrap().groups == Looks::default());
     }
     #[test]
     fn tabs_fit_in_their_row() {
@@ -366,9 +429,10 @@ mod tests {
     #[test]
     fn what_the_foot_says() {
         let _turn = crate::i18n::SPEAKING.lock();
-        assert_eq!((status(16, 2), status(1, 0)), ("16 items, 2 selected".into(), "1 item".into()));
+        assert_eq!((status(16, 2, None), status(1, 0, None)), ("16 items, 2 selected".into(), "1 item".into()));
+        assert_eq!(status(16, 2, Some("3 MB".into())), "16 items, 2 selected (3 MB)");
         set(Tongue::It);
-        assert_eq!((status(16, 2), status(1, 1)), ("16 elementi, 2 selezionati".into(), "1 elemento, 1 selezionato".into()));
+        assert_eq!((status(16, 2, None), status(1, 1, None)), ("16 elementi, 2 selezionati".into(), "1 elemento, 1 selezionato".into()));
         set(Tongue::En);
     }
     #[test]

@@ -16,11 +16,11 @@ use smooth_compose::{Backdrop, Bitmap, Gfx, GlassStyle, Layer, Shape};
 use smooth_core::color::{rgb, Color, Palette};
 use smooth_core::config::{Config, Glass};
 use smooth_core::edit::TextBox;
-use smooth_core::files::{self as core, parts, placed, tab_width, targets, Deed, Look, Order, Prefs, Target, GALLERY, LINUX, LIST_ROUND, NETWORK, TAB_GAP, THIS_PC};
+use smooth_core::files::{self as core, parts, placed, tab_width, targets, Deed, Group, Look, Order, Prefs, Target, GALLERY, LINUX, LIST_ROUND, NETWORK, TAB_GAP, THIS_PC};
 use smooth_core::i18n::tr;
 use smooth_core::{rect, store, Rect};
 use smooth_motion::Motion;
-use smooth_platform::folder::{can_paste, way_to, Folder, News, Step, Work};
+use smooth_platform::folder::{self, can_paste, way_to, Folder, News, Step, Work};
 use smooth_platform::glance::{self, Inside};
 use smooth_platform::image::Pixels;
 use smooth_platform::menus::{self, Native};
@@ -47,6 +47,7 @@ use windows::Win32::System::WinRT::Composition::ICompositorDesktopInterop;
 use windows::Win32::UI::HiDpi::*;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
+use windows_numerics::{Vector2, Vector3};
 use windows::UI::Composition::Desktop::DesktopWindowTarget;
 use windows::UI::Composition::{ContainerVisual, InsetClip, SpriteVisual};
 
@@ -66,6 +67,8 @@ const FIND: usize = 4;
 /// The window has come, and may be animated again.
 const CAME: usize = 5;
 const STAND: usize = 6;
+/// What Windows shows in all folders has changed.
+const AGAIN: usize = 7;
 
 /// What was found out on other threads.
 enum Late {
@@ -233,6 +236,7 @@ struct Face {
     /// The first page, and whether it is seen.
     home: Front,
     homely: bool,
+    row: Row,
     mail: Mail,
     /// What is above the list.
     stage: Stage,
@@ -241,6 +245,62 @@ struct Face {
     /// All of it, except for what is above the list.
     root: ContainerVisual,
     _target: DesktopWindowTarget,
+}
+
+/// The tabs. Each is seen through a window of its own onto one picture of all, so that it can glide to its place.
+struct Row {
+    root: ContainerVisual,
+    layer: Layer,
+    parts: Vec<(u32, Rect, ContainerVisual, SpriteVisual)>,
+    /// How large the window was.
+    size: (f32, f32),
+}
+impl Row {
+    fn new(gfx: &Rc<Gfx>) -> Result<Row> {
+        Ok(Row { root: gfx.compositor.CreateContainerVisual()?, layer: gfx.layer()?, parts: vec![], size: (0.0, 0.0) })
+    }
+    fn paint(&mut self, st: &State, size: (f32, f32), k: f32, m: &Motion) -> Result<()> {
+        let mut all = vec![];
+        let high = parts(size.0, size.1).tabs.bottom() + 2.0;
+        self.layer.paint(size.0, high, k, |p| all = view::tabs(&mut Ui::new(p, st, Ctx { apps: 0, monitor: 0, w: size.0, h: size.1 })))?;
+        let (kids, first) = (self.root.Children()?, self.parts.is_empty());
+        // While the window changes its size nothing may lag behind.
+        let on = m.feedback().filter(|_| std::mem::replace(&mut self.size, size) == size);
+        let was = std::mem::take(&mut self.parts);
+        for (_, _, v, _) in was.iter().filter(|w| all.iter().all(|a| a.0 != w.0)) {
+            kids.Remove(v)?;
+        }
+        for (n, r) in all {
+            let at = crate::surface::px(r, k);
+            let (v, pic, old) = match was.iter().find(|w| w.0 == n) {
+                Some((_, old, v, pic)) => (v.clone(), pic.clone(), Some(*old)),
+                None => {
+                    let c = self.root.Compositor()?;
+                    let (v, pic) = (c.CreateContainerVisual()?, c.CreateSpriteVisual()?);
+                    v.SetClip(&c.CreateInsetClip()?)?;
+                    pic.SetBrush(self.layer.brush())?;
+                    v.Children()?.InsertAtTop(&pic)?;
+                    kids.InsertAtBottom(&v)?;
+                    (v, pic, None)
+                }
+            };
+            pic.SetSize(self.layer.visual.Size()?)?;
+            pic.SetOffset(Vector3 { X: -at.x, Y: 0.0, Z: 0.0 })?;
+            v.SetSize(Vector2 { X: at.w, Y: high * k })?;
+            match old {
+                Some(old) if old.x == r.x => {}
+                Some(_) => go(&v, h!("Offset.X"), None, at.x, on, Duration::ZERO)?,
+                None if first => go(&v, h!("Offset.X"), None, at.x, None, Duration::ZERO)?,
+                // Out from under the one before it.
+                None => {
+                    go(&v, h!("Offset.X"), Some(at.x - (28.0 * k).round()), at.x, on, Duration::ZERO)?;
+                    fade(&v, Some(0.0), 1.0, m.content_in(), Duration::ZERO)?;
+                }
+            }
+            self.parts.push((n, r, v, pic));
+        }
+        Ok(())
+    }
 }
 
 /// The first page. It is painted as one, and seen in parts that move on their own.
@@ -375,11 +435,14 @@ impl Face {
         surface.glass.show()?;
         let home = Front::new(&gfx)?;
         root.Children()?.InsertAtTop(&home.root)?;
+        let row = Row::new(&gfx)?;
+        root.Children()?.InsertAtTop(&row.root)?;
         let stage = Stage::new(h, &gfx, st.pal.accent)?;
         Ok(Face {
             glance: None,
             home,
             homely: false,
+            row,
             mail,
             stage,
             gfx,
@@ -463,7 +526,7 @@ impl Face {
             s.glass.move_to(Shape { radius: if flat { 0.0 } else { to.radius }, ..to }, None)
         });
         let list = crate::surface::px(parts(w, h).list, self.scale);
-        let done = done.and_then(|_| self.page());
+        let done = done.and_then(|_| self.tabs()).and_then(|_| self.page());
         let f = &self.st.files;
         // What is no real folder, the bin for one, takes no new files.
         let empty = (f.empty && !f.home).then_some(match () {
@@ -552,6 +615,33 @@ impl Face {
             Some(FilesAct::Fold(w)) => Some((w.clone(), self.st.files.open.contains(&w))),
             _ => None,
         }
+    }
+    /// One that was closed fades out where it was, on what is left of the old picture.
+    fn tabs(&mut self) -> Result<()> {
+        let left: Vec<usize> = (0..self.row.parts.len()).filter(|i| self.row.parts[*i].0 != view::PLUS && !self.st.files.ids.contains(&self.row.parts[*i].0)).collect();
+        if !left.is_empty() {
+            let new = Row::new(&self.gfx)?;
+            self.root.Children()?.InsertAbove(&new.root, &self.row.root)?;
+            let old = std::mem::replace(&mut self.row, new);
+            let time = self.motion.content_out();
+            for (i, (n, r, v, _)) in old.parts.into_iter().enumerate() {
+                if left.contains(&i) {
+                    fade(&v, None, 0.0, time, Duration::ZERO)?;
+                    continue;
+                }
+                // The others go on from where they are, with the new picture.
+                old.root.Children()?.Remove(&v)?;
+                let c = self.gfx.compositor.CreateSpriteVisual()?;
+                c.SetBrush(self.row.layer.brush())?;
+                v.Children()?.RemoveAll()?;
+                v.Children()?.InsertAtTop(&c)?;
+                self.row.root.Children()?.InsertAtBottom(&v)?;
+                self.row.parts.push((n, r, v, c));
+            }
+            self.row.size = old.size;
+            self.surface.page.bury(&self.root, old.root.cast()?, time);
+        }
+        self.row.paint(&self.st, self.size, self.scale, &self.motion)
     }
     /// The first page, instead of a list.
     fn page(&mut self) -> Result<()> {
@@ -709,8 +799,8 @@ impl Face {
 }
 
 /// One of the folders of the window.
-#[derive(Default)]
 struct Tab {
+    id: u32,
     folder: RefCell<Option<Rc<Folder>>>,
     /// The folders down to the open one.
     trail: RefCell<Vec<Step>>,
@@ -720,10 +810,29 @@ struct Tab {
     /// How this folder looks and what it is sorted by, from now on.
     looked: Cell<Option<Look>>,
     sorted: Cell<Option<Order>>,
+    grouped: Cell<Option<Group>>,
     /// Where the right button was pressed, and whether on files.
     asked: Cell<Option<([i32; 2], bool)>>,
     /// The words that were last searched for.
     sought: RefCell<String>,
+}
+impl Default for Tab {
+    fn default() -> Self {
+        thread_local!(static LAST: Cell<u32> = const { Cell::new(0) });
+        LAST.set(LAST.get() + 1);
+        Tab {
+            id: LAST.get(),
+            folder: Default::default(),
+            trail: Default::default(),
+            spoke: Default::default(),
+            moved: Default::default(),
+            looked: Default::default(),
+            sorted: Default::default(),
+            grouped: Default::default(),
+            asked: Default::default(),
+            sought: Default::default(),
+        }
+    }
 }
 impl Tab {
     fn folder(&self) -> Option<Rc<Folder>> {
@@ -756,6 +865,8 @@ struct Win {
     on: Cell<usize>,
     /// These were closed.
     gone: RefCell<Vec<Rc<Tab>>>,
+    /// Where they were, the last one at the end.
+    past: RefCell<Vec<(usize, String)>>,
     /// What files are being held over, and since when.
     held: RefCell<Option<(FilesAct, Instant)>>,
     mail: Mail,
@@ -816,7 +927,7 @@ impl Win {
             f.show(false);
         }
         let prefs = self.prefs.clone();
-        f.looks(move |p| prefs.try_borrow().map_or_else(|_| Default::default(), |l| (l.looks.of(p), l.orders.of(p))));
+        f.looks(move |p| prefs.try_borrow().map_or_else(|_| Default::default(), |l| (l.looks.of(p), l.orders.of(p), l.groups.of(p))));
         self.tint();
         f.rest(stage::time(&self.face.borrow().motion));
         f.go(to);
@@ -880,12 +991,37 @@ impl Win {
             self.turn(if i + 1 < n { i + 1 } else { i - 1 });
         }
         let t = self.tabs.borrow_mut().remove(i);
+        self.past.borrow_mut().push((i, t.here()));
         if self.on.get() > i {
             self.on.set(self.on.get() - 1);
         }
         // Its list may be in the middle of something.
         self.gone.borrow_mut().push(t);
         self.names();
+    }
+    /// Put the last tab in this place, and see it.
+    fn stand(&self, at: usize) {
+        let last = self.tabs.borrow().len() - 1;
+        let was = self.tab();
+        {
+            let mut all = self.tabs.borrow_mut();
+            let t = all.remove(last);
+            all.insert(at.min(last), t);
+        }
+        let on = self.tabs.borrow().iter().position(|t| Rc::ptr_eq(t, &was)).unwrap_or(0);
+        self.on.set(on);
+        self.turn(at.min(last));
+        self.names();
+    }
+    /// This tab becomes a window, there on the screen or where Windows likes it.
+    fn part_with(&self, i: usize, at: Option<(i32, i32)>) {
+        let Some(t) = self.tabs.borrow().get(i).cloned().filter(|_| self.tabs.borrow().len() > 1) else { return };
+        let at = at.zip(places::normal(self.h)).map(|((x, y), [.., w, h])| format!("--at={x},{y},{w},{h}"));
+        // It is only taken from here if there is a window that has it.
+        if begin(&[Target::Folder(t.here())], 0, Some(self.face.borrow().st.accent), at).is_some() {
+            self.shut(i);
+            self.past.borrow_mut().pop();
+        }
     }
     /// Draw the tabs as they are now.
     fn names(&self) {
@@ -897,6 +1033,8 @@ impl Win {
         let one = |t: &Rc<Tab>| t.trail.borrow().last().map_or_else(|| (tr("Folders").into(), String::new()), |s| (s.name.clone(), s.path.clone()));
         f.st.files.tabs = self.tabs.borrow().iter().map(one).collect();
         f.st.files.tab = self.on.get();
+        f.st.files.ids = self.tabs.borrow().iter().map(|t| t.id).collect();
+        f.st.files.shut = !self.past.borrow().is_empty();
     }
     /// What is carried goes where the pointer is.
     fn move_on(&self) {
@@ -906,6 +1044,12 @@ impl Win {
             Carry::Tab => {
                 let (row, was) = (parts(f.size.0, f.size.1).tabs, self.on.get());
                 let mut all = self.tabs.borrow_mut();
+                let out = all.len() > 1 && !(row.y - 46.0..row.bottom() + 46.0).contains(&y);
+                unsafe { SetCursor(LoadCursorW(None, if out { IDC_SIZEALL } else { IDC_ARROW }).ok()) };
+                if std::mem::replace(&mut f.st.files.leaving, out) != out {
+                    drop(all);
+                    return f.paint();
+                }
                 let to = (((x - row.x) / (tab_width(all.len(), row.w) + TAB_GAP)).max(0.0) as usize).min(all.len() - 1);
                 if to == was {
                     return;
@@ -1070,6 +1214,7 @@ impl Win {
             News::Changed => {}
             News::Look(l) => t.looked.set(Some(l)),
             News::Order(o) => t.sorted.set(Some(o)),
+            News::Group(g) => t.grouped.set(Some(g)),
             News::Menu(at, files) => t.asked.set(Some((at, files))),
             _ => return,
         }
@@ -1116,8 +1261,8 @@ impl Win {
         let moved = t.moved.take();
         let trail = moved.then(|| folder.trail());
         // Of the folder one was in when it was chosen.
-        let (looked, sorted) = (t.looked.take(), t.sorted.take());
-        if looked.is_some() || sorted.is_some() {
+        let (looked, sorted, grouped) = (t.looked.take(), t.sorted.take(), t.grouped.take());
+        if looked.is_some() || sorted.is_some() || grouped.is_some() {
             let here = t.here();
             let path = file("files.json");
             // Other windows write it too.
@@ -1128,6 +1273,9 @@ impl Win {
                 }
                 if sorted.is_some() {
                     p.orders.set(&here, sorted);
+                }
+                if let Some(g) = grouped {
+                    p.groups.set(&here, g);
                 }
             }
             let _ = store::save(&path, &p);
@@ -1149,6 +1297,7 @@ impl Win {
     fn view(&self, t: &Tab, moved: bool, was: &str) {
         let Some(folder) = t.folder() else { return };
         let ((count, selected), empty, order) = (folder.counts(), folder.empty(), folder.order());
+        let (size, extra) = if selected > 0 { folder.picked() } else { (None, None) };
         let words = t.sought.borrow().clone();
         let finding = folder.finding().is_some();
         let busy = finding && !folder.whole();
@@ -1176,10 +1325,10 @@ impl Win {
                 // It may have been a folder that came or went.
                 self.mail.kids(&v.here);
             }
-            if !moved && !other && (v.count, v.selected, v.empty, v.look, v.order, v.finding, v.busy) == (count, selected, empty, look, order, finding, busy) {
+            if !moved && !other && (v.count, v.selected, v.size, v.extra, v.empty, v.look, v.order, v.finding, v.busy) == (count, selected, size, extra, empty, look, order, finding, busy) {
                 return;
             }
-            (v.count, v.selected, v.empty, v.look, v.order, v.finding, v.busy) = (count, selected, empty, look, order, finding, busy);
+            (v.count, v.selected, v.size, v.extra, v.empty, v.look, v.order, v.finding, v.busy) = (count, selected, size, extra, empty, look, order, finding, busy);
             if moved {
                 v.trail = t.trail.borrow().iter().map(|s| s.name.clone()).collect();
                 v.here = t.here();
@@ -1528,6 +1677,28 @@ impl Win {
             FilesAct::Open(p) => return util::thread("open", move || _ = util::open(&p)),
             FilesAct::Tab(i) => return self.turn(i),
             FilesAct::Shut(i) => return self.shut(i),
+            FilesAct::Twin(i) => {
+                let to = self.tabs.borrow().get(i).map(|t| t.here());
+                if let Some(p) = to {
+                    self.add(&Target::Folder(p), false);
+                    self.stand(i + 1);
+                }
+                return;
+            }
+            FilesAct::Alone(i) => return self.part_with(i, None),
+            FilesAct::Rest(i) => {
+                self.turn(i);
+                (0..self.tabs.borrow().len()).rev().filter(|n| *n != i).for_each(|n| self.shut(n));
+                return;
+            }
+            FilesAct::Reopen => {
+                let last = self.past.borrow_mut().pop();
+                if let Some((i, p)) = last {
+                    self.add(&Target::Folder(p), false);
+                    self.stand(i);
+                }
+                return;
+            }
             FilesAct::Forget(i) => {
                 let key = self.face.borrow().st.files.places.get(i).map(|p| p.key.clone());
                 return self.change(|all| all.retain(|k| Some(k) != key.as_ref()));
@@ -1580,19 +1751,33 @@ impl Win {
             }
             FilesAct::Look(l) => f.view(l),
             FilesAct::Sort(o) => f.sort(o),
+            FilesAct::Group(g) => f.group(g),
+            // The lists hear of it like those of File Explorer.
+            FilesAct::Show(ends, hidden) => folder::show(ends, hidden),
             FilesAct::Menu(m) => {
+                let known = (folder::shown(), self.prefs.borrow().groups.of(&self.here()), f.grouped());
                 let (all, by) = {
-                    let f = self.face.borrow();
+                    let mut f = self.face.borrow_mut();
+                    (f.st.files.shown, f.st.files.group, f.st.files.grouped) = known;
                     let by = match m {
                         // Where it was clicked.
-                        FilesMenu::Place(_) => f.at.map(|(x, y)| rect(x, y, 0.0, 0.0)),
+                        FilesMenu::Place(_) | FilesMenu::Tab(_) => f.at.map(|(x, y)| rect(x, y, 0.0, 0.0)),
                         _ => f.on.and_then(|p| f.surface.page.place(p)),
                     };
                     (view::lines(&f.st.files, m), by)
                 };
                 let Some(by) = by else { return };
-                let chosen = popup::ask(&self.brush(), self.h, self.on_screen(by), view::page(&all), &mut |_| Default::default());
-                if let Some((_, _, a)) = chosen.and_then(|i| all.into_iter().nth(i).flatten()) {
+                // The lines of the menu behind one of them.
+                const BEHIND: usize = 100;
+                let mut behind = vec![];
+                let mut more = |i: usize| {
+                    if let Some(Some((_, _, FilesAct::Menu(m)))) = all.get(i) {
+                        behind = view::lines(&self.face.borrow().st.files, *m);
+                    }
+                    view::page(&behind, BEHIND)
+                };
+                let chosen = popup::ask(&self.brush(), self.h, self.on_screen(by), view::page(&all, 0), &mut more);
+                if let Some((_, _, a)) = chosen.and_then(|i| if i < BEHIND { all.into_iter().nth(i) } else { behind.into_iter().nth(i - BEHIND) }.flatten()) {
                     return self.act(a);
                 }
                 return self.stay();
@@ -1830,6 +2015,7 @@ impl Win {
         if m.message == WM_KEYDOWN && ctrl && !alt && matches!(k, VK_T | VK_W | VK_TAB) && ours() {
             let (n, on) = (self.tabs.borrow().len(), self.on.get());
             match k {
+                VK_T if held(VK_SHIFT) => self.act(FilesAct::Reopen),
                 VK_T => self.act(FilesAct::NewTab),
                 VK_W => self.shut(on),
                 _ => self.turn((on + if held(VK_SHIFT) { n - 1 } else { 1 }) % n),
@@ -2101,13 +2287,21 @@ impl Win {
                 self.tick();
             }
             WM_LBUTTONUP => {
-                let (a, carried) = {
+                let (a, carried, out) = {
                     let mut f = self.face.borrow_mut();
                     f.point(Some((x, y)));
                     f.marking = None;
-                    (f.release(), f.carry.take())
+                    (f.release(), f.carry.take(), std::mem::take(&mut f.st.files.leaving))
                 };
                 let _ = unsafe { ReleaseCapture() };
+                if out {
+                    // The pointer stays on its tab.
+                    let mut p = POINT { x, y };
+                    let _ = unsafe { ClientToScreen(h, &mut p) };
+                    let k = self.face.borrow().scale;
+                    self.part_with(self.on.get(), Some((p.x - (70.0 * k) as i32, p.y - (25.0 * k) as i32)));
+                    self.names();
+                }
                 if let Some(Carry::Place(i)) = carried {
                     let key = self.face.borrow().st.files.places.get(i).map(|p| p.key.clone());
                     self.note(key.as_slice(), i + 1);
@@ -2121,6 +2315,9 @@ impl Win {
                 if let Ok(mut f) = self.face.try_borrow_mut() {
                     drop(f.release());
                     f.marking = None;
+                    if std::mem::take(&mut f.st.files.leaving) {
+                        f.paint();
+                    }
                     if let Some(Carry::Place(_)) = f.carry.take() {
                         // It was not let go: all as before.
                         self.mail.places();
@@ -2185,6 +2382,9 @@ impl Win {
             }
             // They come in crowds.
             WM_SETTINGCHANGE => {
+                if l.0 != 0 && unsafe { PCWSTR(l.0 as _).to_string() }.is_ok_and(|s| s == "ShellState") {
+                    unsafe { SetTimer(Some(h), AGAIN, 20, None) };
+                }
                 unsafe { SetTimer(Some(h), LOOK, 300, None) };
                 return None;
             }
@@ -2203,6 +2403,7 @@ impl Win {
                     HINT => self.face.borrow_mut().hint(),
                     STAND => self.folders().iter().for_each(|f| f.stand()),
                     FIND => self.search(),
+                    AGAIN => self.folders().iter().for_each(|f| f.refresh()),
                     LOOK if sys != util::system_look() || self.face.borrow().st.files.solid != self.face.borrow().solid() => self.look(None),
                     _ => {}
                 }
@@ -2332,12 +2533,13 @@ fn place(p: &mut Prefs, size: f32) -> [i32; 4] {
 pub fn run(args: &[String]) {
     // Before an update can give this file another name. And no folder is held on to by a program that merely started in it.
     let _ = exe().parent().map(std::env::set_current_dir);
-    let (told, rest): (Vec<_>, Vec<_>) = args.iter().cloned().partition(|a| a.starts_with("--accent="));
-    let accent = told.first().and_then(|a| Color::parse(&a["--accent=".len()..]));
+    let (told, rest): (Vec<_>, Vec<_>) = args.iter().cloned().partition(|a| a.starts_with("--accent=") || a.starts_with("--at="));
+    let accent = told.iter().find_map(|a| Color::parse(a.strip_prefix("--accent=")?));
+    let at = told.iter().find_map(|a| core::standing(a));
     let (to, on) = targets(&rest);
     let Ok(_queue) = crate::render::queue().and_then(|q| unsafe { OleInitialize(None) }.map(|_| q)) else { return explorer(&to[on]) };
     let work = Work::watch();
-    if open_window(&to, on, accent).is_err() {
+    if open_window(&to, on, accent, at).is_err() {
         // One can always do with the window of Windows.
         WIN.take();
         return explorer(&to[on]);
@@ -2386,7 +2588,7 @@ pub fn run(args: &[String]) {
     WIN.take();
 }
 
-fn open_window(to: &[Target], on: usize, accent: Option<Color>) -> Result<()> {
+fn open_window(to: &[Target], on: usize, accent: Option<Color>, at: Option<[i32; 4]>) -> Result<()> {
     let (tx, late) = channel();
     let mail = Mail { tx, to: Default::default(), busy: Default::default(), wanted: Default::default(), asked: Default::default() };
     mail.places();
@@ -2410,7 +2612,10 @@ fn open_window(to: &[Target], on: usize, accent: Option<Color>) -> Result<()> {
     let mut p: Prefs = store::load(&file("files.json"));
     st.files.open.clone_from(&p.open);
     p.open.iter().for_each(|w| mail.kids(view::end(w)));
-    let [x, y, w, h] = place(&mut p, st.cfg.general.size.factor());
+    if at.is_some() {
+        p.full = false;
+    }
+    let [x, y, w, h] = at.unwrap_or_else(|| place(&mut p, st.cfg.general.size.factor()));
     crate::app::look(&mut st);
     unsafe {
         let hi = GetModuleHandleW(None)?;
@@ -2429,6 +2634,7 @@ fn open_window(to: &[Target], on: usize, accent: Option<Color>) -> Result<()> {
                 tabs: RefCell::new(to.iter().map(|to| Rc::new(Tab { trail: RefCell::new(if to.home() { vec![homeward()] } else { vec![] }), ..Default::default() })).collect()),
                 on: Cell::new(on),
                 gone: Default::default(),
+                past: Default::default(),
                 held: Default::default(),
                 mail,
                 late,
@@ -2543,8 +2749,12 @@ fn ask(h: isize, what: usize, path: &str) -> bool {
 }
 /// A window with these folders, of which one is seen.
 fn spawn(all: &[Target], on: usize, accent: Option<Color>) -> Option<Child> {
+    begin(all, on, accent, None)
+}
+/// `at`: where it is to stand, as `standing` reads it.
+fn begin(all: &[Target], on: usize, accent: Option<Color>, at: Option<String>) -> Option<Child> {
     let mut c = Command::new(exe());
-    c.arg("--files").args(accent.map(|a| format!("--accent={}", a.hex())));
+    c.arg("--files").args(accent.map(|a| format!("--accent={}", a.hex()))).args(at);
     if on > 0 {
         c.arg(format!("--tab={on}"));
     }
@@ -2644,7 +2854,7 @@ mod tests {
         store::save(&file("files.json"), &Prefs { places: Some(vec![at("b")]), ..Default::default() }).unwrap();
         let _queue = crate::render::queue().unwrap();
         unsafe { OleInitialize(None).unwrap() };
-        open_window(&[Target::Folder(at("a")), Target::Folder(at("b"))], 0, None).unwrap();
+        open_window(&[Target::Folder(at("a")), Target::Folder(at("b"))], 0, None, None).unwrap();
         let w = win().unwrap();
         let pump = |ms: u64| {
             let t = Instant::now();
@@ -2722,8 +2932,9 @@ mod tests {
                 pump(50);
                 (w.tabs.borrow().len(), w.on.get())
             };
-            let all = [press(VK_T, false), press(VK_TAB, false), press(VK_TAB, true), press(VK_W, false), press(VK_W, false)];
-            assert_eq!(all, [(3, 2), (3, 0), (3, 2), (2, 1), (1, 0)]);
+            let all = [press(VK_T, false), press(VK_TAB, false), press(VK_TAB, true), press(VK_W, false), press(VK_W, false), press(VK_T, true)];
+            assert_eq!(all, [(3, 2), (3, 0), (3, 2), (2, 1), (1, 0), (2, 1)]);
+            assert_eq!(w.here(), at("b"), "the tab that was closed last");
         }
         pump(300);
         for t in w.tabs.borrow().iter() {

@@ -196,7 +196,9 @@ file dell'utente.
   al posto di quella di Windows (percentuale, grafico, pausa, annulla, nome, tempo ed elementi rimanenti).
 - **Chiesto il 26/12/2026, da fare subito dopo quella:** tutte le finestre di conferma nello stesso stile (eliminare definitivamente, svuotare il cestino,
   sostituire o ignorare i file con lo stesso nome, unire cartelle, file in uso, permessi, errori).
-- Anteprima del file a destra.
+- **Chiesto il 26/12/2026, tutto da fare:** 1) avanzamento e conferme (sopra); 2) anteprima grande più bella e animata, al posto del pannello a destra, che
+  non si fa; 3) cartelle aperte da altri programmi (sotto); 4) filtri nella ricerca. Fatto il 26/12/2026: estensioni e file nascosti, peso della selezione,
+  gruppi scelti, seleziona tutto e inverti, pulsanti per zip e foto, schede da duplicare, riaprire, staccare e che scivolano.
 - Fatto il 26/12/2026: lo stesso menu di vetro sul desktop e nelle finestre di Esplora file, con un interruttore nelle impostazioni.
 - Fatto il 26/12/2026: colonna ad albero, Aggiorna, pulsanti del cestino, cartelle e cestino del desktop nella nostra finestra.
 - Apertura al posto di Esplora file in tutto il sistema. L'idea è registrarsi per l'utente come programma che apre le cartelle, così
