@@ -1,5 +1,6 @@
 //! The file list of Windows, inside a window of ours. Only Windows touches the files.
 use crate::marks::Said;
+use crate::menus::Native;
 use crate::slide::{Shot, Slide, Still, Way};
 use crate::util::{hwnd, id, take};
 use crate::wheel::Beat;
@@ -56,6 +57,8 @@ pub enum News {
     Order(Order),
     /// The pointer rests on a file, there in our window: its name, and what Windows has to say about it. Or it does not any more.
     Tip(Option<(String, String, [i32; 2])>),
+    /// A menu is wanted, there on the screen: for the files that are selected, or for the folder.
+    Menu([i32; 2], bool),
 }
 /// A place on the way to a folder. `path` is what Windows can open again: `C:\Users`, but also `::{…}`.
 #[derive(Clone, Debug, PartialEq)]
@@ -218,6 +221,7 @@ impl Shared {
                                 Said::At(p) => s.say(News::At([p.x, p.y])),
                                 Said::Rest(on) => s.rest_on(on),
                                 Said::Zoom(larger) => s.zoom(larger),
+                                Said::Menu(p, files) => s.say(News::Menu([p.x, p.y], files)),
                             }
                         }),
                     );
@@ -918,6 +922,19 @@ impl Folder {
     pub fn view(&self, l: Look) {
         self.s.dress_up(l);
         self.s.say(News::Look(l));
+    }
+    /// What can be done with the files that are selected, or with the folder.
+    pub fn menu(&self, files: bool) -> Result<Native> {
+        let Some(v) = self.s.view::<IShellView>() else { return Err(E_FAIL.into()) };
+        unsafe {
+            let of = if files {
+                SVGIO_SELECTION
+            } else {
+                let _ = v.SelectItem(std::ptr::null(), SVSI_DESELECTOTHERS.0 as u32);
+                SVGIO_BACKGROUND
+            };
+            Native::new(v.GetWindow()?, v.GetItemObject(of)?, CMF_NORMAL | CMF_CANRENAME)
+        }
     }
     /// Asked for every folder that is opened.
     pub fn looks(&self, f: impl Fn(&str) -> (Look, Option<Order>) + 'static) {

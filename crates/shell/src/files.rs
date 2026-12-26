@@ -7,8 +7,8 @@ use crate::state::{Act, Favourite, Field, FilesAct, FilesMenu, Recent, State, Wh
 use crate::surface::{Cx, Place, Surface};
 use crate::ui::{g, Ctx, Ui};
 use crate::views::files::{self as view, Nothing, HEAD};
-use crate::views::topic;
-use crate::win;
+use crate::views::{context, topic};
+use crate::{popup, win};
 use smooth_compose::glass::fade;
 use smooth_compose::parts::Lens;
 use smooth_compose::{Backdrop, Bitmap, Gfx, GlassStyle, Layer, Shape};
@@ -22,7 +22,8 @@ use smooth_motion::Motion;
 use smooth_platform::folder::{can_paste, way_to, Folder, News, Step, Work};
 use smooth_platform::glance::{self, Inside};
 use smooth_platform::image::Pixels;
-use smooth_platform::onto::{self, Chosen, Drag, Onto};
+use smooth_platform::menus::{self, Native};
+use smooth_platform::onto::{self, Drag, Onto};
 use smooth_platform::places::{Drive, Kind};
 use smooth_platform::util::{self, hwnd, id};
 use smooth_platform::{apps, backdrop, clipboard, places, wallpaper, wins};
@@ -212,8 +213,6 @@ struct Face {
     mail: Mail,
     /// What is above the list.
     stage: Stage,
-    /// The open menu, where it is, and the line that is lit.
-    menu: Option<(FilesMenu, Rect, Option<usize>)>,
     /// The file that is looked into, over all the rest.
     glance: Option<view::Glance>,
     /// All of it, except for what is above the list.
@@ -295,7 +294,6 @@ impl Face {
         root.Children()?.InsertAtTop(&home.visual)?;
         let stage = Stage::new(h, &gfx, st.pal.accent)?;
         Ok(Face {
-            menu: None,
             glance: None,
             home,
             homely: false,
@@ -338,26 +336,6 @@ impl Face {
             self.tip(Some((&t, [r.x, r.y - 6.0, r.bottom() + 6.0])));
         }
     }
-    /// Open a menu below this button, or light another line of it.
-    fn menu(&mut self, what: FilesMenu, by: Option<Rect>, hot: Option<usize>) {
-        let all = view::lines(&self.st.files, what);
-        let at = match (by, &self.menu) {
-            (Some(b), _) => {
-                let (w, h) = view::menu_size(&self.gfx.shared, &all);
-                rect(b.x.min(self.size.0 - w - 8.0).max(8.0), (b.bottom() + 6.0).min(self.size.1 - h - 8.0).max(8.0), w, h)
-            }
-            (None, Some(m)) => m.1,
-            _ => return,
-        };
-        let new = self.menu.replace((what, at, hot)).is_none();
-        let pal = self.st.pal;
-        let _ = self.stage.menu(at, new, self.scale, &self.motion, |p| view::menu(p, &pal, &all, hot));
-    }
-    /// The line of the open menu under the pointer.
-    fn line(&self) -> Option<usize> {
-        let ((what, r, _), (x, y)) = (self.menu?, self.at?);
-        view::menu_at(&view::lines(&self.st.files, what), r.w, x - r.x, y - r.y)
-    }
     /// Look into this file, or into none.
     fn look_into(&mut self, what: Option<(String, String)>) {
         let Some((name, path)) = what else {
@@ -386,32 +364,6 @@ impl Face {
         if let Some(g) = &self.glance {
             let _ = self.stage.glance(g, new, self.size, self.scale, &self.st.pal, &self.motion);
         }
-    }
-    fn light(&mut self, hot: Option<usize>) {
-        if let Some((what, _, was)) = self.menu {
-            if was != hot {
-                self.menu(what, None, hot);
-            }
-        }
-    }
-    /// The next line with something to choose.
-    fn walk(&mut self, down: bool) {
-        let Some((what, _, hot)) = self.menu else { return };
-        let all = view::lines(&self.st.files, what);
-        let some: Vec<usize> = (0..all.len()).filter(|i| all[*i].is_some()).collect();
-        let n = match (hot.and_then(|h| some.iter().position(|i| *i == h)), down) {
-            (Some(p), true) => (p + 1) % some.len(),
-            (Some(p), false) => (p + some.len() - 1) % some.len(),
-            (None, true) => 0,
-            (None, false) => some.len() - 1,
-        };
-        self.light(Some(some[n]));
-    }
-    /// Close the menu, and say what was lit.
-    fn choose(&mut self) -> Option<FilesAct> {
-        let (what, _, hot) = self.menu.take()?;
-        let _ = self.stage.no_menu(&self.motion);
-        view::lines(&self.st.files, what).into_iter().nth(hot?).flatten().map(|l| l.2)
     }
     fn with<R>(&mut self, f: impl FnOnce(&Cx, &mut Surface, &GlassStyle) -> R) -> R {
         let cx = Cx { gfx: &self.gfx, st: &self.st, motion: self.motion, ctx: Ctx { apps: 0, monitor: 0, w: self.size.0, h: self.size.1 }, scale: self.scale, lens: &self.lens };
@@ -601,6 +553,8 @@ struct Tab {
     /// How this folder looks and what it is sorted by, from now on.
     looked: Cell<Option<Look>>,
     sorted: Cell<Option<Order>>,
+    /// Where the right button was pressed, and whether on files.
+    asked: Cell<Option<([i32; 2], bool)>>,
     /// The words that were last searched for.
     sought: RefCell<String>,
 }
@@ -895,19 +849,23 @@ impl Win {
             News::Changed => {}
             News::Look(l) => t.looked.set(Some(l)),
             News::Order(o) => t.sorted.set(Some(o)),
+            News::Menu(at, files) => t.asked.set(Some((at, files))),
             _ => return,
         }
         if !t.spoke.replace(true) {
             post(self.h, NEWS);
         }
     }
-    fn news(&self) {
+    fn news(self: &Rc<Self>) {
         let all = self.tabs.borrow().clone();
         for t in all.iter().filter(|t| t.spoke.take()) {
             self.hear_of(t);
         }
         if self.face.borrow().glance.is_some() {
             self.look_into();
+        }
+        if let Some((at, files)) = all.iter().find_map(|t| t.asked.take()) {
+            self.right(at, files);
         }
     }
     /// Look into what is selected.
@@ -1342,17 +1300,20 @@ impl Win {
             FilesAct::Look(l) => f.view(l),
             FilesAct::Sort(o) => f.sort(o),
             FilesAct::Menu(m) => {
-                let mut f = self.face.borrow_mut();
-                let by = match m {
-                    // Where it was clicked.
-                    FilesMenu::Place(_) => f.at.map(|(x, y)| rect(x, y - 6.0, 0.0, 0.0)),
-                    _ => f.on.and_then(|p| f.surface.page.place(p)),
+                let (all, by) = {
+                    let f = self.face.borrow();
+                    let by = match m {
+                        // Where it was clicked.
+                        FilesMenu::Place(_) => f.at.map(|(x, y)| rect(x, y, 0.0, 0.0)),
+                        _ => f.on.and_then(|p| f.surface.page.place(p)),
+                    };
+                    (view::lines(&f.st.files, m), by)
                 };
-                f.menu(m, by, None);
-                drop(f);
-                // Until something is chosen, every click is for the menu.
-                unsafe { SetCapture(h) };
-                return;
+                let Some(by) = by else { return };
+                let chosen = popup::ask(&self.brush(), self.h, self.on_screen(by), view::page(&all), &mut |_| Default::default());
+                if let Some((_, _, a)) = chosen.and_then(|i| all.into_iter().nth(i).flatten()) {
+                    return self.act(a);
+                }
             }
             FilesAct::Do(d) => {
                 // Before, or the name that is being typed would lose the keyboard.
@@ -1360,26 +1321,71 @@ impl Win {
                 return f.act(d);
             }
             FilesAct::Native(path) => {
-                let mut p = POINT::default();
-                {
+                let at = {
                     let mut f = self.face.borrow_mut();
                     f.tip(None);
-                    let (x, y) = f.at.unwrap_or_default();
-                    (p.x, p.y) = ((x * f.scale) as i32, (y * f.scale) as i32);
-                }
-                let _ = unsafe { ClientToScreen(h, &mut p) };
+                    f.at.unwrap_or_default()
+                };
+                let by = self.on_screen(rect(at.0, at.1, 0.0, 0.0));
                 // What goes wrong is said by Windows.
-                match onto::menu(self.h, &path, p.x, p.y) {
-                    Ok(Some(Chosen::Open)) if self.face.borrow().st.files.recent.iter().any(|r| r.path == path) => return self.act(FilesAct::Open(path)),
-                    Ok(Some(Chosen::Open)) => f.go_to(&path),
-                    Ok(Some(Chosen::Tab)) => self.add(&Target::Folder(path), false),
-                    Ok(Some(Chosen::Window)) => drop(spawn(&[Target::Folder(path)], 0, Some(self.face.borrow().st.accent))),
-                    _ => {}
+                let Ok(menu) = Native::of(self.h, &path) else { return };
+                let mut all = menu.lines(None);
+                if path.starts_with("::") {
+                    // It would only take their sign from the desktop.
+                    all.retain(|l| l.as_ref().is_none_or(|e| e.verb != "delete"));
+                }
+                let Some((id, verb)) = self.offer(&menu, all, by) else { return self.focus() };
+                match verb.as_str() {
+                    "open" | "explore" if self.face.borrow().st.files.recent.iter().any(|r| r.path == path) => return self.act(FilesAct::Open(path)),
+                    "open" | "explore" => f.go_to(&path),
+                    "opennewtab" => self.add(&Target::Folder(path), false),
+                    "opennewwindow" => drop(spawn(&[Target::Folder(path)], 0, Some(self.face.borrow().st.accent))),
+                    _ => drop(menu.run(id, (by[0], by[1]))),
                 }
             }
             _ => {}
         }
         self.focus();
+    }
+    /// With what menus are drawn. Nothing stays borrowed while one is open.
+    fn brush(&self) -> popup::Look {
+        let f = self.face.borrow();
+        popup::Look { gfx: f.gfx.clone(), pal: f.st.pal, motion: f.motion, scale: f.scale, solid: matches!(f.style.backdrop, Backdrop::Solid) }
+    }
+    /// A part of the window in pixels of the screen: left, top, right, bottom.
+    fn on_screen(&self, r: Rect) -> [i32; 4] {
+        let k = self.face.borrow().scale;
+        let mut p = POINT::default();
+        let _ = unsafe { ClientToScreen(hwnd(self.h), &mut p) };
+        [p.x + (r.x * k) as i32, p.y + (r.y * k) as i32, p.x + (r.right() * k) as i32, p.y + (r.bottom() * k) as i32]
+    }
+    /// Show a menu of Windows there. What was chosen, and its name for programs.
+    fn offer(&self, menu: &Native, all: Vec<menus::Line>, by: [i32; 4]) -> Option<(u32, String)> {
+        if menus::read_aloud() {
+            return menu.show(self.h, (by[0], by[1])).map(|id| (id, menu.name(id)));
+        }
+        let (first, rest) = context::arrange(all);
+        let mut more = |id: usize| if id == context::MORE { rest.clone() } else { context::plain(menu.behind(id as u32)) };
+        popup::ask(&self.brush(), self.h, by, first, &mut more).map(|id| (id as u32, menu.name(id as u32)))
+    }
+    /// The right button was pressed in the list.
+    fn right(self: &Rc<Self>, [x, y]: [i32; 2], files: bool) {
+        self.face.borrow_mut().tip(None);
+        let Some(menu) = self.folder().and_then(|f| f.menu(files).ok()) else { return };
+        let Some((id, verb)) = self.offer(&menu, menu.lines(None), [x, y, x, y]) else { return self.focus() };
+        let deed = match verb.as_str() {
+            "cut" => Deed::Cut,
+            "copy" => Deed::Copy,
+            "paste" => Deed::Paste,
+            "rename" => Deed::Rename,
+            "delete" => Deed::Delete,
+            "newfolder" => Deed::NewFolder,
+            _ => {
+                self.focus();
+                return drop(menu.run(id, (x, y)));
+            }
+        };
+        self.act(FilesAct::Do(deed));
     }
     /// The middle button closes tabs, and opens folders in new ones.
     fn middle(self: &Rc<Self>, a: FilesAct) {
@@ -1393,24 +1399,8 @@ impl Win {
             self.add(&Target::Folder(p), false);
         }
     }
-    /// Close the menu, and do what was chosen there.
-    fn chosen(self: &Rc<Self>, yes: bool) {
-        let a = self.face.borrow_mut().choose();
-        let _ = unsafe { ReleaseCapture() };
-        if let Some(a) = a.filter(|_| yes) {
-            self.act(a);
-        }
-    }
     /// Keys, before they go where they were typed. The list comes first.
     fn key(self: &Rc<Self>, m: &MSG) -> bool {
-        if self.face.borrow().menu.is_some() && (WM_KEYFIRST..=WM_KEYLAST).contains(&m.message) {
-            match VIRTUAL_KEY(m.wParam.0 as u16) {
-                _ if m.message != WM_KEYDOWN && m.message != WM_SYSKEYDOWN => {}
-                k @ (VK_UP | VK_DOWN) => self.face.borrow_mut().walk(k == VK_DOWN),
-                k => self.chosen(k == VK_RETURN),
-            }
-            return true;
-        }
         let h = hwnd(self.h);
         let held = |k: VIRTUAL_KEY| unsafe { GetKeyState(k.0 as i32) } < 0;
         let k = VIRTUAL_KEY(m.wParam.0 as u16);
@@ -1570,23 +1560,6 @@ impl Win {
                 let k = self.face.borrow().scale;
                 unsafe { (*(l.0 as *mut MINMAXINFO)).ptMinTrackSize = POINT { x: (640.0 * k) as i32, y: (420.0 * k) as i32 } };
             }
-            WM_MOUSEMOVE | WM_LBUTTONDOWN | WM_LBUTTONUP | WM_RBUTTONDOWN | WM_RBUTTONUP | WM_MBUTTONDOWN if self.face.borrow().menu.is_some() => {
-                let line = {
-                    let mut f = self.face.borrow_mut();
-                    f.at = Some((x as f32 / f.scale, y as f32 / f.scale));
-                    let line = f.line();
-                    f.light(line);
-                    line
-                };
-                match (m, line) {
-                    (WM_MOUSEMOVE, _) => {
-                        unsafe { SetCursor(LoadCursorW(None, IDC_ARROW).ok()) };
-                    }
-                    (WM_LBUTTONUP, Some(_)) => self.chosen(true),
-                    (WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN, None) => self.chosen(false),
-                    _ => {}
-                }
-            }
             WM_MOUSEMOVE => {
                 if !self.watched.replace(true) {
                     let mut t = TRACKMOUSEEVENT { cbSize: size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: h, dwHoverTime: 0 };
@@ -1716,7 +1689,6 @@ impl Win {
                 }
             }
             WM_CAPTURECHANGED => {
-                // Closing the menu gives the mouse back too.
                 if let Ok(mut f) = self.face.try_borrow_mut() {
                     drop(f.release());
                     f.marking = None;
@@ -1724,7 +1696,6 @@ impl Win {
                         // It was not let go: all as before.
                         self.mail.places();
                     }
-                    f.choose();
                 }
             }
             WM_CLIPBOARDUPDATE => {

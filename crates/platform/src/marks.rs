@@ -36,6 +36,8 @@ pub(crate) enum Said {
     Rest(Option<(IShellItem, POINT)>),
     /// The wheel was turned with Ctrl. Whether things are to become larger.
     Zoom(bool),
+    /// A menu is wanted, there on the screen, for files or for the folder.
+    Menu(POINT, bool),
 }
 
 /// What can be marked.
@@ -787,6 +789,25 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM, _: usize, 
             }
         }
         WM_LBUTTONUP | WM_RBUTTONUP => e.band.end(),
+        // The names of the columns have one that is of the list itself.
+        WM_CONTEXTMENU => {
+            let mut p = here();
+            let files = if l.0 as i32 == -1 {
+                // With a key: below what is selected.
+                let on = e.picked.borrow().first().copied();
+                p = on.map_or(POINT { x: 24, y: e.head.get() + 24 }, |r| POINT { x: r[0] + 24, y: r[1] + r[3].min(48) });
+                let _ = ClientToScreen(h, &mut p);
+                on.is_some()
+            } else {
+                match e.item(h, p) {
+                    Some((_, Mark::Column)) => return subclass_next(h, m, w, l),
+                    on => on.is_some_and(|i| i.1 == Mark::File),
+                }
+            };
+            e.set(h, None);
+            (e.tell)(Said::Menu(p, files));
+            return LRESULT(0);
+        }
         WM_MOUSEWHEEL if w.0 as u32 & MK_CONTROL.0 != 0 => {
             // A wheel without notches turns by less than one.
             let all = e.turned.get() + (w.0 >> 16) as i16 as i32;

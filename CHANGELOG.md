@@ -24,6 +24,8 @@ those who use Smooth: what they will notice, in plain words.
   dropped on all of these, on the path and on the tabs.
   The space bar shows a file in large without opening it: pictures, pages, the beginning of texts. The arrow keys go on to the next one, and space,
   Esc or a click close it.
+  The right button opens a menu of glass: cut, copy, rename, share and delete are buttons at the top, below them is everything Windows and your
+  programs offer, and what is hardly ever needed is behind *More*. The menus of the row at the top look the same.
 
 ### Better
 

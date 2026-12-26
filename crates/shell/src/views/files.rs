@@ -1,4 +1,5 @@
 //! The window for folders, except for the list itself: that is a window of Windows, on top of its card.
+use crate::popup;
 use crate::state::*;
 use crate::ui::*;
 use smooth_compose::{Align, Painter, TextStyle};
@@ -172,8 +173,6 @@ fn tools(ui: &mut Ui, row: Rect) {
 
 /// A line of a menu: a sign, what it says, and what it does. `None` is a gap.
 pub type Line = Option<(char, &'static str, FilesAct)>;
-const LINE: f32 = 32.0;
-const SPACE: f32 = 9.0;
 pub fn lines(f: &FilesView, m: FilesMenu) -> Vec<Line> {
     match m {
         FilesMenu::New => vec![Some((g::FOLDER, tr("Folder"), FilesAct::Do(Deed::NewFolder))), Some((g::FILE, tr("Text document"), FilesAct::Do(Deed::NewText)))],
@@ -187,7 +186,20 @@ pub fn lines(f: &FilesView, m: FilesMenu) -> Vec<Line> {
             (tr("Tiles"), Look::Tiles),
             (tr("Content"), Look::Content),
         ]
-        .map(|(label, l)| Some((if f.look == l { g::CHECK } else { ' ' }, label, FilesAct::Look(l))))
+        .map(|(label, l)| {
+            // With Ctrl and the wheel there are sizes in between. Windows counts them like this too.
+            let now = match f.look {
+                Look::Icons(n) => Look::Icons(if n < 96 {
+                    48
+                } else if n < 256 {
+                    96
+                } else {
+                    256
+                }),
+                l => l,
+            };
+            Some((if now == l { g::CHECK } else { ' ' }, label, FilesAct::Look(l)))
+        })
         .into(),
         FilesMenu::Place(i) => {
             vec![Some((g::ADD, tr("Open in a new tab"), FilesAct::Aside(i))), Some((g::UNPIN, tr("Remove from this list"), FilesAct::Forget(i)))]
@@ -202,37 +214,10 @@ pub fn lines(f: &FilesView, m: FilesMenu) -> Vec<Line> {
         }
     }
 }
-pub fn menu_size(sh: &smooth_compose::painter::Shared, all: &[Line]) -> (f32, f32) {
-    let w = all.iter().flatten().map(|l| sh.measure(l.1, 13.0, 400, None).0).fold(0.0, f32::max);
-    (w.ceil() + 66.0, all.iter().map(|l| if l.is_some() { LINE } else { SPACE }).sum::<f32>() + 10.0)
-}
-/// Where the lines are in a menu this wide, with their numbers.
-fn rows(all: &[Line], w: f32) -> impl Iterator<Item = (usize, Rect)> + '_ {
-    all.iter().enumerate().scan(5.0, move |y, (i, l)| {
-        let r = rect(5.0, *y, w - 10.0, if l.is_some() { LINE } else { SPACE });
-        *y += r.h;
-        Some((i, r))
-    })
-}
-/// The line at this point of a menu.
-pub fn menu_at(all: &[Line], w: f32, x: f32, y: f32) -> Option<usize> {
-    rows(all, w).find(|(i, r)| all[*i].is_some() && r.contains(x, y)).map(|r| r.0)
-}
-pub fn menu(p: &Painter, pal: &Palette, all: &[Line], hot: Option<usize>) {
-    let a = p.area();
-    p.fill(a, 12.0, pal.solid.alpha(1.0));
-    p.stroke(a.inset(0.5, 0.5), 11.5, 1.0, pal.line);
-    for (i, r) in rows(all, a.w) {
-        let Some((glyph, label, _)) = &all[i] else {
-            p.fill(rect(r.x + 8.0, r.cy(), r.w - 16.0, 1.0), 0.0, pal.line);
-            continue;
-        };
-        if hot == Some(i) {
-            p.fill(r, 8.0, pal.accent.alpha(0.22));
-        }
-        p.icon(*glyph, rect(r.x + 6.0, r.y, 22.0, r.h), 13.0, pal.accent);
-        p.text(label, rect(r.x + 36.0, r.y, r.w - 40.0, r.h), Ui::style(13.0, 400, pal.text, Align::Left));
-    }
+/// The same as a page of a menu. The numbers are those of the lines.
+pub fn page(all: &[Line]) -> popup::Page {
+    let item = |(i, l): (usize, &Line)| l.as_ref().map(|l| popup::Item { id: i, glyph: Some(l.0).filter(|c| *c != ' '), label: l.1.into(), ..Default::default() });
+    popup::Page { tools: vec![], lines: all.iter().enumerate().map(item).collect() }
 }
 
 /// Why the list is empty.
@@ -668,9 +653,8 @@ mod tests {
         let f = FilesView { order: Some(Order { by: By::Date, down: true }), ..Default::default() };
         let all = lines(&f, FilesMenu::Sort);
         assert_eq!(all.iter().flatten().filter(|l| l.0 == g::CHECK).map(|l| l.2.clone()).collect::<Vec<_>>(), [FilesAct::Sort(f.order.unwrap()), FilesAct::Sort(f.order.unwrap())]);
-        let at = |y| menu_at(&all, 200.0, 100.0, y);
-        assert_eq!((at(2.0), at(6.0), at(5.0 + 32.0 * 4.0 + 4.0), at(5.0 + 32.0 * 4.0 + 10.0), at(900.0)), (None, Some(0), None, Some(5), None));
-        assert_eq!(menu_at(&all, 200.0, 199.0, 6.0), None);
+        let p = page(&all);
+        assert_eq!(p.lines.iter().map(|l| l.as_ref().map(|i| (i.id, i.glyph.is_some()))).collect::<Vec<_>>()[3..], [Some((3, false)), None, Some((5, false)), Some((6, true))]);
     }
     fn apart(a: Rect, b: Rect) -> bool {
         a.right() <= b.x + 0.01 || b.right() <= a.x + 0.01 || a.bottom() <= b.y + 0.01 || b.bottom() <= a.y + 0.01

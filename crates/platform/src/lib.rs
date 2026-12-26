@@ -15,6 +15,7 @@ pub mod image;
 pub mod keys;
 mod marks;
 pub mod media;
+pub mod menus;
 pub mod net;
 pub mod notify;
 pub mod onto;

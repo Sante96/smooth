@@ -200,7 +200,7 @@ The live picture is moved, not registered again, or it would blink with every st
 ## Folders
 
 With *Open folders with Smooth*, folders open in a window of ours (`shell/files.rs`) instead of Explorer's. The list in it is the one of
-Windows (`IExplorerBrowser`, `platform/folder.rs`), and only Windows touches the files: copying, deleting, undoing, menus and questions are all its
+Windows (`IExplorerBrowser`, `platform/folder.rs`), and only Windows touches the files: copying, deleting, undoing and questions are all its
 own. Ours is what lies around it. What lies between Smooth and Explorer goes through `files::open`: Win+E, the button on the bar, search, “Show in
 folder”. What other programs open stays with Explorer. If our window breaks down while it starts, `open` shows the folder in Explorer.
 
@@ -276,8 +276,11 @@ away are asked last and never twice at a time; until they answer they are shown 
 
 What we draw takes files too (`platform/onto.rs`): one drop target for the window asks what is under the pointer, and hands everything on to the target
 Windows has for that folder, drive or bin. So moving, copying, Ctrl, Shift and the right button are as in Explorer. A folder let go between two
-favourites is reported as a link, never as moved, or the program it came from would delete it. The menu of drives and of the bin is that of Windows; only
-“Open” is done by us.
+favourites is reported as a link, never as moved, or the program it came from would delete it. 
+The right button shows a menu of ours with the entries of Windows and of other programs in it (`platform/menus.rs` reads them, `views/context.rs` puts them in
+order). Dropdowns and this menu are the same thing, `popup.rs`: every level is a window of its own, because only that gets a blur of what lies below. It
+waits for a choice in its own loop, so nothing may stay borrowed meanwhile. What an entry does is still up to whoever added it. If a screen reader is on,
+the menu is that of Windows. So it stays for the names of the columns.
 
 The acrylic and the dark lists are not documented. If a function is missing, the second way is used.
 

@@ -120,7 +120,7 @@ Non sono stati provati: tasto destro, trascinamento, scorciatoie, ridimensioname
 - Due viste: icone ed elenco con dettagli. Ctrl+rotella cambia la grandezza delle icone. Vista, grandezza e ordine scelti per ultimi
   valgono per tutte le cartelle e vengono ricordati.
 - Le scorciatoie di Windows funzionano nell'elenco: Ctrl+C, X, V, A, Z, F2, F5, Canc, Maiusc+Canc, Invio, Backspace o Alt+Su.
-- Il tasto destro mostra il menu di Windows. Il pulsante "Apri in Esplora file" è stato tolto il 26/12/2026.
+- Il tasto destro mostra un menu di vetro con tutte le voci di Windows e degli altri programmi (dal 26/12/2026). Il pulsante "Apri in Esplora file" è stato tolto il 26/12/2026.
 
 ### Finestra
 
@@ -193,7 +193,7 @@ file dell'utente.
 - **Chiesto il 26/12/2026, da fare dopo il pezzo 4:** la finestra di avanzamento di copia, spostamento ed eliminazione nello stile di Smooth,
   al posto di quella di Windows (percentuale, grafico, pausa, annulla, nome, tempo ed elementi rimanenti).
 - Anteprima del file a destra.
-- Menu del tasto destro in stile Smooth, con quello di Windows per le voci degli altri programmi.
+- Lo stesso menu di vetro sul desktop e nelle finestre di Esplora file.
 - Apertura al posto di Esplora file in tutto il sistema. L'idea è registrarsi per l'utente come programma che apre le cartelle, così
   quella vecchia non parte e non lampeggia. Da verificare, insieme ai programmi che chiamano `explorer.exe` per nome. Deve potersi
   spegnere, e sparire con la disinstallazione.

@@ -1,5 +1,4 @@
 //! Places that are drawn by us, but behave like folders of Windows: files can be dropped on them, and they have a menu.
-use crate::subclass::{subclass_next, subclass_remove, subclass_set};
 use crate::util::{hwnd, take};
 use std::cell::{Cell, RefCell};
 use windows::core::*;
@@ -10,7 +9,6 @@ use windows::Win32::System::Ole::*;
 use windows::Win32::System::SystemServices::{MODIFIERKEYS_FLAGS, SFGAO_FILESYSTEM, SFGAO_FLAGS, SFGAO_FOLDER, SFGAO_STREAM};
 use windows::Win32::UI::Shell::Common::ITEMIDLIST;
 use windows::Win32::UI::Shell::*;
-use windows::Win32::UI::WindowsAndMessaging::*;
 
 /// What becomes of files at some point of the window.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -48,7 +46,7 @@ struct Target {
 }
 
 /// The object with which Windows does something to what has this path.
-unsafe fn handler<T: Interface>(h: HWND, path: &str) -> Result<T> {
+pub(crate) unsafe fn handler<T: Interface>(h: HWND, path: &str) -> Result<T> {
     let mut p: *mut ITEMIDLIST = std::ptr::null_mut();
     SHParseDisplayName(&HSTRING::from(path), None, &mut p, 0, None)?;
     let mut last = std::ptr::null_mut();
@@ -183,73 +181,5 @@ pub fn accept(win: isize, ask: impl Fn(Drag) -> Onto + 'static) -> Result<()> {
         let helper = CoCreateInstance(&CLSID_DragDropHelper, None, CLSCTX_INPROC_SERVER).ok();
         let t = Target { win, ask: Box::new(ask), helper, data: Default::default(), folders: Default::default(), at: Default::default(), allowed: Default::default() };
         RegisterDragDrop(hwnd(win), &IDropTarget::from(t))
-    }
-}
-
-/// What was chosen in the menu of Windows and is for us to do.
-#[derive(Debug, PartialEq)]
-pub enum Chosen {
-    Open,
-    Tab,
-    Window,
-}
-/// Parts of the menu are drawn by whoever put them there.
-unsafe extern "system" fn hear(h: HWND, m: u32, w: WPARAM, l: LPARAM, id: usize, data: usize) -> LRESULT {
-    match m {
-        WM_INITMENUPOPUP | WM_DRAWITEM | WM_MEASUREITEM | WM_MENUCHAR => {
-            let (menu, mut r) = (&*(data as *const IContextMenu), LRESULT(0));
-            let done = match menu.cast::<IContextMenu3>() {
-                Ok(m3) => m3.HandleMenuMsg2(m, w, l, Some(&mut r)).is_ok(),
-                Err(_) => menu.cast::<IContextMenu2>().is_ok_and(|m2| m2.HandleMenuMsg(m, w, l).is_ok()),
-            };
-            if done {
-                return r;
-            }
-        }
-        WM_NCDESTROY => drop(subclass_remove(h, Some(hear), id)),
-        _ => {}
-    }
-    subclass_next(h, m, w, l)
-}
-/// The menu that Windows has for this, at a point of the screen. What is chosen is done, unless it is for us.
-pub fn menu(win: isize, path: &str, x: i32, y: i32) -> Result<Option<Chosen>> {
-    const FIRST: u32 = 1;
-    unsafe {
-        let h = hwnd(win);
-        let menu: IContextMenu = handler(h, path)?;
-        let m = CreatePopupMenu()?;
-        let r = (|| {
-            menu.QueryContextMenu(m, 0, FIRST, 0x7fff, CMF_NORMAL).ok()?;
-            let me = &menu as *const _ as usize;
-            let _ = subclass_set(h, Some(hear), me, me);
-            let n = TrackPopupMenuEx(m, (TPM_RETURNCMD | TPM_RIGHTBUTTON).0, x, y, h, None).0 as u32;
-            let _ = subclass_remove(h, Some(hear), me);
-            if n < FIRST {
-                return Ok(None);
-            }
-            let mut b = [0u16; 128];
-            let verb = menu.GetCommandString((n - FIRST) as usize, GCS_VERBW, None, PSTR(b.as_mut_ptr() as _), b.len() as u32).map(|_| crate::util::text(&b)).unwrap_or_default();
-            match verb.to_lowercase().as_str() {
-                "open" | "explore" => return Ok(Some(Chosen::Open)),
-                "opennewtab" => return Ok(Some(Chosen::Tab)),
-                "opennewwindow" => return Ok(Some(Chosen::Window)),
-                _ => {}
-            }
-            let what = (n - FIRST) as usize;
-            let i = CMINVOKECOMMANDINFOEX {
-                cbSize: size_of::<CMINVOKECOMMANDINFOEX>() as u32,
-                fMask: SEE_MASK_UNICODE | CMIC_MASK_PTINVOKE,
-                hwnd: h,
-                lpVerb: PCSTR(what as _),
-                lpVerbW: PCWSTR(what as _),
-                nShow: SW_SHOWNORMAL.0,
-                ptInvoke: POINT { x, y },
-                ..Default::default()
-            };
-            menu.InvokeCommand(&i as *const _ as _)?;
-            Ok(None)
-        })();
-        let _ = DestroyMenu(m);
-        r
     }
 }
