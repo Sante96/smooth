@@ -194,6 +194,7 @@ file dell'utente.
   al posto di quella di Windows (percentuale, grafico, pausa, annulla, nome, tempo ed elementi rimanenti).
 - Anteprima del file a destra.
 - Fatto il 26/12/2026: lo stesso menu di vetro sul desktop e nelle finestre di Esplora file, con un interruttore nelle impostazioni.
+- Fatto il 26/12/2026: colonna ad albero, Aggiorna, pulsanti del cestino, cartelle e cestino del desktop nella nostra finestra.
 - Apertura al posto di Esplora file in tutto il sistema. L'idea è registrarsi per l'utente come programma che apre le cartelle, così
   quella vecchia non parte e non lampeggia. Da verificare, insieme ai programmi che chiamano `explorer.exe` per nome. Deve potersi
   spegnere, e sparire con la disinstallazione.

@@ -22,7 +22,7 @@ use smooth_core::usage::{Plan, Window};
 use smooth_core::{rect, Rect};
 use smooth_platform as os;
 use smooth_platform::image::Pixels;
-use smooth_platform::places::{Drive, Kind};
+use smooth_platform::places::{Drive, Kid, Kind};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -230,6 +230,13 @@ pub fn folders(st: &mut State, solid: bool) {
         tree: [(tr("Gallery"), g::PHOTOS, GALLERY), ("OneDrive", g::CLOUD, r"C:\Users\ada\OneDrive"), (tr("Network"), g::NETWORK, NETWORK)]
             .map(|(n, glyph, p)| Favourite { key: p.into(), name: n.into(), glyph, path: p.into() })
             .into(),
+        kids: [(r"C:\Users\ada\Pictures", vec![("Boats", true), ("Holiday", true), ("Screenshots", false)]), (r"C:\Users\ada\Pictures\Holiday", vec![("Harbour", false), ("Lighthouse", false)])]
+            .map(|(p, all)| (p.into(), all.into_iter().map(|(n, more)| Kid { name: n.into(), path: format!(r"{p}\{n}"), more }).collect()))
+            .into(),
+        open: vec![r"C:\Users\ada\Pictures".into(), r"C:\Users\ada\Pictures>C:\Users\ada\Pictures\Holiday".into()],
+        picked: String::new(),
+        fold: None,
+        going: None,
         home: false,
         often: vec![place("Projects", g::FOLDER), place("Tide tables", g::FOLDER), place("Holiday", g::FOLDER)],
         recent: [

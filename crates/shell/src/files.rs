@@ -24,7 +24,7 @@ use smooth_platform::glance::{self, Inside};
 use smooth_platform::image::Pixels;
 use smooth_platform::menus::{self, Native};
 use smooth_platform::onto::{self, Drag, Onto};
-use smooth_platform::places::{Drive, Kind};
+use smooth_platform::places::{Drive, Kid, Kind};
 use smooth_platform::util::{self, hwnd, id};
 use smooth_platform::{apps, backdrop, clipboard, places, wallpaper, wins};
 use std::cell::{Cell, RefCell};
@@ -71,6 +71,8 @@ enum Late {
     /// Who is here, the folders used often, and the files used last.
     Used(String, Vec<Favourite>, Vec<Recent>),
     Tree(Vec<Favourite>),
+    /// The folders in this one.
+    Kids(String, Vec<Kid>),
     /// What a file looks like.
     Pic(String, Option<Pixels>),
     Drives(Vec<Drive>),
@@ -91,6 +93,8 @@ struct Mail {
     busy: Arc<AtomicBool>,
     /// The file that is looked into.
     wanted: Arc<Mutex<String>>,
+    /// The folders whose folders are being looked for.
+    asked: Arc<Mutex<Vec<String>>>,
 }
 impl Mail {
     fn send(&self, l: Late) {
@@ -121,6 +125,20 @@ impl Mail {
                 far.into_iter().filter_map(Drive::look).for_each(|d| me.send(Late::Drive(d)));
                 me.busy.store(false, SeqCst);
             }
+        });
+    }
+    /// What folders there are in this one. A server that is gone lets one wait for long: never twice at a time.
+    fn kids(&self, path: &str) {
+        let mut asked = self.asked.lock().unwrap();
+        if asked.iter().any(|p| p == path) {
+            return;
+        }
+        asked.push(path.into());
+        let (me, path) = (self.clone(), path.to_string());
+        util::thread("kids", move || {
+            let all = places::folders(&path);
+            me.asked.lock().unwrap().retain(|p| *p != path);
+            me.send(Late::Kids(path, all));
         });
     }
     /// The names of the favourites, and where they are; and what was used last.
@@ -231,6 +249,13 @@ enum Carry {
 fn scale(h: isize, st: &State) -> f32 {
     unsafe { GetDpiForWindow(hwnd(h)) as f32 / 96.0 * st.cfg.general.size.factor() }
 }
+/// How far a window that fills the screen sticks out of it on every side.
+fn frame(h: HWND) -> i32 {
+    unsafe {
+        let d = GetDpiForWindow(h);
+        GetSystemMetricsForDpi(SM_CXFRAME, d) + GetSystemMetricsForDpi(SM_CXPADDEDBORDER, d)
+    }
+}
 fn client(h: isize) -> (i32, i32) {
     let mut r = RECT::default();
     let _ = unsafe { GetClientRect(hwnd(h), &mut r) };
@@ -267,7 +292,7 @@ fn dress(h: isize, st: &mut State) -> (Motion, Backdrop) {
     (motion, b)
 }
 
-/// Without the animation Windows has for windows that come: as long as it lasts nothing behind them is blurred.
+/// Without the animation Windows has for windows that come, or that fill the screen: as long as it lasts nothing behind them is blurred.
 fn sudden(h: isize, on: bool) {
     let v = on as i32;
     let _ = unsafe { DwmSetWindowAttribute(hwnd(h), DWMWA_TRANSITIONS_FORCEDISABLED, &v as *const _ as _, 4) };
@@ -575,6 +600,11 @@ fn homeward() -> Step {
     Step { name: tr("Home page").into(), path: THIS_PC.into() }
 }
 
+fn room((w, h): (f32, f32), k: f32) -> [i32; 4] {
+    let r = crate::surface::px(parts(w, h).list, k);
+    [r.x, r.y, r.w, r.h].map(|v| v as i32)
+}
+
 struct Win {
     h: isize,
     face: RefCell<Face>,
@@ -584,14 +614,16 @@ struct Win {
     on: Cell<usize>,
     /// These were closed.
     gone: RefCell<Vec<Rc<Tab>>>,
-    /// The tab that files are being held over, and since when.
-    held: Cell<Option<(usize, Instant)>>,
+    /// What files are being held over, and since when.
+    held: RefCell<Option<(FilesAct, Instant)>>,
     mail: Mail,
     late: Receiver<Late>,
     /// The list has to be made again, in other colours.
     anew: Cell<bool>,
     watched: Cell<bool>,
     closed: Cell<bool>,
+    /// Its size changes by a lot at once.
+    leap: Cell<bool>,
     /// When the last letter was typed.
     typed: Cell<Option<Instant>>,
     /// How folders look and what they are sorted by.
@@ -619,12 +651,16 @@ impl Win {
     /// The place for the list, in pixels.
     fn room(&self) -> [i32; 4] {
         let f = self.face.borrow();
-        let r = crate::surface::px(parts(f.size.0, f.size.1).list, f.scale);
-        [r.x, r.y, r.w, r.h].map(|v| v as i32)
+        room(f.size, f.scale)
     }
     fn put(&self, f: &Folder) {
+        let size = self.face.borrow().size;
+        self.put_in(f, size);
+    }
+    /// The same in a window of this size.
+    fn put_in(&self, f: &Folder, size: (f32, f32)) {
         let k = self.face.borrow().scale;
-        f.place(self.room(), (LIST_ROUND * k).ceil() as i32);
+        f.place(room(size, k), (LIST_ROUND * k).ceil() as i32);
     }
     /// Make the list of a tab, and send it there.
     fn fill(self: &Rc<Self>, t: &Rc<Tab>, to: &Target) -> Result<()> {
@@ -784,14 +820,17 @@ impl Win {
                 f.drag(x, y, !dirs.is_empty());
                 let (act, gap) = f.over.clone();
                 drop(f);
-                let held = match act {
-                    Some(FilesAct::Tab(i)) if i != self.on.get() => self.held.get().filter(|h| h.0 == i).or(Some((i, Instant::now()))),
-                    _ => None,
-                };
-                self.held.set(held);
-                if let Some((i, _)) = held.filter(|h| h.1.elapsed() > Duration::from_millis(600)) {
-                    self.held.set(None);
-                    self.turn(i);
+                // For a while over a tab, and it is seen; over a folder on the left, and those in it are.
+                let what = act.clone().filter(|a| gap.is_none() && !matches!(a, FilesAct::Crumb(_)));
+                let held = self.held.take().filter(|h| Some(&h.0) == what.as_ref()).or(what.map(|a| (a, Instant::now())));
+                match held {
+                    Some((FilesAct::Tab(i), t)) if t.elapsed() > Duration::from_millis(600) => self.turn(i),
+                    Some((FilesAct::Place(_), t)) if t.elapsed() > Duration::from_millis(800) => {
+                        if let Some((way, true)) = self.under(x, y) {
+                            self.fold(&way);
+                        }
+                    }
+                    h => drop(self.held.replace(h)),
                 }
                 let to = match act {
                     _ if gap.is_some() => return Onto::Note,
@@ -805,7 +844,7 @@ impl Win {
             Drag::Good(yes) => f.good(yes),
             Drag::Gone => {
                 f.good(false);
-                self.held.set(None);
+                self.held.take();
             }
             Drag::Noted(x, y, dirs) => {
                 f.drag(x, y, true);
@@ -817,6 +856,50 @@ impl Win {
             }
         }
         Onto::Nothing
+    }
+    /// The folder of the column at this place of the window, in pixels, and whether it could be opened there.
+    fn under(&self, x: i32, y: i32) -> Option<(String, bool)> {
+        let f = self.face.borrow();
+        let ((_, y), seen) = f.surface.page.inside(x as f32 / f.scale, y as f32 / f.scale)?;
+        view::at(&f.st.files, y).filter(|_| seen)
+    }
+    /// Show the folders in one on the left, or hide them. Those further down stay open for the next time.
+    fn fold(&self, way: &str) {
+        let path = view::end(way);
+        let open = {
+            let mut f = self.face.borrow_mut();
+            let v = &mut f.st.files;
+            let known = v.kids.get(path).is_some_and(|k| !k.is_empty());
+            let open = !v.open.iter().any(|o| o == way);
+            if open {
+                v.open.push(way.into());
+            } else {
+                v.open.retain(|o| o != way);
+                if known {
+                    // The arrow turns at once, not only when all is over.
+                    v.going = Some(way.into());
+                    f.paint();
+                    f.st.files.going = None;
+                }
+            }
+            f.st.files.fold = known.then(|| way.into());
+            f.paint();
+            f.st.files.fold = None;
+            open
+        };
+        if open {
+            self.mail.kids(path);
+        }
+        let path = file("files.json");
+        let mut p: Prefs = store::load(&path);
+        p.open.clone_from(&self.face.borrow().st.files.open);
+        let _ = store::save(&path, &p);
+        self.tick();
+    }
+    /// Look again what folders there are in those that are open on the left.
+    fn leaves(&self) {
+        let all = self.face.borrow().st.files.open.clone();
+        all.iter().for_each(|w| self.mail.kids(view::end(w)));
     }
     /// Said from inside the list, sometimes hundreds of times in a row.
     fn told(&self, t: &Rc<Tab>, n: News) {
@@ -951,6 +1034,10 @@ impl Win {
             }
             let v = &mut f.st.files;
             let other = other || std::mem::replace(&mut v.home, home) != home;
+            if !moved && v.count != count && v.open.iter().any(|w| view::end(w).eq_ignore_ascii_case(&v.here)) {
+                // It may have been a folder that came or went.
+                self.mail.kids(&v.here);
+            }
             if !moved && !other && (v.count, v.selected, v.empty, v.look, v.order, v.finding, v.busy) == (count, selected, empty, look, order, finding, busy) {
                 return;
             }
@@ -1127,6 +1214,23 @@ impl Win {
                 }
                 Late::Tree(all) if all == st.files.tree => continue,
                 Late::Tree(all) => st.files.tree = all,
+                Late::Kids(path, all) => {
+                    let v = &mut st.files;
+                    let known = v.kids.contains_key(&path);
+                    let way = v.open.iter().find(|w| view::end(w) == path).cloned();
+                    if all.is_empty() {
+                        // Nothing to open here after all, or not any more.
+                        v.open.retain(|w| view::end(w) != path);
+                    }
+                    let seen = way.is_some() && v.kids.get(&path) != Some(&all);
+                    v.kids.insert(path, all);
+                    if seen {
+                        v.fold = way.filter(|_| !known);
+                        f.paint();
+                        f.st.files.fold = None;
+                    }
+                    continue;
+                }
                 Late::Pic(path, pic) => {
                     st.icons.borrow_mut().insert(path, pic.map(|p| Bitmap::new(p.w, p.h, p.bgra)));
                     if !st.files.home {
@@ -1206,6 +1310,9 @@ impl Win {
         if let Some(f) = self.folder() {
             self.put(&f);
         }
+        if self.leap.take() {
+            let _ = unsafe { RedrawWindow(Some(hwnd(self.h)), None, None, RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN | RDW_UPDATENOW) };
+        }
         self.tick();
     }
     /// The settings of Smooth or of Windows are others now.
@@ -1256,6 +1363,7 @@ impl Win {
             }
             FilesAct::Close => return post(self.h, WM_CLOSE),
             FilesAct::NewTab => return self.add(&Target::ThisPc, true),
+            FilesAct::Fold(way) => return self.fold(&way),
             FilesAct::Open(p) => return util::thread("open", move || _ = util::open(&p)),
             FilesAct::Tab(i) => return self.turn(i),
             FilesAct::Shut(i) => return self.shut(i),
@@ -1271,6 +1379,11 @@ impl Win {
                 let _ = unsafe { ShowWindow(h, if IsZoomed(h).as_bool() { SW_RESTORE } else { SW_MAXIMIZE }) };
             }
             _ => {}
+        }
+        if matches!(a, FilesAct::Reload) {
+            self.mail.drives();
+            self.mail.places();
+            self.leaves();
         }
         let Some(f) = self.folder() else { return };
         if matches!(a, FilesAct::Back | FilesAct::Forward | FilesAct::Up | FilesAct::Crumb(_) | FilesAct::Place(_)) {
@@ -1296,7 +1409,14 @@ impl Win {
                     f.go_to(&p);
                 }
             }
-            FilesAct::Place(p) => f.go_to(&p),
+            FilesAct::Reload if !self.tab().home() => f.refresh(),
+            FilesAct::Place(p) => {
+                let at = self.face.borrow().at.map(|(x, y)| (x, y, self.face.borrow().scale));
+                if let Some((way, _)) = at.and_then(|(x, y, k)| self.under((x * k) as i32, (y * k) as i32)).filter(|w| view::end(&w.0) == p) {
+                    self.face.borrow_mut().st.files.picked = way;
+                }
+                f.go_to(&p);
+            }
             FilesAct::Look(l) => f.view(l),
             FilesAct::Sort(o) => f.sort(o),
             FilesAct::Menu(m) => {
@@ -1446,6 +1566,10 @@ impl Win {
             }
             return true;
         }
+        if m.message == WM_KEYDOWN && !alt && (k == VK_F5 && !ctrl || k == VK_R && ctrl) && m.lParam.0 >> 30 & 1 == 0 && ours() {
+            self.act(FilesAct::Reload);
+            return true;
+        }
         let written = self.face.borrow().st.field;
         if let Some(fd) = written.filter(|_| m.hwnd == h && m.message == WM_KEYDOWN) {
             match k {
@@ -1547,6 +1671,27 @@ impl Win {
             // From the bar, where it was small.
             WM_QUERYOPEN => {
                 self.come();
+                return None;
+            }
+            // It is about to fill the screen or a part of it, or does no longer, by whatever way. Whoever pulls at an edge gets there in small
+            // steps; and where a small window is, is far outside.
+            WM_WINDOWPOSCHANGING => {
+                let p = unsafe { &mut *(l.0 as *mut WINDOWPOS) };
+                let ((w, high), out) = (client(self.h), if unsafe { IsZoomed(h) }.as_bool() { frame(h) * 2 } else { 0 });
+                let (cx, cy) = (p.cx - out, p.cy - out);
+                let leap = !p.flags.contains(SWP_NOSIZE) && p.x > -32000 && (cx - w).abs().max((cy - high).abs()) > 160;
+                if leap && unsafe { IsWindowVisible(h).as_bool() && !IsIconic(h).as_bool() } {
+                    sudden(self.h, true);
+                    unsafe { SetTimer(Some(h), CAME, 400, None) };
+                    self.leap.set(true);
+                    // Or the old list would be seen beside the new one.
+                    p.flags |= SWP_NOCOPYBITS;
+                    // It takes long to fill a larger place. Until it has, the window stays as it is.
+                    if let (true, Some(f)) = (cx * cy > w * high, self.folder().filter(|_| !self.tab().home())) {
+                        let k = self.face.borrow().scale;
+                        self.put_in(&f, (cx as f32 / k, cy as f32 / k));
+                    }
+                }
                 return None;
             }
             WM_NCHITTEST => return Some(self.part(x, y) as isize),
@@ -1740,6 +1885,7 @@ impl Win {
                 if w.0 & 0xffff != WA_INACTIVE as usize {
                     self.mail.drives();
                     self.mail.places();
+                    self.leaves();
                 }
                 return None;
             }
@@ -1832,8 +1978,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
             WM_NCCALCSIZE if w.0 != 0 => {
                 if IsZoomed(h).as_bool() {
                     let r = &mut (*(l.0 as *mut NCCALCSIZE_PARAMS)).rgrc[0];
-                    let d = GetDpiForWindow(h);
-                    let b = GetSystemMetricsForDpi(SM_CXFRAME, d) + GetSystemMetricsForDpi(SM_CXPADDEDBORDER, d);
+                    let b = frame(h);
                     (r.left, r.top, r.right, r.bottom) = (r.left + b, r.top + b, r.right - b, r.bottom - b);
                 }
                 return LRESULT(0);
@@ -1938,7 +2083,7 @@ pub fn run(args: &[String]) {
 
 fn open_window(to: &[Target], on: usize, accent: Option<Color>) -> Result<()> {
     let (tx, late) = channel();
-    let mail = Mail { tx, to: Default::default(), busy: Default::default(), wanted: Default::default() };
+    let mail = Mail { tx, to: Default::default(), busy: Default::default(), wanted: Default::default(), asked: Default::default() };
     mail.places();
     mail.drives();
     let cfg = Config::load(&file("config.toml"));
@@ -1958,6 +2103,8 @@ fn open_window(to: &[Target], on: usize, accent: Option<Color>) -> Result<()> {
         (st.files.here, st.files.trail) = (THIS_PC.into(), vec![homeward().name]);
     }
     let mut p: Prefs = store::load(&file("files.json"));
+    st.files.open.clone_from(&p.open);
+    p.open.iter().for_each(|w| mail.kids(view::end(w)));
     let [x, y, w, h] = place(&mut p, st.cfg.general.size.factor());
     crate::app::look(&mut st);
     unsafe {
@@ -1983,6 +2130,7 @@ fn open_window(to: &[Target], on: usize, accent: Option<Color>) -> Result<()> {
                 anew: Default::default(),
                 watched: Default::default(),
                 closed: Default::default(),
+                leap: Default::default(),
                 typed: Default::default(),
                 prefs: Rc::new(RefCell::new(p.clone())),
             });

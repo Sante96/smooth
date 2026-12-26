@@ -7,9 +7,10 @@ use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::Storage::EnhancedStorage::PKEY_AppUserModel_ID;
 use windows::Win32::Storage::FileSystem::*;
+use windows::Win32::System::Com::CoTaskMemFree;
 use windows::Win32::System::Com::StructuredStorage::PROPVARIANT;
 use windows::Win32::System::Diagnostics::Debug::{SetThreadErrorMode, SEM_FAILCRITICALERRORS};
-use windows::Win32::System::SystemServices::{SFGAO_FLAGS, SFGAO_FOLDER, SFGAO_STREAM};
+use windows::Win32::System::SystemServices::{SFGAO_FLAGS, SFGAO_FOLDER, SFGAO_HASSUBFOLDER, SFGAO_STREAM};
 use windows::Win32::UI::Accessibility::{HCF_HIGHCONTRASTON, HIGHCONTRASTW};
 use windows::Win32::UI::Shell::PropertiesSystem::*;
 use windows::Win32::UI::Shell::*;
@@ -35,7 +36,7 @@ pub fn key(path: &str) -> String {
 }
 
 /// A property of Windows by its name.
-fn property(name: PCWSTR) -> PROPERTYKEY {
+pub(crate) fn property(name: PCWSTR) -> PROPERTYKEY {
     let mut k = PROPERTYKEY::default();
     let _ = unsafe { PSGetPropertyKeyFromName(name, &mut k) };
     k
@@ -108,6 +109,42 @@ pub fn tree() -> Vec<(String, String)> {
             add(i);
         }
     });
+    v
+}
+
+/// A folder in another one.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Kid {
+    pub name: String,
+    pub path: String,
+    /// Whether there are folders in it as well.
+    pub more: bool,
+}
+/// The folders in this one, as Windows names and sorts them. Takes as long as the disk does, or the server.
+pub fn folders(path: &str) -> Vec<Kid> {
+    let mut v = vec![];
+    let _ = (|| unsafe {
+        let dir: IShellFolder = at(path)?.BindToHandler(None, &BHID_SFObject)?;
+        let mut all = None;
+        dir.EnumObjects(HWND::default(), SHCONTF_FOLDERS.0 as u32, &mut all).ok()?;
+        let Some(all) = all else { return Ok(()) };
+        let mut one = [std::ptr::null_mut()];
+        while all.Next(&mut one, None) == S_OK {
+            let i: Result<IShellItem2> = SHCreateItemWithParent(None, &dir, one[0]);
+            CoTaskMemFree(Some(one[0] as _));
+            let Ok(i) = i else { continue };
+            // Archives count as folders too, but they are files.
+            let is = i.GetAttributes(SFGAO_FOLDER | SFGAO_STREAM | SFGAO_HASSUBFOLDER).unwrap_or(SFGAO_FLAGS(0));
+            if is.contains(SFGAO_STREAM) || !is.contains(SFGAO_FOLDER) {
+                continue;
+            }
+            if let Some((name, path)) = words(&i, SIGDN_NORMALDISPLAY).zip(words(&i, SIGDN_DESKTOPABSOLUTEPARSING)) {
+                v.push(Kid { name, path, more: is.contains(SFGAO_HASSUBFOLDER) });
+            }
+        }
+        Ok::<_, Error>(())
+    })();
+    v.sort_by(|a, b| unsafe { StrCmpLogicalW(&HSTRING::from(&a.name), &HSTRING::from(&b.name)) }.cmp(&0));
     v
 }
 
@@ -225,6 +262,23 @@ mod tests {
             assert!(u.files.windows(2).all(|f| f[0].1 >= f[1].1) && u.pinned.iter().chain(&u.often).all(|p| Path::new(p).is_absolute()));
             assert!(all.iter().all(|(n, p)| !n.is_empty() && !p.is_empty() && !p.eq_ignore_ascii_case(THIS_PC)));
             assert!(named(KNOWN[0]).is_some_and(|n| key(&n.1) == KNOWN[0]) && key(r"C:\gone") == r"C:\gone");
+        })
+        .join()
+        .unwrap();
+    }
+    #[test]
+    fn folders_have_folders() {
+        std::thread::spawn(|| unsafe {
+            let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+            let dir = std::env::temp_dir().join(format!("smooth-kids-{}", std::process::id()));
+            for d in ["10", "9\\in", "b"] {
+                std::fs::create_dir_all(dir.join(d)).unwrap();
+            }
+            std::fs::write(dir.join("a.txt"), "").unwrap();
+            let all = folders(&dir.to_string_lossy());
+            let _ = std::fs::remove_dir_all(&dir);
+            assert_eq!(all.iter().map(|k| (k.name.as_str(), k.more)).collect::<Vec<_>>(), [("9", true), ("10", false), ("b", false)]);
+            assert!(Path::new(&all[0].path).is_absolute() && folders(r"Q:\gone").is_empty());
         })
         .join()
         .unwrap();

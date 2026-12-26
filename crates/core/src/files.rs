@@ -182,6 +182,9 @@ pub enum Deed {
     Delete,
     NewFolder,
     NewText,
+    /// Of the bin: all of it for good, or everything back to where it was; if something is selected, only that.
+    Empty,
+    Restore,
 }
 
 /// Whether this is a folder on a disk, where files can be made.
@@ -234,6 +237,8 @@ pub struct Prefs {
     pub places: Option<Vec<String>>,
     pub place: Option<[i32; 4]>,
     pub full: bool,
+    /// The folders on the left whose folders are shown too, each by the way to it.
+    pub open: Vec<String>,
 }
 
 impl Prefs {

@@ -216,7 +216,17 @@ The glass is made in two ways, because a list of Windows can only be drawn on bl
 - Light, without transparency, with high contrast, or where Windows lacks what the first needs: our own glass around a list on a solid sheet.
 
 While Windows animates a window that opens or comes back from the bar, it blurs nothing behind it. So that animation is off for these moments (`sudden`),
-and what is on the glass fades in instead.
+and what is on the glass fades in instead. The same goes for a window that fills the screen, or a half of it, or does no longer: `WM_WINDOWPOSCHANGING`
+sees every way that leads there. A list takes long to fill a larger place, so it gets its new size before the window does.
+
+In the column on the left folders can be opened (`views/files.rs`). A place in it is told by the way to it, such as `C:\>C:\Users`, because the same
+folder can be in several places. Threads ask Windows for the folders (`places::folders`), again when the window comes to the front. When one opens or
+closes there are two lists for a moment, one with the new lines and one without: each shows the part it is right about, and the lower part slides
+(`surface.rs`, `unfold`).
+
+A double click on a folder on the desktop is Explorer's to answer. The hook that serves our menu there (`platform/right.rs`) lets the first click pass and
+has the helper look at what it has selected. If that is a folder by the time the second click comes, that one is kept, and our window opens. If not,
+all goes its usual way. The helper takes the keyboard for a moment, or the desktop would take the one click for the wish to rename.
 
 The marks and the scroll bars are ours too (`platform/marks.rs`, `platform/scrollbar.rs`). With a name for its theme the list draws none of its own.
 What is selected is painted into the list itself, so that it scrolls with the files. The list paints into a picture, ours goes on top, and only

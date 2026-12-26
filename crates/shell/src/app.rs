@@ -1240,9 +1240,10 @@ impl App {
         }
         self.desk();
     }
-    /// Our menu on the desktop and in Explorer. A game gets the mouse without anybody in between.
+    /// Our menu on the desktop and in Explorer, and the folders on the desktop. A game gets the mouse without anybody in between.
     fn desk(&self) {
-        crate::desk::keep(!self.run.trial && !self.game && self.st.cfg.files.menu, self.st.accent);
+        let f = &self.st.cfg.files;
+        crate::desk::keep(!self.run.trial && !self.game && (f.menu || f.ours), self.st.accent);
     }
     /// Hide the taskbar, take the keys: whatever the settings say.
     pub fn take_over(&mut self) {

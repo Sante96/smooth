@@ -246,6 +246,8 @@ pub struct Page {
     /// On their way out: from where to take them, and when.
     gone: Vec<(ContainerVisual, Visual, Instant)>,
     turned: bool,
+    /// Until then parts of the scrolled part are hidden, because others are sliding there.
+    folding: Option<(Instant, Visual)>,
     /// Follows the pointer, so it is not told where to be.
     pub held: Option<String>,
     pub out: Out,
@@ -276,6 +278,7 @@ impl Page {
             sprites: HashMap::new(),
             gone: vec![],
             turned: false,
+            folding: None,
             held: None,
             out: Out::default(),
         })
@@ -296,6 +299,41 @@ impl Page {
         let out = cx.motion.content_out();
         fade(&old.clip, None, 0.0, out, Duration::ZERO)?;
         self.gone.push((self.root.clone(), old.clip.cast()?, Instant::now() + out));
+        Ok(())
+    }
+
+    /// Something has come in between below `y`, or gone: what is above stays, what is below slides, and in the gap the new appears. All
+    /// above the edge is seen in the list that has more, the rest in the other one.
+    fn unfold(&mut self, cx: &Cx, w: &What, old: Body, y: f32) -> Result<()> {
+        let (k, time, c) = (cx.scale, cx.motion.content_in().mul_f32(1.6), &cx.gfx.compositor);
+        let Some(new) = self.body.as_mut() else { return Ok(()) };
+        let (by, was) = (new.total - old.total, old.scroll);
+        // As much of the new as there is room for, but not without what it belongs to.
+        let to = if by > 0.0 { was.max((y + by + 12.0 - new.area.h).min(y - 40.0)) } else { was }.clamp(0.0, new.limit());
+        new.scroll = to;
+        new.paint(cx, w, false)?;
+        new.mark(k, None)?;
+        let (upper, lower, (a, b), (c0, c1)) = if by > 0.0 { (&*new, &old, (y, y + by), (0.0, by)) } else { (&old, &*new, (y - by, y), (-by, 0.0)) };
+        let ease = smooth_compose::glass::ease(c)?;
+        let run = |o: &CompositionObject, name: &HSTRING, from: f32, to: f32| {
+            let a = c.CreateScalarKeyFrameAnimation()?;
+            a.InsertKeyFrame(0.0, from.round())?;
+            a.InsertKeyFrameWithEasingFunction(1.0, to.round(), &ease)?;
+            a.SetDuration(smooth_compose::glass::span(time.max(Duration::from_millis(1))))?;
+            o.StartAnimation(name, &a)
+        };
+        for (l, from, to) in [(upper, -was, -to), (lower, c0 - was, c1 - to)] {
+            l.scroller.SetSize(Vector2 { X: l.area.w * k, Y: l.total * k })?;
+            run(&l.scroller.cast()?, h!("Offset.Y"), from * k, to * k)?;
+        }
+        let (above, below) = (c.CreateInsetClip()?, c.CreateInsetClip()?);
+        below.SetTopInset((y * k).round())?;
+        lower.scroller.SetClip(&below)?;
+        upper.scroller.SetClip(&above)?;
+        run(&above.cast()?, h!("BottomInset"), (upper.total - a) * k, (upper.total - b) * k)?;
+        old.hover.hide(Duration::ZERO)?;
+        let until = Instant::now() + time;
+        self.folding = Some((until, old.clip.cast()?));
         Ok(())
     }
 
@@ -324,6 +362,7 @@ impl Page {
         self.sprites(cx)?;
         match self.out.body {
             Some((area, total)) => {
+                let mut before = None;
                 if swap || self.body.as_ref().is_none_or(|b| b.area != area || b.total != total) {
                     let was = self.body.take();
                     let mut b = Body::new(cx, &self.root, area, total)?;
@@ -334,15 +373,23 @@ impl Page {
                             self.retire(cx, old)?;
                         }
                     } else if let Some(old) = was {
-                        self.drop_part(&old.clip);
                         b.scroll = old.scroll.clamp(0.0, b.limit());
                         glide(&b.scroller, 0.0, -(b.scroll * k).round(), None)?;
+                        // One that is still sliding is not taken along again.
+                        self.end_fold();
+                        match self.out.fold.filter(|_| old.area == area) {
+                            Some(y) => before = Some((old, y)),
+                            None => self.drop_part(&old.clip),
+                        }
                     }
                     // It must be in its place before it is seen for the first time.
                     b.mark(k, None)?;
                     self.body = Some(b);
                 }
                 self.body.as_mut().unwrap().paint(cx, w, true)?;
+                if let Some((old, y)) = before {
+                    self.unfold(cx, w, old, y)?;
+                }
             }
             None => {
                 if let Some(b) = self.body.take() {
@@ -800,7 +847,18 @@ impl Page {
         let _ = glass.content.Children().and_then(|c| c.Remove(&self.root));
         let _ = glass.above.Children().and_then(|c| c.Remove(&self.above));
     }
+    /// Everything is where it belongs, and all of it is seen.
+    fn end_fold(&mut self) {
+        let Some((_, old)) = self.folding.take() else { return };
+        self.drop_part(&old);
+        if let Some(b) = &self.body {
+            let _ = b.scroller.SetClip(None::<&CompositionClip>);
+        }
+    }
     fn tick(&mut self, now: Instant) -> Option<Instant> {
+        if self.folding.as_ref().is_some_and(|f| now >= f.0) {
+            self.end_fold();
+        }
         // Touching the compositor without need would wake this thread again, forever.
         self.gone.retain(|(host, v, t)| {
             if now >= *t {
@@ -808,7 +866,7 @@ impl Page {
             }
             now < *t
         });
-        self.gone.iter().map(|g| g.2).min()
+        self.gone.iter().map(|g| g.2).chain(self.folding.as_ref().map(|f| f.0)).min()
     }
 }
 

@@ -15,7 +15,7 @@ use smooth_core::tasks::Task;
 use smooth_core::usage::Plan;
 use smooth_platform as os;
 use smooth_platform::image::Pixels;
-use smooth_platform::places::Drive;
+use smooth_platform::places::{Drive, Kid};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::rc::Rc;
@@ -233,10 +233,13 @@ pub enum FilesAct {
     Back,
     Forward,
     Up,
+    Reload,
     /// A piece of the path, counted from the left.
     Crumb(usize),
     /// A folder from the column on the left.
     Place(String),
+    /// Show the folders in one of them, or hide them again. It is told by the way to it.
+    Fold(String),
     /// Add a tab, go to one, close one.
     NewTab,
     Tab(usize),
@@ -316,6 +319,14 @@ pub struct FilesView {
     pub drives: Vec<Drive>,
     /// What else File Explorer has there: clouds, phones, the network.
     pub tree: Vec<Favourite>,
+    /// The folders in those that were opened there, by path, and which are open: by the way to them, as `views::files::under` writes it.
+    pub kids: std::collections::HashMap<String, Vec<Kid>>,
+    pub open: Vec<String>,
+    /// The one that was clicked last. The same folder can be in several places.
+    pub picked: String,
+    /// While it is drawn: the one that opens or closes now, and the one whose folders are still there although it is closed.
+    pub fold: Option<String>,
+    pub going: Option<String>,
     /// The first page is shown instead of a list.
     pub home: bool,
     /// For that page: folders that are used a lot, and the files used last.

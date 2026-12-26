@@ -7,7 +7,7 @@ use smooth_core::color::{rgb, Color, Palette};
 use smooth_core::files::{first_shown, on_disk, parts, status, tab_width, By, Deed, Look, Order, BIN, GALLERY, LINUX, NETWORK, TAB_GAP, THIS_PC};
 use smooth_core::i18n::tr;
 use smooth_core::{rect, Rect};
-use smooth_platform::places::{Drive, Kind};
+use smooth_platform::places::{Drive, Kid, Kind};
 
 /// How high the part is by which the window can be taken, where nothing can be clicked.
 pub const HEAD: f32 = 46.0;
@@ -26,9 +26,12 @@ pub fn draw(ui: &mut Ui) {
     }
 
     let mut x = a.x + 12.0;
-    for (glyph, label, keys, act) in
-        [(g::BACK, tr("Back"), "Alt+\u{2190}", FilesAct::Back), (g::FORWARD, tr("Forward"), "Alt+\u{2192}", FilesAct::Forward), (g::UP, tr("One folder up"), "Alt+\u{2191}", FilesAct::Up)]
-    {
+    for (glyph, label, keys, act) in [
+        (g::BACK, tr("Back"), "Alt+\u{2190}", FilesAct::Back),
+        (g::FORWARD, tr("Forward"), "Alt+\u{2192}", FilesAct::Forward),
+        (g::UP, tr("One folder up"), "Alt+\u{2191}", FilesAct::Up),
+        (g::REFRESH, tr("Reload"), "F5", FilesAct::Reload),
+    ] {
         let r = rect(x, p.bar.y, 34.0, p.bar.h);
         x += 36.0;
         let on = !(f.home && act == FilesAct::Up);
@@ -56,8 +59,16 @@ pub fn draw(ui: &mut Ui) {
 
     if let Some(side) = p.side {
         ui.p.fill(side, ROUND, if f.solid { c.card } else { light });
-        let area = side.inset(6.0, 6.0);
-        ui.out.body = Some((area, column(f, area).last().map_or(0.0, |b| b.1.bottom() + 2.0)));
+        // The bin stays where it is, however long the rest is.
+        let mut area = side.inset(6.0, 6.0);
+        let bin = area.cut_bottom(LOW);
+        ui.p.fill(rect(bin.x + 10.0, bin.y - 5.0, bin.w - 20.0, 1.0), 0.0, c.line);
+        let on = f.here.eq_ignore_ascii_case(BIN).then_some(true);
+        row(ui, bin, Row { glyph: g::DELETE, name: tr("Recycle Bin"), path: BIN, on, ..Default::default() }).alt = Act::Files(FilesAct::Native(BIN.into()));
+        area.cut_bottom(9.0);
+        let all = column(f, area.w);
+        ui.out.fold = f.fold.as_ref().and_then(|w| all.iter().find(|e| way(f, &e.0).as_ref() == Some(w))).map(|e| e.1.bottom() + 1.0);
+        ui.out.body = Some((area, all.last().map_or(0.0, |b| b.1.bottom() + 2.0)));
     }
 
     if f.home {
@@ -150,7 +161,25 @@ fn tools(ui: &mut Ui, row: Rect) {
         ui.p.fill(rect(*x + 5.0, row.y + 8.0, 1.0, row.h - 16.0), 0.0, c.line);
         *x += 11.0;
     };
-    menu(ui, &mut x, g::ADD, tr("New"), real, FilesMenu::New);
+    // Nothing is made in the bin, nor renamed: it is emptied, or things go back to where they were.
+    let bin = f.here.eq_ignore_ascii_case(BIN) && !f.finding;
+    if bin {
+        let back = if some { tr("Restore the selected ones") } else { tr("Restore everything") };
+        for (glyph, label, col, d) in [(g::DELETE, tr("Empty the bin"), c.bad, Deed::Empty), (g::UNDO, back, c.accent, Deed::Restore)] {
+            let w = if words { ui.p.measure(label, 13.0, 400).ceil() + 45.0 } else { 38.0 };
+            let r = rect(x, row.y, w, row.h);
+            x += w + 2.0;
+            ui.p.icon(glyph, rect(r.x + 10.0, r.y, 18.0, r.h), 15.0, if f.empty { c.faint } else { col });
+            if words {
+                ui.text(label, rect(r.x + 34.0, r.y, w - 40.0, r.h), 13.0, 400, if f.empty { c.faint } else { c.text });
+            }
+            if !f.empty {
+                ui.spot(r, label, 10.0, Act::Files(FilesAct::Do(d))).tip = (!words).then(|| label.into());
+            }
+        }
+    } else {
+        menu(ui, &mut x, g::ADD, tr("New"), real, FilesMenu::New);
+    }
     line(ui, &mut x);
     for (glyph, label, keys, on, d) in [
         (g::CUT, tr("Cut"), "Ctrl+X", some, Deed::Cut),
@@ -159,6 +188,9 @@ fn tools(ui: &mut Ui, row: Rect) {
         (g::RENAME, tr("Rename"), "F2", some, Deed::Rename),
         (g::DELETE, tr("Delete"), "Del", some, Deed::Delete),
     ] {
+        if bin && matches!(d, Deed::Copy | Deed::Paste | Deed::Rename) {
+            continue;
+        }
         let r = rect(x, row.y, 38.0, row.h);
         x += 40.0;
         ui.p.icon(glyph, r, 15.0, if on { c.text } else { c.faint });
@@ -490,8 +522,8 @@ fn entry(ui: &Ui, r: Rect, (path, glyph): (&str, char), name: &str, from: &str, 
 }
 
 /// What is in the column on the left.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Entry {
+#[derive(Clone, Debug, PartialEq)]
+pub enum Entry<'a> {
     Home,
     /// What the next ones are.
     Head(&'static str),
@@ -500,104 +532,221 @@ pub enum Entry {
     Place(usize),
     Tree(usize),
     Drive(usize),
-    Line,
-    Bin,
+    /// A folder in one of these, or in another folder: the way to it, and how many are above it.
+    Kid(&'a Kid, String, usize),
+    /// There are more of them, so many, in this folder.
+    Rest(&'a str, usize, usize),
 }
 const LOW: f32 = 32.0;
-/// From one favourite to the next.
-const STEP: f32 = LOW + 1.0;
-/// Where everything is in the column, if it is seen through this window. The bin is always at the end.
-fn column(f: &FilesView, a: Rect) -> Vec<(Entry, Rect)> {
+/// A folder in another one, and how much further to the right it is.
+const SMALL: f32 = 28.0;
+const IN: f32 = 14.0;
+/// More folders of one folder are not listed.
+const MOST: usize = 500;
+type Column<'a> = Vec<(Entry<'a>, Rect)>;
+
+/// The end of a way: the folder itself.
+pub fn end(way: &str) -> &str {
+    way.rsplit('>').next().unwrap_or_default()
+}
+/// Where the folders of the one at `x` begin.
+fn inside(depth: usize) -> f32 {
+    // Further in there would be no room left for names.
+    26.0 + (depth.min(7) - 1) as f32 * IN
+}
+/// All that is open below this one. No folder has a `>` in its name.
+fn under<'a>(f: &'a FilesView, way: &str, depth: usize, put: &mut impl FnMut(Entry<'a>, f32, f32)) {
+    if !f.open.iter().any(|o| o == way) && f.going.as_deref() != Some(way) {
+        return;
+    }
+    let Some((path, all)) = f.kids.get_key_value(end(way)) else { return };
+    for k in all.iter().take(MOST) {
+        let next = format!("{way}>{}", k.path);
+        put(Entry::Kid(k, next.clone(), depth), inside(depth), SMALL);
+        under(f, &next, depth + 1, put);
+    }
+    if all.len() > MOST {
+        put(Entry::Rest(path, all.len() - MOST, depth), inside(depth), SMALL);
+    }
+}
+/// Where everything is in the column.
+fn column(f: &FilesView, wide: f32) -> Column<'_> {
     let (mut v, mut y) = (vec![], 2.0);
-    let mut put = |e, h: f32| {
-        v.push((e, rect(0.0, y, a.w, h)));
+    let mut put = |e, x: f32, h: f32| {
+        v.push((e, rect(x, y, (wide - x).max(0.0), h)));
         y += h + 1.0;
     };
     let is = |i: &usize, all: &[&str]| all.iter().any(|p| f.tree[*i].path.eq_ignore_ascii_case(p));
     let (top, rest): (Vec<_>, Vec<_>) = (0..f.tree.len()).partition(|i| is(i, &[GALLERY]));
-    let (end, rest): (Vec<_>, Vec<_>) = rest.into_iter().partition(|i| is(i, &[NETWORK, LINUX]));
+    let (last, rest): (Vec<_>, Vec<_>) = rest.into_iter().partition(|i| is(i, &[NETWORK, LINUX]));
     let (phones, clouds): (Vec<_>, Vec<_>) = rest.into_iter().partition(|i| f.tree[*i].path.starts_with(THIS_PC));
-    put(Entry::Home, LOW);
-    top.into_iter().for_each(|i| put(Entry::Tree(i), LOW));
-    put(Entry::Head(tr("Favourites")), 23.0);
+    put(Entry::Home, 0.0, LOW);
+    top.into_iter().for_each(|i| put(Entry::Tree(i), 0.0, LOW));
+    put(Entry::Head(tr("Favourites")), 0.0, 23.0);
     if f.places.is_empty() {
-        put(Entry::Hint, LOW);
+        put(Entry::Hint, 0.0, LOW);
     }
-    (0..f.places.len()).for_each(|i| put(Entry::Place(i), LOW));
+    for (i, p) in f.places.iter().enumerate() {
+        put(Entry::Place(i), 0.0, LOW);
+        under(f, &p.path, 1, &mut put);
+    }
     if !clouds.is_empty() {
-        put(Entry::Head(tr("Cloud")), 23.0);
-        clouds.into_iter().for_each(|i| put(Entry::Tree(i), LOW));
+        put(Entry::Head(tr("Cloud")), 0.0, 23.0);
     }
-    put(Entry::Head(tr("This PC")), 23.0);
+    for i in clouds {
+        put(Entry::Tree(i), 0.0, LOW);
+        under(f, &f.tree[i].path, 1, &mut put);
+    }
+    put(Entry::Head(tr("This PC")), 0.0, 23.0);
     for (i, d) in f.drives.iter().enumerate() {
-        put(Entry::Drive(i), if d.room.is_some() { 40.0 } else { LOW });
+        put(Entry::Drive(i), 0.0, if d.room.is_some() { 40.0 } else { LOW });
+        under(f, &root(d), 1, &mut put);
     }
-    phones.into_iter().chain(end).for_each(|i| put(Entry::Tree(i), LOW));
-    let y = (y + 8.0).max(a.h - LOW - 2.0);
-    v.push((Entry::Line, rect(0.0, y - 8.0, a.w, 7.0)));
-    v.push((Entry::Bin, rect(0.0, y, a.w, LOW)));
+    for i in phones.into_iter().chain(last) {
+        put(Entry::Tree(i), 0.0, LOW);
+        under(f, &f.tree[i].path, 1, &mut put);
+    }
     v
 }
-/// Where the favourites begin.
-fn first(f: &FilesView) -> f32 {
-    column(f, Rect::default()).iter().find(|e| matches!(e.0, Entry::Place(0) | Entry::Hint)).map_or(0.0, |e| e.1.y)
+fn root(d: &Drive) -> String {
+    format!("{}:\\", d.letter)
 }
-/// Before which favourite something would come that is let go at this height of the column; `None` if it is on one, or somewhere else.
-pub fn between(f: &FilesView, y: f32) -> Option<usize> {
-    let at = (y - first(f)) / STEP;
-    if f.places.is_empty() {
-        return (0.0..1.0).contains(&at).then_some(0);
-    }
-    let (i, part) = (at.floor(), at - at.floor());
-    match (i as isize, part, f.places.len() as isize) {
-        (-1, p, _) if p > 0.7 => Some(0),
-        (i, p, n) if (0..n).contains(&i) && p < 0.25 => Some(i as usize),
-        (i, p, n) if (0..n).contains(&i) && p > 0.75 => Some(i as usize + 1),
-        (i, p, n) if i == n && p < 0.3 => Some(n as usize),
+/// The way to a folder of the column, if it is one that can have others in it.
+fn way(f: &FilesView, e: &Entry) -> Option<String> {
+    match e {
+        Entry::Place(i) => Some(f.places[*i].path.clone()),
+        Entry::Tree(i) => Some(f.tree[*i].path.clone()),
+        Entry::Drive(i) => Some(root(&f.drives[*i])),
+        Entry::Kid(_, way, _) => Some(way.clone()),
         _ => None,
     }
 }
+/// Whether there are folders in it, as far as anybody knows.
+fn more(f: &FilesView, e: &Entry, way: &str) -> bool {
+    let told = match e {
+        Entry::Kid(k, ..) => k.more,
+        _ => !way.eq_ignore_ascii_case(GALLERY),
+    };
+    told && f.kids.get(end(way)).is_none_or(|k| !k.is_empty())
+}
+/// What is at this height: the way to it, and whether it could be opened, which it is not.
+pub fn at(f: &FilesView, y: f32) -> Option<(String, bool)> {
+    let e = column(f, 0.0).into_iter().find(|e| (e.1.y..e.1.bottom() + 1.0).contains(&y))?.0;
+    let w = way(f, &e)?;
+    let shut = more(f, &e, &w) && !f.open.contains(&w);
+    Some((w, shut))
+}
+/// Where one is: the open folder, or the nearest one above it that is seen. And whether it is that folder itself.
+fn here(f: &FilesView, all: &Column) -> Option<(usize, bool)> {
+    let above = |p: &str| f.here.get(..p.len()).is_some_and(|h| h.eq_ignore_ascii_case(p)) && (p.ends_with('\\') || f.here[p.len()..].starts_with('\\') || p.len() == f.here.len());
+    let ways = all.iter().enumerate().filter_map(|(i, e)| Some((i, way(f, &e.0)?))).filter(|w| above(end(&w.1)));
+    let best = ways.max_by_key(|(i, w)| (end(w).len(), *w == f.picked, std::cmp::Reverse(*i)))?;
+    Some((best.0, end(&best.1).len() == f.here.len()))
+}
+/// Where the favourites are, each with all that is open in it.
+fn blocks(f: &FilesView) -> Vec<(Rect, f32)> {
+    let mut v: Vec<(Rect, f32)> = vec![];
+    let mut on = false;
+    for (e, r) in column(f, 0.0) {
+        match e {
+            Entry::Place(_) | Entry::Hint => {
+                v.push((r, r.bottom()));
+                on = true;
+            }
+            Entry::Kid(..) | Entry::Rest(..) if on => v.last_mut().unwrap().1 = r.bottom(),
+            _ => on = false,
+        }
+    }
+    v
+}
+/// Before which favourite something would come that is let go at this height of the column; `None` if it is on one, or somewhere else.
+pub fn between(f: &FilesView, y: f32) -> Option<usize> {
+    let all = blocks(f);
+    if f.places.is_empty() {
+        return all.first().is_some_and(|b| (b.0.y..b.0.bottom()).contains(&y)).then_some(0);
+    }
+    // The upper quarter of one is before it, the lower one after it, if nothing is open there.
+    let near = |y0: f32, up: f32, down: f32| (y0 - up..y0 + down).contains(&y);
+    let before = all.iter().position(|(r, _)| near(r.y, 9.0, 8.0));
+    before.or_else(|| all.iter().position(|(r, last)| near(*last, if *last == r.bottom() { 8.0 } else { 0.0 }, 9.0)).map(|i| i + 1))
+}
 /// Which favourite is at this height, or the nearest one.
 pub fn nearest(f: &FilesView, y: f32) -> usize {
-    (((y - first(f)) / STEP).max(0.0) as usize).min(f.places.len().saturating_sub(1))
+    blocks(f).iter().rposition(|b| b.0.y <= y).unwrap_or(0).min(f.places.len().saturating_sub(1))
 }
 
 pub fn body(ui: &mut Ui) {
     let (f, c) = (&ui.st.files, ui.c);
     let native = |p: &str| Act::Files(FilesAct::Native(p.into()));
-    for (e, r) in column(f, ui.p.area()) {
+    let all = column(f, ui.p.area().w);
+    let now = here(f, &all);
+    // The line along the folders beside the one that is open.
+    let beside = now.and_then(|(i, _)| match &all[i].0 {
+        Entry::Kid(_, w, depth) => w.rfind('>').map(|n| (w[..=n].to_string(), *depth)),
+        _ => None,
+    });
+    for (i, (e, r)) in all.iter().enumerate() {
+        let (r, way) = (*r, way(f, e));
+        // Opened, shut, or nothing to open.
+        let twig = way.as_ref().filter(|w| more(f, e, w)).map(|w| (w.as_str(), f.open.contains(w)));
+        let on = now.filter(|n| n.0 == i).map(|n| n.1);
         match e {
             Entry::Home => {
-                row(ui, r, g::HOME, tr("Home page"), THIS_PC, "").alt = native(THIS_PC);
+                let on = f.here.eq_ignore_ascii_case(THIS_PC).then_some(true);
+                row(ui, r, Row { glyph: g::HOME, name: tr("Home page"), path: THIS_PC, on, ..Default::default() }).alt = native(THIS_PC);
             }
             Entry::Head(name) => ui.text(name, rect(r.x + 10.0, r.y + 3.0, r.w - 20.0, r.h - 3.0), 11.5, 600, c.dim),
             Entry::Hint => ui.center(tr("Drag folders here"), r, 12.0, 400, c.faint),
-            Entry::Line => ui.p.fill(rect(r.x + 10.0, r.cy(), r.w - 20.0, 1.0), 0.0, c.line),
             Entry::Place(i) => {
-                let p = &f.places[i];
-                row(ui, r, p.glyph, &p.name, &p.path, "").alt = Act::Files(FilesAct::Menu(FilesMenu::Place(i)));
+                let p = &f.places[*i];
+                row(ui, r, Row { glyph: p.glyph, name: &p.name, path: &p.path, on, twig, ..Default::default() }).alt = Act::Files(FilesAct::Menu(FilesMenu::Place(*i)));
             }
             Entry::Tree(i) => {
-                let p = &f.tree[i];
-                row(ui, r, p.glyph, &p.name, &p.path, "").alt = native(&p.path);
-            }
-            Entry::Bin => {
-                row(ui, r, g::DELETE, tr("Recycle Bin"), BIN, "").alt = native(BIN);
+                let p = &f.tree[*i];
+                row(ui, r, Row { glyph: p.glyph, name: &p.name, path: &p.path, on, twig, ..Default::default() }).alt = native(&p.path);
             }
             Entry::Drive(i) => {
-                let d = &f.drives[i];
-                let (name, path) = (called(d), format!("{}:\\", d.letter));
-                let s = row(ui, r, glyph(d), &name, &path, &d.room.map(|r| bytes(r.0)).unwrap_or_default());
+                let d = &f.drives[*i];
+                let (name, path) = (called(d), root(d));
+                let end = d.room.map(|r| bytes(r.0)).unwrap_or_default();
+                let s = row(ui, r, Row { glyph: glyph(d), name: &name, path: &path, end: &end, on, twig, ..Default::default() });
                 (s.alt, s.detail) = (native(&path), room(d));
                 s.tip = d.room.map(|_| format!("{name}\n{}", room(d)));
                 if let Some(v) = d.room {
                     load(ui, rect(r.x + 38.0, r.y + 32.0, r.w - 46.0, 3.0), v);
                 }
             }
+            Entry::Kid(k, w, depth) => {
+                if ui.p.sees(r) {
+                    guides(ui, r, *depth, all.get(i + 1).map(|n| &n.0), beside.as_ref().filter(|b| w.starts_with(&b.0)).map(|b| b.1));
+                }
+                let s = row(ui, r, Row { glyph: g::FOLDER, name: &k.name, path: &k.path, on, twig, small: true, ..Default::default() });
+                (s.alt, s.tip) = (native(&k.path), Some(if on_disk(&k.path) { format!("{}\n{}", k.name, k.path) } else { k.name.clone() }));
+            }
+            Entry::Rest(path, n, depth) => {
+                guides(ui, r, *depth, None, None);
+                row(ui, r, Row { glyph: g::MORE, name: &format!("{} {n}", tr("And others:")), path, small: true, ..Default::default() });
+            }
         }
     }
     if let Some(i) = f.gap {
-        ui.p.fill(rect(8.0, first(f) + STEP * i as f32 - 1.5, ui.p.area().w - 16.0, 2.0), 1.0, c.accent);
+        let all = blocks(f);
+        let y = all.get(i).map(|b| b.0.y).or(all.last().map(|b| b.1 + 1.0)).unwrap_or_default();
+        ui.p.fill(rect(8.0, y - 1.5, ui.p.area().w - 16.0, 2.0), 1.0, c.accent);
+    }
+}
+/// The lines that lead down from a folder to those in it. `lit`: which one belongs to where one is.
+fn guides(ui: &Ui, r: Rect, depth: usize, next: Option<&Entry>, lit: Option<usize>) {
+    let next = match next {
+        Some(Entry::Kid(_, _, d) | Entry::Rest(_, _, d)) => *d,
+        _ => 0,
+    };
+    for l in 1..=depth.min(7) {
+        // Under the middle of the sign of the folder they come from.
+        let x = inside(l) - 7.0;
+        let end = if next < l { r.bottom() - 7.0 } else { r.bottom() + 1.0 };
+        let (w, col) = if lit == Some(l) { (2.0, ui.c.accent.alpha(0.75)) } else { (1.0, ui.c.line) };
+        ui.p.fill(rect(x - w / 2.0, r.y, w, end - r.y), 0.0, col);
     }
 }
 fn glyph(d: &Drive) -> char {
@@ -628,19 +777,49 @@ fn load(ui: &Ui, r: Rect, (free, total): (u64, u64)) {
     ui.p.fill(r, r.h / 2.0, ui.c.track);
     ui.p.fill(rect(r.x, r.y, (r.w * v).max(r.h), r.h), r.h / 2.0, super::bar::load_color(&ui.c, v));
 }
-/// The sign and the name are at the top, whatever is below them. `end` is on the right.
-fn row<'u>(ui: &'u mut Ui, r: Rect, glyph: char, name: &str, path: &str, end: &str) -> &'u mut Spot {
-    let (c, act) = (ui.c, FilesAct::Place(path.into()));
-    let on = !path.is_empty() && ui.st.files.here.eq_ignore_ascii_case(path);
-    if on {
-        ui.p.fill(r, 10.0, c.slab());
+#[derive(Default)]
+struct Row<'a> {
+    glyph: char,
+    name: &'a str,
+    path: &'a str,
+    /// On the right.
+    end: &'a str,
+    /// One is there, or somewhere in it.
+    on: Option<bool>,
+    /// The way to it if it has folders, and whether they are shown.
+    twig: Option<(&'a str, bool)>,
+    small: bool,
+}
+/// The sign and the name are at the top, whatever is below them.
+fn row<'u>(ui: &'u mut Ui, r: Rect, w: Row) -> &'u mut Spot {
+    let (c, act, exact) = (ui.c, FilesAct::Place(w.path.into()), w.on == Some(true));
+    let (q, high) = if w.small { (8.0, SMALL) } else { (10.0, LOW) };
+    if ui.p.sees(r) {
+        if exact {
+            ui.p.fill(r, q, c.slab());
+        }
+        lit(ui, r, q, &act);
+        if w.on == Some(false) {
+            ui.p.fill(rect(r.x + 1.0, r.y + high / 2.0 - 7.0, 3.0, 14.0), 1.5, c.accent);
+        }
+        let (at, size, from, text) = if w.small { (6.0, 13.0, 30.0, 12.5) } else { (8.0, 15.0, 38.0, 13.0) };
+        ui.p.icon(w.glyph, rect(r.x + at, r.y, 22.0, high), size, if exact { c.text } else { c.accent });
+        let mut right = r.right() - 8.0;
+        if let Some((_, open)) = w.twig {
+            right -= 18.0;
+            ui.p.icon(if open { g::DOWN } else { g::RIGHT }, rect(right, r.y, 18.0, high), 8.5, if open { c.text } else { c.dim });
+        }
+        let wide = if w.end.is_empty() { 0.0 } else { ui.p.measure(w.end, 11.0, 400).ceil() + 8.0 };
+        ui.text(w.name, rect(r.x + from, r.y, (right - wide - r.x - from).max(0.0), high), text, if exact { 600 } else { 400 }, c.text);
+        ui.right(w.end, rect(right - wide - 2.0, r.y, wide, high), 11.0, 400, c.dim);
     }
-    lit(ui, r, 10.0, &act);
-    ui.p.icon(glyph, rect(r.x + 8.0, r.y, 22.0, LOW), 15.0, if on { c.text } else { c.accent });
-    let w = if end.is_empty() { 0.0 } else { ui.p.measure(end, 11.0, 400).ceil() + 8.0 };
-    ui.text(name, rect(r.x + 38.0, r.y, r.w - 44.0 - w, LOW), 13.0, if on { 600 } else { 400 }, c.text);
-    ui.right(end, rect(r.right() - 8.0 - w, r.y, w, LOW), 11.0, 400, c.dim);
-    ui.spot(r, name, 10.0, Act::Files(act))
+    let n = ui.out.spots.len();
+    ui.spot(r, w.name, q, Act::Files(act));
+    if let Some((way, open)) = w.twig {
+        let label = format!("{}: {}", w.name, if open { tr("hide the folders in it") } else { tr("show the folders in it") });
+        ui.spot(rect(r.right() - 27.0, r.y + high / 2.0 - 11.0, 22.0, 22.0), &label, 7.0, Act::Files(FilesAct::Fold(way.into())));
+    }
+    &mut ui.out.spots[n]
 }
 
 #[cfg(test)]
@@ -687,20 +866,72 @@ mod tests {
         let mut st = crate::render::demo(true, None, None);
         crate::render::folders(&mut st, false);
         let f = &mut st.files;
-        for h in [100.0, 900.0] {
-            let all = column(f, rect(0.0, 0.0, 200.0, h));
-            assert!(all.windows(2).all(|p| p[0].1.bottom() <= p[1].1.y), "{h}");
-            let (last, r) = all.last().unwrap();
-            assert!(*last == Entry::Bin && r.bottom() + 2.0 >= h);
-            // The same again when only its whole height is known.
-            assert_eq!(all, column(f, rect(0.0, 0.0, 200.0, r.bottom() + 2.0)));
+        let open = std::mem::take(&mut f.open);
+        assert!(column(f, 200.0).windows(2).all(|p| p[0].1.bottom() <= p[1].1.y));
+        fn find(f: &FilesView, i: usize) -> Rect {
+            column(f, 200.0).into_iter().find(|e| e.0 == Entry::Place(i)).unwrap().1
         }
-        let at = |i: usize| column(f, rect(0.0, 0.0, 200.0, 100.0)).into_iter().find(|e| e.0 == Entry::Place(i)).unwrap().1;
+        let at = |i: usize| find(f, i);
         assert_eq!((between(f, at(0).y + 1.0), between(f, at(0).cy()), between(f, at(1).y - 1.0), between(f, at(5).bottom() + 1.0)), (Some(0), None, Some(1), Some(6)));
         assert_eq!((between(f, at(0).y - 3.0), between(f, at(0).y - 40.0), between(f, at(5).bottom() + 40.0)), (Some(0), None, None));
         assert_eq!((nearest(f, -9.0), nearest(f, at(2).cy()), nearest(f, 999.0)), (0, 2, 5));
+        // With folders open in the fourth nothing can be put between it and them, only after the last of them.
+        let (shut, fifth) = (at(3).bottom() - 2.0, at(4).y);
+        assert_eq!(between(f, shut), Some(4));
+        f.open = open;
+        let low = find(f, 4).y;
+        assert_eq!(low - fifth, 5.0 * (SMALL + 1.0));
+        assert_eq!((between(f, shut), between(f, fifth + 5.0), between(f, low - 5.0), between(f, low + 2.0)), (None, None, Some(4), Some(4)));
+        assert_eq!((nearest(f, low - 5.0), nearest(f, low + 5.0)), (3, 4));
         f.places.clear();
-        assert_eq!((between(f, first(f) + 10.0), between(f, first(f) + 60.0), between(f, 5.0)), (Some(0), None, None));
+        let y = blocks(f)[0].0.y;
+        assert_eq!((between(f, y + 10.0), between(f, y + 60.0), between(f, 5.0)), (Some(0), None, None));
+    }
+    #[test]
+    fn the_column_says_where_one_is() {
+        let mut st = crate::render::demo(true, None, None);
+        crate::render::folders(&mut st, false);
+        let f = &mut st.files;
+        let now = |f: &FilesView| {
+            let all = column(f, 200.0);
+            here(f, &all).map(|(i, exact)| (way(f, &all[i].0).unwrap(), exact))
+        };
+        let pictures = r"C:\Users\ada\Pictures";
+        assert_eq!(now(f), Some((pictures.into(), true)));
+        f.here = format!(r"{pictures}\holiday\Harbour\Night");
+        assert_eq!(now(f), Some((format!(r"{pictures}>{pictures}\Holiday>{pictures}\Holiday\Harbour"), false)));
+        f.open.truncate(1);
+        assert_eq!(now(f), Some((format!(r"{pictures}>{pictures}\Holiday"), false)));
+        // Not one whose name only begins like it.
+        f.here = r"C:\Users\ada\Pictures old".into();
+        assert_eq!(now(f), Some(("C:\\".into(), false)));
+        // Of the same folder in two places it is the one that was clicked.
+        f.here = "C:\\".into();
+        f.places[0].path = "C:\\".into();
+        f.kids.insert("D:\\".into(), vec![Kid { name: "C".into(), path: "C:\\".into(), more: false }]);
+        f.open.push("D:\\".into());
+        assert_eq!(now(f), Some(("C:\\".into(), true)));
+        f.picked = "D:\\>C:\\".into();
+        assert_eq!(now(f), Some((f.picked.clone(), true)));
+    }
+    #[test]
+    fn the_bin_is_emptied_and_gives_back() {
+        let has = |empty: bool| {
+            let gfx = Gfx::new().unwrap();
+            let mut st = crate::render::demo(true, None, None);
+            crate::render::folders(&mut st, false);
+            (st.files.here, st.files.empty) = (BIN.into(), empty);
+            let mut all = vec![];
+            gfx.offscreen(1180, 740, 1.0, |p| {
+                let mut ui = Ui::new(p, &st, Ctx { apps: 0, monitor: 0, w: 1180.0, h: 740.0 });
+                draw(&mut ui);
+                all = ui.out.spots;
+            })
+            .unwrap();
+            [Deed::Empty, Deed::Restore, Deed::Rename].map(|d| all.iter().filter(|s| matches!(&s.act, Act::Files(FilesAct::Do(a)) if *a == d)).count())
+        };
+        let _queue = crate::render::queue().unwrap();
+        assert_eq!((has(false), has(true)), ([1, 1, 0], [0, 0, 0]));
     }
     #[test]
     fn the_first_page_fits_and_leads_somewhere() {
@@ -715,10 +946,10 @@ mod tests {
                 assert!(spots[..i].iter().all(|o| apart(o.r, s.r)), "{} {w}", s.label);
             }
         }
-        // Everything at once in a large one.
+        // Everything at once in a large one, and the bin.
         let (spots, _) = drawn(1180.0, 740.0, true);
         let n = |t: fn(&FilesAct) -> bool| spots.iter().filter(|s| matches!(&s.act, Act::Files(a) if t(a)) && !matches!(s.alt, Act::None)).count();
-        assert_eq!((n(|a| matches!(a, FilesAct::Place(_))), n(|a| matches!(a, FilesAct::Open(_)))), (6 + 4 + 3, 6));
+        assert_eq!((n(|a| matches!(a, FilesAct::Place(_))), n(|a| matches!(a, FilesAct::Open(_)))), (6 + 4 + 3 + 1, 6));
     }
     #[test]
     fn everything_can_be_clicked_and_the_list_is_free() {
@@ -731,6 +962,8 @@ mod tests {
             spots.iter().filter(|s| matches!(s.act, Act::Field(Field::Find))).count(),
             count(|a| matches!(a, FilesAct::Forward)),
             count(|a| matches!(a, FilesAct::Up)),
+            count(|a| matches!(a, FilesAct::Reload)),
+            count(|a| matches!(a, FilesAct::Place(p) if p == BIN)),
             count(|a| matches!(a, FilesAct::Look(Look::Details))),
             count(|a| matches!(a, FilesAct::Look(Look::Icons(_)))),
             count(|a| matches!(a, FilesAct::Menu(FilesMenu::View))),
@@ -746,8 +979,10 @@ mod tests {
         }
         assert_eq!(count(|a| matches!(a, FilesAct::Crumb(_))), 4);
         assert_eq!((count(|a| matches!(a, FilesAct::Tab(_))), count(|a| matches!(a, FilesAct::Shut(_))), count(|a| matches!(a, FilesAct::NewTab))), (3, 3, 1));
-        // The first page, the favourites, the drives, the rest and the bin. All of them have a menu.
-        assert_eq!(inner.iter().filter(|s| matches!(s.act, Act::Files(FilesAct::Place(_))) && !matches!(s.alt, Act::None)).count(), 1 + 6 + 4 + 3 + 1);
+        // The first page, the favourites, the drives, the rest and what is open. All of them have a menu.
+        assert_eq!(inner.iter().filter(|s| matches!(s.act, Act::Files(FilesAct::Place(_))) && !matches!(s.alt, Act::None)).count(), 1 + 6 + 4 + 3 + 5);
+        // Neither the gallery nor what has no folders can be opened.
+        assert_eq!(inner.iter().filter(|s| matches!(s.act, Act::Files(FilesAct::Fold(_)))).count(), 6 + 4 + 2 + 2);
         for s in &spots {
             assert!(!s.label.is_empty() && apart(s.r, parts(1180.0, 740.0).list), "{}", s.label);
         }

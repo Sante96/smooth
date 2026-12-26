@@ -2,6 +2,7 @@
 //! other programs for it (`IShellWindows`); nothing of ours runs inside Explorer.
 use crate::marks::{role, state, up};
 use crate::menus::Native;
+use crate::places::property;
 use crate::util::{hwnd, id, take};
 use crate::wins::class;
 use windows::core::*;
@@ -25,6 +26,11 @@ pub fn list_at(x: i32, y: i32) -> Option<isize> {
         let up = GetParent(h).ok().filter(|p| class(*p) == "SHELLDLL_DefView")?;
         list.contains(&class(GetAncestor(up, GA_ROOT)).as_str()).then(|| id(h))
     }
+}
+
+/// Whether the desktop itself is seen there.
+pub fn desktop_at(x: i32, y: i32) -> bool {
+    list_at(x, y).is_some_and(|h| class(hwnd(h)) == "SysListView32")
 }
 
 /// What a click there means.
@@ -143,6 +149,18 @@ impl Theirs {
             (is.0 & (SFGAO_FOLDER.0 | SFGAO_STREAM.0 | SFGAO_LINK.0) == SFGAO_FOLDER.0).then(|| i.GetDisplayName(SIGDN_DESKTOPABSOLUTEPARSING).ok().map(take))?
         }
     }
+    /// The same, and where a link leads that is selected. The link says so itself: the folder may be far away.
+    pub fn way(&self) -> Option<String> {
+        // Its pages are only shown by the window of Windows.
+        const CONTROL: &str = "::{26EE0668";
+        let link = || unsafe {
+            let all = self.selected().ok()?;
+            let i: IShellItem2 = all.GetItemAt(0).ok().filter(|_| all.GetCount().is_ok_and(|n| n == 1))?.cast().ok()?;
+            let is = SFGAO_FLAGS(i.GetUInt32(&property(w!("System.Link.TargetSFGAOFlags"))).ok()?);
+            (is.contains(SFGAO_FOLDER) && !is.contains(SFGAO_STREAM)).then(|| i.GetString(&property(w!("System.Link.TargetParsingPath"))).ok().map(take))?
+        };
+        self.folder().or_else(link).filter(|p| !p.to_uppercase().starts_with(CONTROL))
+    }
     /// Go into the folder that is selected, in the same window.
     pub fn enter(&self) -> Result<()> {
         unsafe {
@@ -190,6 +208,10 @@ mod tests {
             for v in ["view", "arrange", "refresh", "new", "display", "personalize"] {
                 assert_eq!(verbs.iter().filter(|a| *a == v).count(), 1, "{v} in {verbs:?}");
             }
+            // Asked for between the two clicks of a double click.
+            let t = std::time::Instant::now();
+            let _ = Theirs::of(id(list)).unwrap().way();
+            println!("what is selected: {:?}", t.elapsed());
             // Its files are numbers, not objects: `pick` counts on it.
             let mut a: Option<IAccessible> = None;
             AccessibleObjectFromWindow(list, OBJID_CLIENT.0 as u32, &IAccessible::IID, &mut a as *mut _ as _).unwrap();

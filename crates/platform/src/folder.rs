@@ -946,6 +946,12 @@ impl Folder {
     pub fn look(&self) -> Option<Look> {
         self.s.look()
     }
+    /// Read the folder again.
+    pub fn refresh(&self) {
+        if let Some(v) = self.s.view::<IShellView>() {
+            let _ = unsafe { v.Refresh() };
+        }
+    }
     /// This folder, from now on.
     pub fn sort(&self, o: Order) {
         self.s.sort(o);
@@ -965,6 +971,13 @@ impl Folder {
             Deed::Rename => unsafe { list.DoRename() },
             Deed::NewFolder => self.s.create(true),
             Deed::NewText => self.s.create(false),
+            // Both are asked about, done and shown by Windows.
+            Deed::Empty => {
+                let h = id(unsafe { GetAncestor(view.GetWindow().unwrap_or_default(), GA_ROOT) });
+                crate::util::thread("empty", move || drop(unsafe { SHEmptyRecycleBinW(Some(hwnd(h)), None, 0) }));
+                Ok(())
+            }
+            Deed::Restore => menu(if self.counts().1 > 0 { SVGIO_SELECTION } else { SVGIO_ALLVIEW }, s!("undelete")),
             Deed::Paste if unsafe { view.GetWindow() }.is_ok_and(|h| self.paste_aside(h)) => Ok(()),
             Deed::Paste => menu(SVGIO_BACKGROUND, s!("paste")),
         };

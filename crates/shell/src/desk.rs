@@ -1,4 +1,4 @@
-//! Our menu on the desktop and in the windows of File Explorer. It is a process of its own: the parts of other programs that fill the menu
+//! Our menu on the desktop and in the windows of File Explorer, and folders on the desktop that open in our window. It is a process of its own: the parts of other programs that fill the menu
 //! of a file may do there what they want, and if it ever ends, the hook goes with it and Windows shows its own menu again.
 use crate::app::file;
 use crate::files;
@@ -9,7 +9,8 @@ use smooth_compose::Gfx;
 use smooth_core::color::Color;
 use smooth_core::config::{Config, Glass};
 use smooth_core::files::Target;
-use smooth_platform::theirs::{list_at, Hit, Theirs};
+use smooth_platform::right::Want;
+use smooth_platform::theirs::{desktop_at, list_at, Hit, Theirs};
 use smooth_platform::util::{self, hwnd, id};
 use smooth_platform::{menus, right, wins};
 use std::cell::{Cell, RefCell};
@@ -29,6 +30,9 @@ const CLASS: PCWSTR = w!("SmoothDesk");
 const OPEN: u32 = WM_APP + 1;
 /// The settings were changed, or the colour, which comes along.
 const LOOK: u32 = WM_APP + 2;
+/// Something on the desktop was clicked, there and then: is it a folder? And, if so: open it.
+const CLICK: u32 = WM_APP + 3;
+const TWICE: u32 = WM_APP + 4;
 
 fn number(c: Color) -> u32 {
     u32::from_str_radix(&c.hex()[1..], 16).unwrap_or_default()
@@ -83,6 +87,8 @@ struct Desk {
     open: Cell<bool>,
     /// Where the next one is wanted meanwhile.
     next: Cell<Option<(i32, i32)>>,
+    /// The folder on the desktop that was clicked last.
+    folder: RefCell<Option<String>>,
 }
 thread_local!(static DESK: RefCell<Option<Rc<Desk>>> = const { RefCell::new(None) });
 
@@ -90,10 +96,36 @@ fn dressed(accent: Color) -> (State, smooth_motion::Motion) {
     let mut st = State::new(Config::load(&file("config.toml")), util::system_look());
     st.accent = accent;
     let m = crate::app::look(&mut st);
+    right::MENU.store(st.cfg.files.menu, Relaxed);
+    right::ICONS.store(st.cfg.files.ours, Relaxed);
     (st, m)
 }
 
 impl Desk {
+    /// Find out before the second click comes. If that is not possible, the window of Windows opens.
+    fn click(&self, x: i32, y: i32, at: u32) {
+        if self.open.get() || !desktop_at(x, y) {
+            return;
+        }
+        let way = list_at(x, y).and_then(Theirs::of).and_then(|l| l.way());
+        let yes = way.is_some();
+        self.folder.replace(way);
+        right::FOLDER.store(if yes { at } else { 0 }, Relaxed);
+    }
+    fn twice(&self) {
+        right::FOLDER.store(0, Relaxed);
+        let Some(p) = self.folder.take() else { return };
+        if std::env::var_os("SMOOTH_TEST").is_none() {
+            // Without the keyboard the desktop does not take the one click it has seen for the wish to rename.
+            util::earn_foreground();
+            let _ = unsafe { SetForegroundWindow(hwnd(self.h)) };
+        }
+        self.show_folder(p);
+    }
+    fn show_folder(&self, p: String) {
+        let accent = self.look.borrow().0.accent;
+        util::thread("open", move || files::open(&Target::Folder(p), accent));
+    }
     fn ask(&self, (x, y): (i32, i32)) {
         if self.open.replace(true) {
             self.next.set(Some((x, y)));
@@ -160,18 +192,16 @@ impl Desk {
         wins::let_forward();
         right::BUSY.store(true, Relaxed);
         let run = || menu.run(id, (x, y));
-        let folder = || list.folder();
         // What goes wrong is said by Windows.
         let _ = match menu.name(id).as_str() {
             "cut" => list.order(s!("cut")),
             "copy" => list.order(s!("copy")),
             "delete" => list.order(s!("delete")),
             "rename" => list.rename(),
-            "open" if !list.desktop && folder().is_some() => list.enter(),
-            "open" if list.desktop => match folder().filter(|_| self.look.borrow().0.cfg.files.ours) {
+            "open" if !list.desktop && list.folder().is_some() => list.enter(),
+            "open" if list.desktop => match list.way().filter(|_| self.look.borrow().0.cfg.files.ours) {
                 Some(p) => {
-                    let accent = self.look.borrow().0.accent;
-                    util::thread("open", move || files::open(&Target::Folder(p), accent));
+                    self.show_folder(p);
                     Ok(())
                 }
                 None => run(),
@@ -187,6 +217,8 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
     match (m, desk) {
         (OPEN, Some(d)) => d.ask((w.0 as i32, l.0 as i32)),
         (LOOK, Some(d)) => drop(d.look.replace(dressed(smooth_core::color::rgb(w.0 as u32)))),
+        (CLICK, Some(d)) => d.click(l.0 as i16 as i32, (l.0 >> 16) as i16 as i32, w.0 as u32),
+        (TWICE, Some(d)) => d.twice(),
         // The size of the screens is asked for every time.
         (WM_DISPLAYCHANGE, Some(d)) => drop(d.gfx.recover()),
         (WM_CLOSE, _) => {
@@ -209,7 +241,7 @@ pub fn run(args: &[String]) {
         // Never seen, but it can be in front.
         let h = CreateWindowExW(WS_EX_TOOLWINDOW, CLASS, w!("Smooth"), WS_POPUP, 0, 0, 0, 0, None, None, Some(hi.into()), None)?;
         SetWindowLongPtrW(h, GWLP_USERDATA, owner as isize);
-        let d = Desk { h: id(h), gfx: Gfx::new()?, look: RefCell::new(dressed(accent)), open: Default::default(), next: Default::default() };
+        let d = Desk { h: id(h), gfx: Gfx::new()?, look: RefCell::new(dressed(accent)), open: Default::default(), next: Default::default(), folder: Default::default() };
         DESK.set(Some(Rc::new(d)));
         Ok::<_, Error>(id(h))
     })();
@@ -223,8 +255,13 @@ pub fn run(args: &[String]) {
         let _ = PostMessageW(Some(hwnd(h)), WM_CLOSE, WPARAM(0), LPARAM(0));
     });
     if std::env::var_os("SMOOTH_TEST").is_none() {
-        right::start(std::sync::Arc::new(move |(x, y): (i32, i32)| {
-            let _ = unsafe { PostMessageW(Some(hwnd(h)), OPEN, WPARAM(x as usize), LPARAM(y as isize)) };
+        right::start(std::sync::Arc::new(move |w: Want| {
+            let (m, w, l) = match w {
+                Want::Menu(x, y) => (OPEN, x as usize, y as isize),
+                Want::Look(x, y, at) => (CLICK, at as usize, (y as isize) << 16 | (x & 0xffff) as isize),
+                Want::Open => (TWICE, 0, 0),
+            };
+            let _ = unsafe { PostMessageW(Some(hwnd(h)), m, WPARAM(w), LPARAM(l)) };
         }));
     }
     let mut m = MSG::default();
