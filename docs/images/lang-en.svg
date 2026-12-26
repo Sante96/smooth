@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="118" height="40" viewBox="0 0 118 40" role="img" aria-label="English">
+<defs>
+<linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#3b2f6b"/><stop offset="1" stop-color="#1b1830"/></linearGradient>
+<clipPath id="f"><rect x="15" y="12" width="24" height="16" rx="4"/></clipPath>
+</defs>
+<rect x=".75" y=".75" width="116.5" height="38.5" rx="19.25" fill="url(#g)" stroke="#8b7cff" stroke-opacity=".7" stroke-width="1.5"/>
+<g clip-path="url(#f)"><path fill="#012169" d="M15 12h24v16H15z"/><path stroke="#fff" stroke-width="3.6" d="M15 12l24 16M39 12L15 28"/><path stroke="#c8102e" stroke-width="1.4" d="M15 12l24 16M39 12L15 28"/><path stroke="#fff" stroke-width="5.4" d="M27 12v16M15 20h24"/><path stroke="#c8102e" stroke-width="3.2" d="M27 12v16M15 20h24"/></g>
+<text x="49" y="25.2" font-family="'Segoe UI Variable','Segoe UI',system-ui,-apple-system,Helvetica,Arial,sans-serif" font-size="15" font-weight="600" fill="#fff">English</text>
+</svg>

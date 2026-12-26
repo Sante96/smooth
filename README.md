@@ -1,7 +1,8 @@
 <p align="center"><img src="docs/images/banner.webp" width="100%" alt="The bar over three wallpapers: its glass takes their colours while the pill shows music, a message and the volume"></p>
 <h1 align="center">Smooth</h1>
 <p align="center">A shell for Windows 11: a floating bar of glass islands, and one pill that grows into whatever you need.</p>
-<p align="center"><a href="https://github.com/Sante96/smooth/releases/latest">Download</a> · <a href="https://discord.gg/ypYdthMUR6">Discord</a> · <a href="CHANGELOG.md">What is new</a></p>
+<p align="center"><a href="https://github.com/Sante96/smooth/releases/latest">Download</a> · <a href="CHANGELOG.md">What is new</a></p>
+<p align="center"><a href="README.md"><img src="docs/images/lang-en.svg" height="40" alt="English"></a> <a href="README.it.md"><img src="docs/images/lang-it.svg" height="40" alt="Italiano"></a></p>
 
 ![Dark theme: Start, home panel and quick settings above the bar](docs/images/dark.jpg)
 
@@ -10,8 +11,6 @@ written in Rust, drawn by the compositor that Windows itself uses. No browser en
 
 > **State: 0.5, early.** It runs, and it is careful with your taskbar, but it is young, so expect
 > rough edges. `smooth --try` starts it next to the normal taskbar and changes nothing.
-
-<p align="center"><a href="https://discord.gg/ypYdthMUR6"><img src="docs/images/discord.webp" width="100%" alt="Join us on Discord: get help, show your desktop, talk to the people who build it"></a></p>
 
 ## What it does
 
