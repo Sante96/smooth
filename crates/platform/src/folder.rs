@@ -564,10 +564,32 @@ impl Shared {
         }
     }
     fn sort(&self, o: Order) {
+        self.regroup(o);
+        self.line_up(o);
+    }
+    fn line_up(&self, o: Order) {
         let column = SORTCOLUMN { propkey: key(o.by), direction: if o.down { SORT_DESCENDING } else { SORT_ASCENDING } };
         if let Some(v) = self.view::<IFolderView2>() {
             // Some places cannot be sorted like this.
             let _ = unsafe { v.SetSortColumns(&[column]) };
+        }
+    }
+    /// Where there are groups, they are made of what the files are sorted by.
+    fn regroup(&self, o: Order) {
+        let Some(v) = self.view::<IFolderView2>() else { return };
+        let (mut by, mut up) = (PROPERTYKEY::default(), BOOL(0));
+        let known = unsafe { v.GetGroupBy(&mut by, Some(&mut up)) }.is_ok();
+        if !known || by == PROPERTYKEY::default() || (by, up.as_bool()) == (key(o.by), !o.down) {
+            return;
+        }
+        let new = unsafe { v.SetGroupBy(&key(o.by), !o.down) }.is_ok();
+        if new && self.order() == Some(o) {
+            // The files only go to their new groups when they are sorted, and not by the order they have already.
+            let other = Order { down: !o.down, ..o };
+            self.order.set(Some(other));
+            self.line_up(other);
+            self.order.set(Some(o));
+            self.line_up(o);
         }
     }
     /// `None` if it is sorted by something else.
@@ -582,6 +604,7 @@ impl Shared {
         let now = self.order();
         if let (Some(o), true) = (now, self.step.get() == Move::Still && now != self.order.get()) {
             self.order.set(now);
+            self.regroup(o);
             self.say(News::Order(o));
         }
     }
@@ -1112,6 +1135,8 @@ const KNOWN: u32 = WM_APP + 2;
 const BEAT: u32 = WM_APP + 3;
 /// A group has been opened or closed.
 const CAME: u32 = WM_APP + 4;
+/// The files have been sorted. Within the event itself they cannot be sorted again.
+const LINED: u32 = WM_APP + 5;
 type Known = (u32, String, String, [i32; 2]);
 const RETRY: usize = 1;
 const LOOK: usize = 2;
@@ -1123,7 +1148,7 @@ const WAIT: Duration = Duration::from_millis(300);
 unsafe extern "system" fn ears(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     unsafe {
         let s = GetWindowLongPtrW(h, GWLP_USERDATA) as *const Shared;
-        if s.is_null() || !matches!(m, HEARD | FOUND | KNOWN | BEAT | CAME | WM_TIMER) {
+        if s.is_null() || !matches!(m, HEARD | FOUND | KNOWN | BEAT | CAME | LINED | WM_TIMER) {
             return DefWindowProcW(h, m, w, l);
         }
         // Held, in case the folder is closed meanwhile.
@@ -1146,6 +1171,10 @@ unsafe extern "system" fn ears(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
         }
         if m == CAME {
             s.enter(true);
+            return LRESULT(0);
+        }
+        if m == LINED {
+            s.sorted();
             return LRESULT(0);
         }
         if m == KNOWN {
@@ -1252,7 +1281,7 @@ impl IDispatch_Impl for Changes_Impl {
             }
         }
         if let (DISPID_SORTDONE, Some(s)) = (id as u32, self.0.upgrade()) {
-            s.sorted();
+            let _ = unsafe { PostMessageW(Some(s.ears.get()), LINED, WPARAM(0), LPARAM(0)) };
         }
         if let (DISPID_SELECTIONCHANGED | DISPID_FILELISTENUMDONE | DISPID_CONTENTSCHANGED, Some(s)) = (id as u32, self.0.upgrade()) {
             let whole = id as u32 == DISPID_FILELISTENUMDONE;
@@ -1552,6 +1581,32 @@ mod tests {
         let f = Folder::new(host.0, [0, 0, 800, 500], false, |_| ()).unwrap();
         f.go(&Target::Folder(r"Z:\non-esiste".into()));
         until("falls back", || at(&f) == THIS_PC && f.counts().0 > 0);
+    }
+
+    #[test]
+    #[ignore = "needs a desktop"]
+    fn groups_go_with_the_order() {
+        let (host, temp) = (Host::new(), Temp::new("groups"));
+        std::fs::write(temp.0.join("a.txt"), "a").unwrap();
+        let f = Folder::new(host.0, [0, 0, 800, 500], false, |_| ()).unwrap();
+        f.go_to(&text(&temp.0));
+        until("opens", || f.counts().0 == 1);
+        let v = f.s.view::<IFolderView2>().unwrap();
+        let groups = || {
+            let (mut by, mut up) = (PROPERTYKEY::default(), BOOL(0));
+            unsafe { v.GetGroupBy(&mut by, Some(&mut up)) }.unwrap();
+            (by, up.as_bool())
+        };
+        f.sort(Order { by: By::Kind, down: false });
+        assert_eq!(groups().0, PROPERTYKEY::default(), "there were none");
+        unsafe { v.SetGroupBy(&key(By::Date), false) }.unwrap();
+        f.sort(Order { by: By::Size, down: true });
+        assert_eq!(groups(), (key(By::Size), false));
+        // A click on the name of a column.
+        unsafe { v.SetSortColumns(&[SORTCOLUMN { propkey: key(By::Name), direction: SORT_ASCENDING }]) }.unwrap();
+        f.s.sorted();
+        assert_eq!(groups(), (key(By::Name), true));
+        f.close();
     }
 
     #[test]

@@ -11,7 +11,8 @@ those who use Smooth: what they will notice, in plain words.
   Explorer, because the list is the same one. Switch it on under *Settings → General → Open folders with Smooth*; Win+E and File Explorer on the bar
   use it too. Folders that other programs open still come up in File Explorer. Every folder remembers how you look at it: Ctrl and the wheel go through
   all views, from a list to large pictures. The wheel alone glides instead of jumping by rows, and files fade out
-  at the edges of the list instead of being cut off.
+  at the edges of the list instead of being cut off. Where files stand in groups, such as in Downloads, the groups follow the order: by date, size,
+  kind or name.
   A row at the top makes new folders and text documents, cuts, copies, pastes, renames and deletes, sorts, and changes the view. A click beside the
   path, or Ctrl+L, lets you write or paste one. Ctrl+F searches the folder and all that is below it while you type; where Windows keeps no index, it
   looks at the names.

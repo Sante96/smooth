@@ -67,6 +67,8 @@ struct Eye {
     tracked: Cell<bool>,
     /// There may be scroll bars that are not ours yet.
     bars: Cell<bool>,
+    /// The last thing that happened was a key.
+    keys: Cell<bool>,
     /// The pointer when it was last heard of, in the list.
     at: Cell<POINT>,
     /// Something was said about the file it rests on.
@@ -110,6 +112,7 @@ pub(crate) fn watch(h: HWND, dark: bool, accent: Rc<Cell<Color>>, view: Option<I
             drops: Cell::new(false),
             tracked: Cell::new(false),
             bars: Cell::new(false),
+            keys: Default::default(),
             at: Default::default(),
             told: Cell::new(false),
             turned: Cell::new(0),
@@ -253,6 +256,18 @@ pub(crate) unsafe fn blend(dc: HDC, at: [i32; 4], round: f32, c: Color, dark: bo
                 let part = if ends && (x < edge || x >= w - edge) { (cover(x as f32 + 0.5, y as f32 + 0.5, w as f32, h as f32, round) * 256.0) as u32 } else { 256 };
                 *p = if dark { tint.behind(*p, part) } else { tint.over(*p, part) };
             }
+        }
+    });
+}
+/// Only the edge of such a box.
+unsafe fn ring(dc: HDC, at: [i32; 4], round: f32, thick: f32, c: Color, dark: bool) {
+    let (w, h, tint) = (at[2] as f32, at[3] as f32, Tint::new(c));
+    retouch(dc, at, |_, bits| {
+        for (n, p) in bits.iter_mut().enumerate() {
+            let (x, y) = ((n as i32 % at[2]) as f32 + 0.5, (n as i32 / at[2]) as f32 + 0.5);
+            let part = cover(x, y, w, h, round) - cover(x - thick, y - thick, w - 2.0 * thick, h - 2.0 * thick, round - thick);
+            let part = (part.max(0.0) * 256.0) as u32;
+            *p = if dark { tint.behind(*p, part) } else { tint.over(*p, part) };
         }
     });
 }
@@ -512,6 +527,16 @@ impl Eye {
     unsafe fn pick(&self, h: HWND, dc: HDC, all: &[[i32; 4]]) {
         all.iter().for_each(|r| blend(dc, *r, 6.0 * scale(h), self.accent.get().alpha(0.32), self.dark));
     }
+    /// Windows draws a white frame around the file that the keys start from. Take it away, and say where it was.
+    unsafe fn unframe(&self, dc: HDC, list: &IAccessible, z: &RECT) -> Option<[i32; 4]> {
+        let on = selected(&list.accFocus().ok()?).pop().filter(|a| role(a) != ROLE_SYSTEM_GROUPING)?;
+        let r = place(&on).filter(|r| r.bottom > z.top && r.top < z.bottom)?;
+        let (x, y, w, h) = (r.left - z.left, r.top - z.top, r.right - r.left, r.bottom - r.top);
+        for side in [[x, y, w, 1], [x, y + h - 1, w, 1], [x, y, 1, h], [x + w - 1, y, 1, h]] {
+            retouch(dc, side, |_, bits| bits.fill(paper(self.dark)));
+        }
+        Some([x, y, w, h])
+    }
     /// What the picture of a list that is pulled at depends on, but for its columns.
     fn same(&self, h: HWND) -> Vec<i32> {
         let (z, e) = (on_screen(h), self.edge(h));
@@ -550,6 +575,7 @@ impl Eye {
             ExcludeClipRect(mem.0, 0, l[0], kept.shot.w, l[1]);
         }
         subclass_next(h, WM_PRINTCLIENT, WPARAM(mem.0 .0 as usize), LPARAM(PRF_CLIENT as isize));
+        self.unframe(mem.0, list, &z);
         self.pick(h, mem.0, &kept.picked);
         let _ = RestoreDC(mem.0, -1);
         let all = RECT { right: kept.shot.w, bottom: kept.shot.h, ..Default::default() };
@@ -570,7 +596,11 @@ impl Eye {
             let picked = selected(&list.accSelection().unwrap_or_default());
             let picked = picked.iter().filter_map(place).filter(|r| r.bottom > z.top && r.top < z.bottom);
             self.picked.replace(picked.map(|r| [r.left - z.left, r.top - z.top, r.right - r.left, r.bottom - r.top]).collect());
+            let focus = self.unframe(dc, list, &z);
             self.pick(h, dc, &self.picked.borrow());
+            if let Some(r) = focus.filter(|r| self.keys.get() && !self.picked.borrow().contains(r)) {
+                ring(dc, r, 6.0 * k, 1.5 * k, self.accent.get(), self.dark);
+            }
             let how = (k, self.dark, self.accent.get());
             self.lines.replace(titles::groups(dc, list, [&z, fresh], how));
             let head = titles::columns_of(dc, list, self.view.as_ref(), [&z, fresh], how, self.on.get());
@@ -708,6 +738,9 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM, _: usize, 
         let _ = InvalidateRect(Some(h), None, false);
     }
     if matches!(m, WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN | WM_KEYDOWN) {
+        if e.keys.replace(m == WM_KEYDOWN) != (m == WM_KEYDOWN) {
+            let _ = InvalidateRect(Some(h), None, false);
+        }
         e.wheel.stop();
     }
     if matches!(m, WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN | WM_KEYDOWN | WM_MOUSEWHEEL | WM_MOUSEHWHEEL) {
