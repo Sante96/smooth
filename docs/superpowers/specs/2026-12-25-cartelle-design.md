@@ -212,8 +212,13 @@ file dell'utente.
 
 Non si può sostituire:
 - la richiesta di diritti di amministratore e l'avviso di SmartScreen;
-- le finestre «Apri» e «Salva» dentro gli altri programmi: servirebbe entrare in quei programmi, e Smooth non lo fa;
 - ciò che chiede Esplora file stesso, per esempio premendo Canc sul desktop o nelle sue finestre.
+
+Prossima versione (chiesto il 26/12/2026):
+- le finestre «Apri» e «Salva con nome» degli altri programmi. Entrare in quei programmi resta escluso; la strada da provare è da fuori: la finestra
+  di Windows resta invisibile, al suo posto c'è la nostra, e la scelta viene scritta nella sua prima di premere il suo pulsante. Prima di tutto una prova,
+  perché quella vecchia non deve lampeggiare. Quella di Windows resta visibile quando ha dentro qualcosa che non capiamo (campi aggiunti dal programma),
+  nei programmi avviati come amministratore e in quelli che ne disegnano una propria.
 
 Resta com'è, si può riprendere:
 - «Proprietà», «Apri con» e le finestre con un campo da riempire, come la password di un archivio;
