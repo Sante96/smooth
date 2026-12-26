@@ -50,6 +50,8 @@ pub enum Tick {
     Tip,
     /// The pointer left a preview.
     Unhover,
+    /// Something is held over an app, which is where it may be meant to go.
+    Held,
     /// Nothing has come of what was started.
     Passing,
     /// Put what was chosen where the user was writing.
@@ -651,6 +653,7 @@ impl App {
             }
             Tick::Cover => taskbar::cover(),
             Tick::Tip => self.show_tip(),
+            Tick::Held => self.held(),
             Tick::Unhover => {
                 if self.soft {
                     self.close(false);
@@ -839,7 +842,7 @@ impl App {
             Ev::Call(Call::Quit) => self.quit(),
             Ev::Call(Call::Show) => self.open(What::Settings(Page::General), None, None),
             Ev::Drop(h, files, text) => self.dropped(h, files, text),
-            Ev::Drag(h, at) => self.dragged(h, at),
+            Ev::Drag(h, at, good) => self.dragged(h, at, good),
             Ev::Ask(h, n, a) => self.asked(h, n, a),
             e => self.input(e),
         }
@@ -2308,5 +2311,120 @@ mod tests {
         assert_eq!(active_levels(false, false, live), None);
         assert_eq!(active_levels(true, false, live), None);
         assert_eq!(active_levels(false, true, live), None);
+    }
+
+    /// A file held over an app of a real bar, on the last screen: its minimised window comes back. With two of them their pictures come
+    /// first, and the one it is held over then.
+    #[test]
+    #[ignore = "needs a desktop"]
+    fn a_window_comes_up_for_what_is_held_over_its_app() {
+        use std::io::{BufRead, BufReader};
+        use windows::core::{w, Interface, HSTRING};
+        use windows::Win32::Foundation::POINTL;
+        use windows::Win32::System::Com::IDataObject;
+        use windows::Win32::System::Ole::*;
+        use windows::Win32::System::SystemServices::MK_LBUTTON;
+        use windows::Win32::UI::Shell::*;
+        const WINDOWS: &str = r#"
+            Add-Type -AssemblyName System.Windows.Forms
+            $at = [System.Windows.Forms.Screen]::AllScreens | Sort-Object { $_.Bounds.X } | Select-Object -Last 1
+            $all = 1..2 | ForEach-Object { $f = New-Object System.Windows.Forms.Form; $f.Text = "Held $_"; $f.StartPosition = 'Manual'; $f.Left = $at.Bounds.X + 200 * $_; $f.Top = $at.Bounds.Y + 100; $f.WindowState = 'Minimized'; $f }
+            $all[0].Show(); [Console]::WriteLine($all[0].Handle)
+            $t = New-Object System.Windows.Forms.Timer; $t.Interval = 100
+            $t.add_Tick({ if (Test-Path $env:SMOOTH_SECOND) { $t.Stop(); $all[1].Show(); [Console]::WriteLine($all[1].Handle) } }); $t.Start()
+            [System.Windows.Forms.Application]::Run()"#;
+        struct Temp(PathBuf, std::process::Child);
+        impl Drop for Temp {
+            fn drop(&mut self) {
+                let _ = (self.1.kill(), self.1.wait());
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let home = std::env::temp_dir().join(format!("smooth-held-{}", std::process::id()));
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::write(home.join("config.toml"), "[general]\nwelcomed = true\nupdates = false\n").unwrap();
+        std::env::set_var("SMOOTH_HOME", &home);
+        let second = home.join("second");
+        let mut c = std::process::Command::new("powershell");
+        c.args(["-NoProfile", "-STA", "-Command", WINDOWS]).env("SMOOTH_SECOND", &second).stdout(std::process::Stdio::piped());
+        let mut temp = Temp(home.clone(), c.spawn().unwrap());
+        let mut said = BufReader::new(temp.1.stdout.take().unwrap()).lines().map(|l| l.unwrap().trim().parse::<isize>().unwrap());
+        let one = said.next().unwrap();
+        let is_open = |h: isize| unsafe { !IsIconic(util::hwnd(h)).as_bool() };
+
+        let _queue = crate::render::queue().unwrap();
+        unsafe { OleInitialize(None).unwrap() };
+        let before = wins::foreground();
+        let mut a = App::new(Run { trial: true, hands_off: true, screens: 1 << (util::monitors().len() - 1) }).unwrap();
+        fn turn(a: &mut App, ms: u64) {
+            let t = Instant::now();
+            while t.elapsed() < Duration::from_millis(ms) {
+                a.settle();
+                let mut m = MSG::default();
+                while unsafe { PeekMessageW(&mut m, None, 0, 0, PM_REMOVE) }.as_bool() {
+                    unsafe { DispatchMessageW(&m) };
+                }
+                while let Some(e) = win::next() {
+                    a.event(e);
+                }
+                a.link.awake();
+                while let Ok(m) = a.rx.try_recv() {
+                    a.message(m);
+                }
+                let now = Instant::now();
+                for t in a.timers.iter().filter(|t| t.1 <= now).map(|t| t.0).collect::<Vec<_>>() {
+                    a.cancel(t);
+                    a.tick(t);
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
+        fn until(a: &mut App, what: &str, done: impl Fn(&App) -> bool) {
+            let t = Instant::now();
+            while !done(a) {
+                assert!(t.elapsed() < Duration::from_secs(8), "{what}");
+                turn(a, 20);
+            }
+        }
+        // Where something is, in pixels of the desktop.
+        fn spot(a: &App, slot: Slot, on: impl Fn(&Act) -> bool) -> Option<POINTL> {
+            let s = &a.screens[0];
+            let page = &s.surface(slot)?.page;
+            let r = page.order().into_iter().filter_map(|p| s.spot(slot, p)).find(|x| on(&x.0.act))?.1;
+            Some(POINTL { x: s.m.x + (r.cx() * s.scale) as i32, y: s.m.y + (r.cy() * s.scale) as i32 })
+        }
+        until(&mut a, "is seen, by its final name", |a| !a.st.apps.is_empty() && a.st.owner.contains_key(&one));
+        let id = a.st.owner[&one].clone();
+        assert_eq!(a.windows_of(&id, a.screens[0].m.id), [one], "no other window of PowerShell may be open");
+        let (bar, app) = (Slot::Bar(Island::Apps), |a: &Act| matches!(a, Act::App(x) if *x == id));
+        until(&mut a, "is on the bar", |a| spot(a, bar, app).is_some());
+        turn(&mut a, 600);
+        assert!(!is_open(one));
+        let to = unsafe { IDropTarget::from_raw_borrowed(&GetPropW(util::hwnd(a.screens[0].input), w!("OleDropTargetInterface")).0).unwrap().clone() };
+        let file: IDataObject =
+            unsafe { SHCreateItemFromParsingName::<_, _, IShellItem>(&HSTRING::from(home.join("config.toml").as_path()), None).unwrap().BindToHandler(None, &BHID_DataObject).unwrap() };
+        let over = |p: POINTL| unsafe { to.DragOver(MK_LBUTTON, p, &mut DROPEFFECT_COPY.clone()).unwrap() };
+        unsafe { to.DragEnter(&file, MK_LBUTTON, spot(&a, bar, app).unwrap(), &mut DROPEFFECT_COPY.clone()).unwrap() };
+        // Only passing by does nothing.
+        turn(&mut a, 250);
+        assert!(!is_open(one) && a.shown.panel.is_none());
+        over(spot(&a, bar, app).unwrap());
+        until(&mut a, "comes up", |_| is_open(one));
+        unsafe { to.DragLeave().unwrap() };
+
+        std::fs::write(&second, "").unwrap();
+        let two = said.next().unwrap();
+        let second_one = |a: &Act| matches!(a, Act::Window(w) if *w == two);
+        until(&mut a, "there are two", |a| a.st.windows_on(&id, a.screens[0].m.id).len() == 2);
+        turn(&mut a, 600);
+        unsafe { to.DragEnter(&file, MK_LBUTTON, spot(&a, bar, app).unwrap(), &mut DROPEFFECT_COPY.clone()).unwrap() };
+        until(&mut a, "both are shown", |a| spot(a, Slot::Pop, second_one).is_some());
+        turn(&mut a, 400);
+        assert!(!is_open(two));
+        over(spot(&a, Slot::Pop, second_one).unwrap());
+        until(&mut a, "the other comes up", |_| is_open(two));
+        until(&mut a, "the pictures go", |a| a.shown.panel.is_none());
+        unsafe { to.DragLeave().unwrap() };
+        wins::front(before);
     }
 }

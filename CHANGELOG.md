@@ -3,6 +3,14 @@
 What is under a version here becomes the text of its release, and what the program shows before it updates. So it is written for
 those who use Smooth: what they will notice, in plain words.
 
+## Next
+
+### New
+
+- Hold a file over an app on the bar and its window comes up, also from the minimised state, so that you can drop it there. An app with several windows
+  shows them first; hold the file over the one you want.
+- What is new in a version is shown in Italian, too, when Smooth speaks Italian.
+
 ## 0.5.1
 
 ### New

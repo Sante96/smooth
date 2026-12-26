@@ -3,6 +3,14 @@
 Quello che sta qui sotto una versione finisce nel testo della sua release, ed è ciò che Smooth in italiano mostra prima di aggiornarsi. È scritto per chi usa
 Smooth: quello che si nota, in parole semplici. Le versioni prima della 0.5.1 sono solo in [inglese](CHANGELOG.md).
 
+## Prossima
+
+### Novità
+
+- Tieni un file trascinato su un'app della barra e la sua finestra torna in primo piano, anche se era ridotta a icona, così puoi lasciarlo lì. Se l'app ha più
+  finestre prima si vedono le anteprime: fermati su quella che vuoi.
+- Le novità di una versione si leggono in italiano, se Smooth è in italiano.
+
 ## 0.5.1
 
 ### Novità

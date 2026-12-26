@@ -152,6 +152,9 @@ A picture counts as a screenshot if it comes from a program that takes them, or 
 the pointer to its place in the pill. While the editor of the Snipping Tool is in front, each stroke copies the picture again;
 only the last version is worth keeping, so it replaces the one before.
 
+Something dragged from another program tells the bar where it is (`shell/drop.rs`). Held over an app for half a second, it brings the window up it may be
+meant for (`App::held`); with several windows their pictures come first, and work the same way.
+
 Windows runs a drag in a loop of its own until the button is let go. That loop has a thread for itself (`shell/take.rs`), which borrows the state of the
 mouse from ours, or the bar would stand still for as long. Only copying is offered, so no program can take the file out of the list.
 The picture on the pointer is ours: Windows draws one only over programs that ask for it, and none on the way there. It leans back from the way it

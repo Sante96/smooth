@@ -1187,27 +1187,61 @@ impl App {
 
     // Dragging from other programs.
 
-    pub fn dragged(&mut self, h: isize, at: Option<(i32, i32)>) {
+    /// `good`: it is something the stash could keep.
+    pub fn dragged(&mut self, h: isize, at: Option<(i32, i32)>, good: bool) {
         let Some(n) = self.index(h) else { return };
+        let was = self.hover;
         match at {
             Some((sx, sy)) => {
                 self.last = (sx, sy);
                 self.at_the_edge(n);
                 let (x, y) = self.screens[n].desktop_point(sx, sy);
                 let on_pill = matches!(self.screens[n].hit(&self.st, x, y), Some((Slot::Bar(Island::Pill), _)));
-                if on_pill && self.shown.panel.is_none() && self.st.cfg.home.stash {
+                self.point(n, Some((x, y)));
+                // What Windows does over its own taskbar takes the place of tooltips and previews.
+                self.cancel(Tick::Tip);
+                if self.hover != was {
+                    self.later(Tick::Held, 500);
+                }
+                if good && on_pill && self.shown.panel.is_none() && self.st.cfg.home.stash {
                     (self.st.tab, self.st.day) = (Tab::Stash, self.st.today());
                     if let (m, Some(r)) = (self.screens[n].m.id, self.screens[n].island(Island::Pill)) {
                         self.open_soft(What::Home, m, r);
                     }
                 }
-                self.cancel(Tick::Unhover);
+                if !matches!(self.panel(), Some(What::Windows(_))) {
+                    self.cancel(Tick::Unhover);
+                }
             }
-            None => self.after(Tick::Unhover, 350),
+            None => {
+                self.point(n, None);
+                self.cancel(Tick::Held);
+                self.later(Tick::Unhover, 350);
+            }
         }
+    }
+    /// Something was held in one place for a moment. The window it is meant for comes up, so that it can be dropped there; an app with
+    /// several shows them first.
+    pub fn held(&mut self) {
+        let Some((win, slot, Some(place))) = self.hover else { return };
+        let Some(n) = self.index(win) else { return };
+        let Some((act, r)) = self.screens[n].spot(slot, place).map(|(s, r)| (s.act.clone(), r)) else { return };
+        let mon = self.screens[n].m.id;
+        let to = match act {
+            Act::Window(w) => w,
+            Act::App(id) if matches!(slot, Slot::Bar(_)) => match self.windows_of(&id, mon)[..] {
+                [] => return,
+                [w] => w,
+                _ => return self.open_soft(What::Windows(id), mon, r),
+            },
+            _ => return,
+        };
+        self.close(false);
+        smooth_platform::wins::activate(to);
     }
     pub fn dropped(&mut self, _h: isize, files: Vec<String>, text: Option<String>) {
         use smooth_core::stash::StashKind;
+        self.cancel(Tick::Held);
         if !files.is_empty() {
             self.keep(StashKind::Files(files));
         } else if let Some(t) = text.filter(|t| !t.trim().is_empty()) {
