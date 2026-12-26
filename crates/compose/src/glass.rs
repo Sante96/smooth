@@ -108,6 +108,7 @@ pub struct Glass {
     pressed: Cell<bool>,
     lifted: Cell<f32>,
     fade_until: Cell<Option<Instant>>,
+    tinted: Cell<Option<(Color, Color)>>,
     /// Blurs what other glass of the same window shows underneath.
     frost: RefCell<Option<SpriteVisual>>,
 }
@@ -184,6 +185,7 @@ impl Glass {
             pressed: Cell::new(false),
             lifted: Cell::new(0.0),
             fade_until: Cell::new(None),
+            tinted: Cell::new(None),
             frost: RefCell::new(None),
         })
     }
@@ -205,7 +207,8 @@ impl Glass {
         Ok(x)
     }
 
-    pub fn style(&self, s: &GlassStyle, p: &Palette) -> Result<()> {
+    /// Another colour takes over within `time`.
+    pub fn style(&self, s: &GlassStyle, p: &Palette, time: Duration) -> Result<()> {
         let c = &self.gfx.compositor;
         match &s.backdrop {
             Backdrop::Live => {
@@ -252,8 +255,17 @@ impl Glass {
         let tint = c.CreateLinearGradientBrush()?;
         tint.SetStartPoint(Vector2 { X: 0.0, Y: 0.0 })?;
         tint.SetEndPoint(Vector2 { X: 0.0, Y: 1.0 })?;
-        tint.ColorStops()?.Append(&c.CreateColorGradientStopWithOffsetAndColor(0.0, ui_color(p.tint.0))?)?;
-        tint.ColorStops()?.Append(&c.CreateColorGradientStopWithOffsetAndColor(1.0, ui_color(p.tint.1))?)?;
+        let was = self.tinted.replace(Some(p.tint)).filter(|w| *w != p.tint && !time.is_zero()).unwrap_or(p.tint);
+        for (at, from, to) in [(0.0, was.0, p.tint.0), (1.0, was.1, p.tint.1)] {
+            let stop = c.CreateColorGradientStopWithOffsetAndColor(at, ui_color(from))?;
+            tint.ColorStops()?.Append(&stop)?;
+            if from != to {
+                let a = c.CreateColorKeyFrameAnimation()?;
+                a.InsertKeyFrame(1.0, ui_color(to))?;
+                a.SetDuration(span(time))?;
+                stop.StartAnimation(h!("Color"), &a)?;
+            }
+        }
         self.tint.SetBrush(&tint)?;
 
         let rim = c.CreateLinearGradientBrush()?;

@@ -6,7 +6,7 @@ use crate::painter::TextStyle;
 use smooth_motion::Spring;
 use smooth_shapes::color::Color;
 use smooth_shapes::{rect, Rect};
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::Duration;
 use windows::core::*;
@@ -43,6 +43,8 @@ pub struct Frame {
     shape: CompositionSpriteShape,
     line: f32,
     at: Cell<Option<Rect>>,
+    lamp: RefCell<Option<CompositionRadialGradientBrush>>,
+    lit: Cell<(f32, f32, f32)>,
 }
 
 impl Frame {
@@ -58,11 +60,12 @@ impl Frame {
             shape.SetStrokeThickness(line)?;
         }
         visual.Shapes()?.Append(&shape)?;
-        let f = Frame { visual, geo, shape, line, at: Cell::new(None) };
+        let f = Frame { visual, geo, shape, line, at: Cell::new(None), lamp: RefCell::new(None), lit: Cell::new((0.0, 0.0, 1.0)) };
         f.color(gfx, col)?;
         Ok(f)
     }
     pub fn color(&self, gfx: &Gfx, col: Color) -> Result<()> {
+        self.lamp.take();
         let b = gfx.compositor.CreateColorBrushWithColor(ui_color(col))?;
         if self.line > 0.0 {
             self.shape.SetStrokeBrush(&b)
@@ -70,7 +73,7 @@ impl Frame {
             self.shape.SetFillBrush(&b)
         }
     }
-    /// A highlight like light that falls in from the upper left, instead of one colour all over.
+    /// A highlight like the light of a lamp above it, instead of one colour all over. `shine` moves the lamp.
     pub fn soft(gfx: &Gfx, area: (f32, f32), col: Color) -> Result<Frame> {
         let f = Frame::new(gfx, area, 0.0, col)?;
         f.light(gfx, col)?;
@@ -78,13 +81,22 @@ impl Frame {
     }
     pub fn light(&self, gfx: &Gfx, col: Color) -> Result<()> {
         let c = &gfx.compositor;
-        let b = c.CreateLinearGradientBrush()?;
-        b.SetStartPoint(v2(0.0, 0.0))?;
-        b.SetEndPoint(v2(1.0, 1.0))?;
-        for (at, k) in [(0.0, 1.3), (0.5, 0.6), (1.0, 0.15)] {
+        let b = c.CreateRadialGradientBrush()?;
+        b.SetMappingMode(CompositionMappingMode::Absolute)?;
+        for (at, k) in [(0.0, 1.5), (0.45, 0.95), (1.0, 0.45)] {
             b.ColorStops()?.Append(&c.CreateColorGradientStopWithOffsetAndColor(at, ui_color(col.alpha(col.a * k)))?)?;
         }
-        self.shape.SetFillBrush(&b)
+        self.shape.SetFillBrush(&b)?;
+        self.lamp.replace(Some(b));
+        let (x, y, reach) = self.lit.get();
+        self.shine(x, y, reach)
+    }
+    /// The light comes from there, and reaches as far as that.
+    pub fn shine(&self, x: f32, y: f32, reach: f32) -> Result<()> {
+        self.lit.set((x, y, reach));
+        let Some(b) = &*self.lamp.borrow() else { return Ok(()) };
+        b.SetEllipseCenter(v2(x, y))?;
+        b.SetEllipseRadius(v2(reach, reach))
     }
     pub fn at(&self) -> Option<Rect> {
         self.at.get()

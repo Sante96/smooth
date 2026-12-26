@@ -28,6 +28,8 @@ pub(crate) enum Said {
     /// Where the thing under the pointer is: left, top, right, bottom, in pixels of the window all this is in.
     /// Whether files would be dropped into it comes second.
     Over(Option<[i32; 4]>, bool),
+    /// The pointer moved over it, to there in that window.
+    At(POINT),
     /// A group is about to be opened or closed; then with where it begins in the list and by how much all below it moves, down if positive.
     Fold(Option<(i32, i32)>),
     /// The pointer rests on this file, there in that window; or not any more.
@@ -731,6 +733,10 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM, _: usize, 
                 }
                 if !e.on.get().is_some_and(|r| PtInRect(&r.0, p).as_bool()) {
                     e.set(h, e.item(h, p));
+                }
+                if e.on.get().is_some() {
+                    let _ = ScreenToClient(GetAncestor(h, GA_ROOT), &mut p);
+                    (e.tell)(Said::At(p));
                 }
             }
         }

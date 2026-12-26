@@ -231,6 +231,10 @@ pub fn file(name: &str) -> PathBuf {
     util::data_dir().join(name)
 }
 
+/// How long another colour needs to take over.
+pub fn recolor(m: &Motion) -> Duration {
+    m.content_in() * 4
+}
 /// Everything about how it looks: language, colours, motion.
 pub fn look(st: &mut State) -> Motion {
     let (cfg, sys) = (&st.cfg, st.look);
@@ -1105,7 +1109,7 @@ impl App {
                 if accent != st.accent || glass {
                     st.accent = accent;
                     self.look();
-                    self.restyle();
+                    self.recolor(recolor(&self.motion));
                     crate::files::tell_look(accent);
                 }
                 self.dirty |= topic::WALL;
@@ -1134,11 +1138,14 @@ impl App {
         self.st.cfg.look.glass == Glass::Wallpaper || (self.st.cfg.look.glass == Glass::Live && !util::win11())
     }
     pub fn restyle(&mut self) {
+        self.recolor(Duration::ZERO);
+    }
+    fn recolor(&mut self, time: Duration) {
         let solid = self.solid();
         let use_wall = self.wallpaper_glass();
         for s in &mut self.screens {
             let wall = self.walls.get(&s.m.id).filter(|_| use_wall);
-            let _ = s.restyle(&self.st, self.motion, solid, wall);
+            let _ = s.restyle(&self.st, self.motion, solid, wall, time);
         }
         self.dirty = topic::ALL;
     }

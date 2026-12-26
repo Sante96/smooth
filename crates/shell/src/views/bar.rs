@@ -149,10 +149,12 @@ fn on_bar(st: &State) -> impl Iterator<Item = (&smooth_core::usage::Plan, smooth
 pub fn percent(v: f32) -> String {
     format!("{}%", (v.clamp(0.0, 1.0) * 100.0).round() as u32)
 }
+/// From here on something is nearly full.
+pub const MUCH: f32 = 0.8;
 pub fn load_color(c: &Palette, v: f32) -> Color {
     if v > 0.92 {
         c.bad
-    } else if v > 0.8 {
+    } else if v > MUCH {
         c.warn
     } else {
         c.accent
@@ -160,7 +162,7 @@ pub fn load_color(c: &Palette, v: f32) -> Color {
 }
 /// The empty part next to it. That is all there is to see of a limit with nothing left, so it has to say so.
 pub fn load_track(c: &Palette, v: f32) -> Color {
-    if v > 0.8 {
+    if v > MUCH {
         load_color(c, v).alpha(0.3)
     } else {
         c.track
@@ -192,7 +194,7 @@ pub fn tones(c: &Palette) -> (Color, Color) {
 }
 /// A colour of its own, until there is a reason to warn.
 pub fn load_tone(c: &Palette, v: f32, tone: Color) -> Color {
-    if v > 0.8 {
+    if v > MUCH {
         load_color(c, v)
     } else {
         tone
@@ -365,7 +367,7 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
                 f.add(24.0, |ui, r| {
                     for (i, (_, w)) in on_bar(st).take(3).enumerate() {
                         let v = w.used / 100.0;
-                        ui.p.ring(r.cx(), r.cy(), 10.6 - 3.7 * i as f32, 2.3, cfg.shown(v), if v > 0.8 { load_color(&c, v) } else { c.dim }, load_track(&c, v));
+                        ui.p.ring(r.cx(), r.cy(), 10.6 - 3.7 * i as f32, 2.3, cfg.shown(v), if v > MUCH { load_color(&c, v) } else { c.dim }, load_track(&c, v));
                     }
                 });
                 f.x += (f.h - 24.0) / 2.0;

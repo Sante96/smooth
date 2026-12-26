@@ -21,11 +21,14 @@ those who use Smooth: what they will notice, in plain words.
   dragged into another order. The places on the left are yours: drag a folder between them to add it, drag them to sort them, and take them off with a
   right click. USB sticks come and go by themselves, network drives show how much room they have, and the recycle bin is at the bottom. Files can be
   dropped on all of these, on the path and on the tabs.
+  The space bar shows a file in large without opening it: pictures, pages, the beginning of texts. The arrow keys go on to the next one, and space,
+  Esc or a click close it.
 
 ### Better
 
-- The colour follows a live wallpaper (Wallpaper Engine and its like) within about a second. It took up to a minute before.
-- What lies under the pointer is lit softly from one corner, with a touch of your colour, instead of being covered by a plain grey.
+- The colour follows a live wallpaper (Wallpaper Engine and its like) within about a second. It took up to a minute before. The old
+  colour fades into the new one.
+- What lies under the pointer is lit by a soft light in your colour that moves along with it, instead of being covered by a plain grey.
 
 ## 0.4.1
 

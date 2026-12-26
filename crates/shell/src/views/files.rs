@@ -280,6 +280,60 @@ pub fn bubble(p: &Painter, pal: &Palette, title: &str, text: &str) {
     }
 }
 
+/// What a file looks like inside, over all of the window.
+#[derive(Default)]
+pub struct Glance {
+    pub name: String,
+    pub path: String,
+    /// What Windows says about it, in one line.
+    pub about: String,
+    pub text: Option<String>,
+    /// And whether it is only the icon.
+    pub picture: Option<(std::rc::Rc<smooth_compose::Bitmap>, bool)>,
+}
+/// `k`: pixels for one unit.
+pub fn glance(p: &Painter, pal: &Palette, g: &Glance, k: f32) {
+    let a = p.area();
+    p.fill(a, 0.0, Color::BLACK.alpha(if pal.dark { 0.55 } else { 0.35 }));
+    const FOOT: f32 = 58.0;
+    let most = a.inset((a.w * 0.06).max(12.0), 28.0);
+    let room = (most.w - 24.0, most.h - 12.0 - FOOT);
+    if room.0 < 80.0 || room.1 < 60.0 {
+        return;
+    }
+    let (w, h) = match &g.picture {
+        _ if g.text.is_some() => (room.0.min(760.0), room.1),
+        Some((_, true)) | None => (400.0f32.min(room.0), 170.0f32.min(room.1)),
+        Some((b, _)) => {
+            let (w, h) = (b.w as f32 / k, b.h as f32 / k);
+            let s = (room.0 / w).min(room.1 / h).min(1.0);
+            ((w * s).max(400.0f32.min(room.0)), h * s)
+        }
+    };
+    let card = a.center(w + 24.0, h + 12.0 + FOOT);
+    p.fill(card, 18.0, pal.solid.alpha(1.0));
+    p.stroke(card.inset(0.5, 0.5), 17.5, 1.0, pal.line);
+    let inside = rect(card.x + 12.0, card.y + 12.0, w, h);
+    if let Some(t) = &g.text {
+        // shortcut: the beginning only, it does not scroll. When somebody wants to read there, it should.
+        p.fill(inside, 10.0, pal.well);
+        let mut page = inside.inset(14.0, 10.0);
+        for l in t.lines().take((page.h / 18.0) as usize) {
+            p.text(&l.chars().take(400).collect::<String>().replace('\t', "    "), page.cut_top(18.0), Ui::style(12.5, 400, pal.text, Align::Left));
+        }
+    } else if let Some((b, icon)) = &g.picture {
+        if *icon {
+            p.image_fit(b, inside.center(112.0, 112.0), 1.0);
+        } else {
+            let s = (inside.w / b.w as f32).min(inside.h / b.h as f32).min(1.0 / k);
+            p.image(b, inside.center(b.w as f32 * s, b.h as f32 * s), 10.0, 1.0);
+        }
+    }
+    let line = |y, h| rect(card.x + 16.0, card.bottom() - FOOT + y, card.w - 32.0, h);
+    p.text(&g.name, line(9.0, 21.0), Ui::style(14.0, 600, pal.text, Align::Center));
+    p.text(&g.about, line(30.0, 18.0), Ui::style(12.0, 400, pal.dim, Align::Center));
+}
+
 /// What the list lies on where nothing shines through.
 pub fn list_color(dark: bool) -> Color {
     if dark {
@@ -372,9 +426,15 @@ pub fn home(ui: &mut Ui) {
                 let (name, path) = (called(d), format!("{}:\\", d.letter));
                 let act = FilesAct::Place(path.clone());
                 lit(ui, r, ROUND, &act);
+                // Nearly full is not to be overlooked: the whole card says so, not only the bar.
+                let v = d.room.map_or(0.0, used);
+                let (col, low) = (super::bar::load_color(&c, v), v > super::bar::MUCH);
+                if low {
+                    ui.p.fill_gradient(r, ROUND, &[(0.0, col.alpha(if col == c.bad { 0.22 } else { 0.08 })), (1.0, col.alpha(0.02))], true);
+                }
                 let sign = rect(r.x + 12.0, r.y + 13.0, 34.0, 34.0);
-                ui.p.fill(sign, 10.0, c.accent.alpha(0.16));
-                ui.p.icon(glyph(d), sign, 16.0, c.accent);
+                ui.p.fill(sign, 10.0, col.alpha(0.16));
+                ui.p.icon(glyph(d), sign, 16.0, col);
                 let t = rect(sign.right() + 10.0, r.y, r.right() - sign.right() - 20.0, r.h);
                 ui.text(&name, rect(t.x, r.y + 12.0, t.w, 19.0), 13.0, 600, c.text);
                 let detail = room(d);
@@ -574,9 +634,12 @@ fn called(d: &Drive) -> String {
 fn room(d: &Drive) -> String {
     d.room.map(|(free, total)| format!("{} {} {} {}", bytes(free), tr("free"), tr("of"), bytes(total))).unwrap_or_default()
 }
+fn used((free, total): (u64, u64)) -> f32 {
+    1.0 - free as f32 / total.max(1) as f32
+}
 /// How full it is.
 fn load(ui: &Ui, r: Rect, (free, total): (u64, u64)) {
-    let v = 1.0 - free as f32 / total.max(1) as f32;
+    let v = used((free, total));
     ui.p.fill(r, r.h / 2.0, ui.c.track);
     ui.p.fill(rect(r.x, r.y, (r.w * v).max(r.h), r.h), r.h / 2.0, super::bar::load_color(&ui.c, v));
 }

@@ -20,6 +20,7 @@ use smooth_core::i18n::tr;
 use smooth_core::{rect, store, Rect};
 use smooth_motion::Motion;
 use smooth_platform::folder::{can_paste, way_to, Folder, News, Step, Work};
+use smooth_platform::glance::{self, Inside};
 use smooth_platform::image::Pixels;
 use smooth_platform::onto::{self, Chosen, Drag, Onto};
 use smooth_platform::places::{Drive, Kind};
@@ -31,7 +32,7 @@ use std::process::{Child, Command};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering::SeqCst};
 use std::sync::mpsc::{channel, Receiver, Sender};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 use windows::core::*;
 use windows::Win32::Foundation::*;
@@ -75,6 +76,8 @@ enum Late {
     /// One of them has answered at last.
     Drive(Drive),
     Accent(Color),
+    /// What a file looks like inside, and what there is to say about it.
+    Glance(String, Option<Inside>, String),
     /// Where a path leads that was typed, or why nowhere.
     Way(String, std::result::Result<Target, String>),
 }
@@ -85,6 +88,8 @@ struct Mail {
     to: Arc<AtomicIsize>,
     /// Drives far away are being asked.
     busy: Arc<AtomicBool>,
+    /// The file that is looked into.
+    wanted: Arc<Mutex<String>>,
 }
 impl Mail {
     fn send(&self, l: Late) {
@@ -144,6 +149,18 @@ impl Mail {
             me.send(Late::Used(util::user_name(), used.often.into_iter().filter_map(one).collect(), used.files.into_iter().map(file).collect()));
         });
     }
+    /// What is in there. `px`: how large a picture may be.
+    fn glance(&self, path: String, px: i32) {
+        let me = self.clone();
+        util::thread("glance", move || {
+            // Whoever holds an arrow key passes by most of them.
+            std::thread::sleep(Duration::from_millis(40));
+            if *me.wanted.lock().unwrap() == path {
+                let (what, about) = glance::look(&path, px);
+                me.send(Late::Glance(path, what, about));
+            }
+        });
+    }
     /// What these look like. Some take seconds, so that others go on meanwhile.
     fn pictures(&self, all: Vec<String>, px: i32) {
         for i in 0..4.min(all.len()) {
@@ -197,6 +214,8 @@ struct Face {
     stage: Stage,
     /// The open menu, where it is, and the line that is lit.
     menu: Option<(FilesMenu, Rect, Option<usize>)>,
+    /// The file that is looked into, over all the rest.
+    glance: Option<view::Glance>,
     /// All of it, except for what is above the list.
     root: ContainerVisual,
     _target: DesktopWindowTarget,
@@ -277,6 +296,7 @@ impl Face {
         let stage = Stage::new(h, &gfx, st.pal.accent)?;
         Ok(Face {
             menu: None,
+            glance: None,
             home,
             homely: false,
             mail,
@@ -337,6 +357,35 @@ impl Face {
     fn line(&self) -> Option<usize> {
         let ((what, r, _), (x, y)) = (self.menu?, self.at?);
         view::menu_at(&view::lines(&self.st.files, what), r.w, x - r.x, y - r.y)
+    }
+    /// Look into this file, or into none.
+    fn look_into(&mut self, what: Option<(String, String)>) {
+        let Some((name, path)) = what else {
+            if self.glance.take().is_some() {
+                self.mail.wanted.lock().unwrap().clear();
+                let _ = self.stage.no_glance(&self.motion);
+            }
+            return;
+        };
+        if self.glance.as_ref().is_some_and(|g| g.path == path) {
+            return;
+        }
+        self.mail.wanted.lock().unwrap().clone_from(&path);
+        self.mail.glance(path.clone(), ((self.size.0.max(self.size.1) * self.scale) as i32).clamp(256, 2560));
+        let was = self.glance.take();
+        let new = was.is_none();
+        // The picture of the last one stays until this one has its own.
+        self.glance = Some(view::Glance { name, path, about: String::new(), ..was.unwrap_or_default() });
+        if new {
+            self.tip(None);
+            let _ = self.mark(None, false);
+        }
+        self.show_glance(new);
+    }
+    fn show_glance(&self, new: bool) {
+        if let Some(g) = &self.glance {
+            let _ = self.stage.glance(g, new, self.size, self.scale, &self.st.pal, &self.motion);
+        }
     }
     fn light(&mut self, hot: Option<usize>) {
         if let Some((what, _, was)) = self.menu {
@@ -410,17 +459,34 @@ impl Face {
         }
         Ok(())
     }
+    /// Another first page fades in where the old one fades out.
+    fn turn_home(&mut self, time: Duration) -> Result<()> {
+        let new = self.gfx.layer()?;
+        let all = self.root.Children()?;
+        all.InsertAbove(&new.visual, &self.home.visual)?;
+        let old = std::mem::replace(&mut self.home, new);
+        self.page()?;
+        fade(&self.home.visual, Some(0.0), 1.0, time.mul_f32(0.7), Duration::ZERO)?;
+        fade(&old.visual, None, 0.0, time, Duration::ZERO)?;
+        self.surface.page.bury(&self.root, old.visual.cast()?, time);
+        Ok(())
+    }
     /// The graphics card may have been taken away or replaced.
     fn recover(&mut self) {
         if self.gfx.recover() {
-            self.restyle(self.style.backdrop.clone());
+            self.restyle(self.style.backdrop.clone(), Duration::ZERO);
         }
     }
-    fn restyle(&mut self, b: Backdrop) {
+    /// With a `time` the old look fades into the new one.
+    fn restyle(&mut self, b: Backdrop, time: Duration) {
         if let Ok(s) = GlassStyle::new(&self.gfx, b, self.scale, 0.0) {
             self.style = s;
         }
-        let _ = self.with(|cx, s, style| s.redo(cx, style));
+        let _ = self.with(|cx, s, style| s.redo(cx, style, time));
+        if self.homely && !time.is_zero() {
+            // The first page is painted anew at once, below what is left of the old one.
+            let _ = self.turn_home(time);
+        }
         let _ = self.stage.color(self.st.pal.accent);
     }
     /// The pointer is there, in pixels of the window.
@@ -433,6 +499,9 @@ impl Face {
         if self.on != on || again && on.is_some() {
             self.on = on;
             let _ = self.with(|cx, s, _| s.page.hover(cx, on));
+        }
+        if let (Some(_), Some((x, y))) = (on, self.at) {
+            self.surface.page.shine(self.scale, x, y);
         }
     }
     fn act(&self, p: Place) -> Option<FilesAct> {
@@ -569,6 +638,8 @@ struct Win {
     anew: Cell<bool>,
     watched: Cell<bool>,
     closed: Cell<bool>,
+    /// When the last letter was typed.
+    typed: Cell<Option<Instant>>,
     /// How folders look and what they are sorted by.
     prefs: Rc<RefCell<Prefs>>,
 }
@@ -658,6 +729,7 @@ impl Win {
         {
             let mut f = self.face.borrow_mut();
             f.st.drafts.insert(Field::Find, TextBox::new(&words));
+            f.look_into(None);
             f.tip(None);
             let _ = f.mark(None, false);
         }
@@ -794,7 +866,7 @@ impl Win {
     }
     /// Said from inside the list, sometimes hundreds of times in a row.
     fn told(&self, t: &Rc<Tab>, n: News) {
-        if let (News::Over(..) | News::Tip(_), Ok(mut f)) = (&n, self.face.try_borrow_mut()) {
+        if let (News::Over(..) | News::At(_) | News::Tip(_), Ok(mut f)) = (&n, self.face.try_borrow_mut()) {
             if !Rc::ptr_eq(t, &self.tab()) {
                 return;
             }
@@ -802,6 +874,7 @@ impl Win {
             // Without these the list is only less lively.
             let _ = match n {
                 News::Over(r, goal) => f.mark(r, goal),
+                News::At([x, y]) => f.stage.shine(x as f32, y as f32, k),
                 News::Tip(t) => {
                     match t {
                         Some((title, text, [x, y])) => {
@@ -833,6 +906,31 @@ impl Win {
         for t in all.iter().filter(|t| t.spoke.take()) {
             self.hear_of(t);
         }
+        if self.face.borrow().glance.is_some() {
+            self.look_into();
+        }
+    }
+    /// Look into what is selected.
+    fn look_into(&self) {
+        let what = self.folder().filter(|_| !self.tab().home()).and_then(|f| f.chosen());
+        self.face.borrow_mut().look_into(what);
+    }
+    /// While a file is looked into all of the window is for that. Whether the message was; if not, it goes on to the list.
+    fn glancing(&self, m: &MSG) -> bool {
+        let done = match m.message {
+            WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN | WM_LBUTTONDBLCLK => true,
+            WM_MOUSEFIRST..=WM_MOUSELAST => return true,
+            WM_KEYDOWN | WM_SYSKEYDOWN => match VIRTUAL_KEY(m.wParam.0 as u16) {
+                // Held down it comes again and again.
+                VK_SPACE if m.lParam.0 >> 30 & 1 == 1 => return true,
+                VK_SPACE | VK_ESCAPE => true,
+                VK_LEFT | VK_RIGHT | VK_UP | VK_DOWN | VK_HOME | VK_END | VK_PRIOR | VK_NEXT | VK_SHIFT | VK_CONTROL | VK_MENU if m.message == WM_KEYDOWN => return false,
+                _ => false,
+            },
+            _ => return false,
+        };
+        self.face.borrow_mut().look_into(None);
+        done
     }
     fn hear_of(&self, t: &Rc<Tab>) {
         let Some(folder) = t.folder() else { return };
@@ -1093,6 +1191,19 @@ impl Win {
                     Some(o) if *o != d => *o = d,
                     _ => continue,
                 },
+                Late::Glance(path, what, about) => {
+                    if let Some(g) = f.glance.as_mut().filter(|g| g.path == path) {
+                        g.about = about.lines().map(str::trim).filter(|l| !l.is_empty()).collect::<Vec<_>>().join("   ·   ");
+                        (g.text, g.picture) = match what {
+                            Some(Inside::Text(t)) => (Some(t), None),
+                            Some(Inside::Picture(p)) => (None, Some((Bitmap::new(p.w, p.h, p.bgra), false))),
+                            Some(Inside::Icon(p)) => (None, Some((Bitmap::new(p.w, p.h, p.bgra), true))),
+                            None => (None, None),
+                        };
+                        f.show_glance(false);
+                    }
+                    continue;
+                }
                 Late::Way(text, to) => {
                     way = Some((text, to));
                     continue;
@@ -1101,7 +1212,7 @@ impl Win {
                     st.accent = a;
                     let (motion, b) = dress(self.h, st);
                     f.motion = motion;
-                    f.restyle(b);
+                    f.restyle(b, crate::app::recolor(&motion));
                 }
             }
             again = true;
@@ -1111,6 +1222,7 @@ impl Win {
         }
         drop(f);
         self.tint();
+        self.tick();
         if let Some((text, to)) = way {
             self.known(&text, to);
         }
@@ -1131,6 +1243,7 @@ impl Win {
             f.flat = flat;
             f.st.files.full = full;
             f.paint();
+            f.show_glance(false);
         }
         if let Some(f) = self.folder() {
             self.put(&f);
@@ -1142,13 +1255,14 @@ impl Win {
         let (cfg, look) = (Config::load(&file("config.toml")), util::system_look());
         {
             let mut f = self.face.borrow_mut();
-            let was = f.st.pal.dark;
+            let was = (f.st.pal.dark, f.scale);
             (f.st.cfg, f.st.look) = (cfg, look);
             f.st.accent = accent.unwrap_or(f.st.accent);
             let (motion, b) = dress(self.h, &mut f.st);
             (f.motion, f.scale) = (motion, scale(self.h, &f.st));
-            f.restyle(b);
-            if f.st.pal.dark != was {
+            let same = was == (f.st.pal.dark, f.scale);
+            f.restyle(b, if same { crate::app::recolor(&motion) } else { Duration::ZERO });
+            if f.st.pal.dark != was.0 {
                 self.anew.set(true);
             }
         }
@@ -1156,6 +1270,7 @@ impl Win {
         let time = stage::time(&self.face.borrow().motion);
         self.folders().iter().for_each(|f| f.rest(time));
         self.fit();
+        self.tick();
     }
     /// The window is about to be seen. What is on the glass fades in instead.
     fn come(&self) {
@@ -1300,6 +1415,24 @@ impl Win {
         let held = |k: VIRTUAL_KEY| unsafe { GetKeyState(k.0 as i32) } < 0;
         let k = VIRTUAL_KEY(m.wParam.0 as u16);
         let (ctrl, alt) = (held(VK_CONTROL), held(VK_MENU));
+        let inside = unsafe { IsChild(h, m.hwnd) }.as_bool();
+        if self.face.borrow().glance.is_some() {
+            if (m.hwnd == h || inside) && self.glancing(m) {
+                return true;
+            }
+        } else if m.message == WM_KEYDOWN && inside && wins::class(m.hwnd) != "Edit" && !ctrl && !alt {
+            // In the middle of a name that is typed to find a file, a space is a space.
+            if k != VK_SPACE {
+                self.typed.set((VK_0.0..=VK_Z.0).contains(&k.0).then(Instant::now));
+            } else if !held(VK_SHIFT) && self.typed.get().is_none_or(|t| t.elapsed() > Duration::from_secs(1)) {
+                if m.lParam.0 >> 30 & 1 == 0 {
+                    self.look_into();
+                }
+                if self.face.borrow().glance.is_some() {
+                    return true;
+                }
+            }
+        }
         let field = match (m.message, k) {
             (WM_KEYDOWN, VK_L) if ctrl && !alt => Some(Field::Path),
             (WM_KEYDOWN, VK_F4) if !ctrl => Some(Field::Path),
@@ -1834,7 +1967,7 @@ pub fn run(args: &[String]) {
 
 fn open_window(to: &[Target], on: usize, accent: Option<Color>) -> Result<()> {
     let (tx, late) = channel();
-    let mail = Mail { tx, to: Default::default(), busy: Default::default() };
+    let mail = Mail { tx, to: Default::default(), busy: Default::default(), wanted: Default::default() };
     mail.places();
     mail.drives();
     let cfg = Config::load(&file("config.toml"));
@@ -1879,6 +2012,7 @@ fn open_window(to: &[Target], on: usize, accent: Option<Color>) -> Result<()> {
                 anew: Default::default(),
                 watched: Default::default(),
                 closed: Default::default(),
+                typed: Default::default(),
                 prefs: Rc::new(RefCell::new(p.clone())),
             });
             WIN.set(Some(me.clone()));

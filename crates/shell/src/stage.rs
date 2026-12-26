@@ -1,5 +1,5 @@
 //! What lies above the list of files: the mark that glides, and the words for an empty folder.
-use crate::views::files::{bubble, bubble_size, nothing, Nothing};
+use crate::views::files::{self as view, bubble, bubble_size, nothing, Glance, Nothing};
 use smooth_compose::glass::fade;
 use smooth_compose::parts::Frame;
 use smooth_compose::{Gfx, Layer, Painter};
@@ -33,6 +33,8 @@ pub struct Stage {
     tipped: bool,
     /// It hangs from a button.
     menu: Layer,
+    /// A file, seen from inside. Over everything.
+    glance: Layer,
     _target: DesktopWindowTarget,
 }
 
@@ -67,7 +69,10 @@ impl Stage {
         let menu = gfx.layer()?;
         menu.visual.SetOpacity(0.0)?;
         root.Children()?.InsertAtTop(&menu.visual)?;
-        Ok(Stage { menu, tip, tipped: false, gfx: gfx.clone(), room, shape, at: rect(0.0, 0.0, 0.0, 0.0), mark, goal: false, words, said: None, _target: target })
+        let glance = gfx.layer()?;
+        glance.visual.SetOpacity(0.0)?;
+        root.Children()?.InsertAtTop(&glance.visual)?;
+        Ok(Stage { glance, menu, tip, tipped: false, gfx: gfx.clone(), room, shape, at: rect(0.0, 0.0, 0.0, 0.0), mark, goal: false, words, said: None, _target: target })
     }
     pub fn color(&self, accent: Color) -> Result<()> {
         let col = shade(accent, self.goal);
@@ -108,6 +113,10 @@ impl Stage {
         self.mark.visual.SetSize(Vector2 { X: self.at.w, Y: self.at.h })?;
         self.mark.go(rect(a - self.at.x, b - self.at.y, c - a, d - b), 6.0 * k, m.feedback(), time)
     }
+    /// The pointer is there, in pixels of the window.
+    pub fn shine(&self, x: f32, y: f32, k: f32) -> Result<()> {
+        self.mark.shine(x - self.at.x, y - self.at.y, crate::surface::REACH * k)
+    }
     /// Draw a menu there. `new` if it was not open before.
     pub fn menu(&mut self, r: Rect, new: bool, k: f32, m: &Motion, draw: impl FnOnce(&mut Painter)) -> Result<()> {
         self.menu.paint(r.w, r.h, k, draw)?;
@@ -116,6 +125,17 @@ impl Stage {
             fade(&self.menu.visual, Some(0.0), 1.0, m.content_in().mul_f32(0.6), Duration::ZERO)?;
         }
         Ok(())
+    }
+    /// Show what a file looks like inside. `new` if none was shown before.
+    pub fn glance(&self, g: &Glance, new: bool, (w, h): (f32, f32), k: f32, pal: &Palette, m: &Motion) -> Result<()> {
+        self.glance.paint(w, h, k, |p| view::glance(p, pal, g, k))?;
+        if new {
+            fade(&self.glance.visual, Some(0.0), 1.0, m.content_in(), Duration::ZERO)?;
+        }
+        Ok(())
+    }
+    pub fn no_glance(&self, m: &Motion) -> Result<()> {
+        fade(&self.glance.visual, None, 0.0, m.content_out(), Duration::ZERO)
     }
     pub fn no_menu(&mut self, m: &Motion) -> Result<()> {
         fade(&self.menu.visual, None, 0.0, m.content_out(), Duration::ZERO)

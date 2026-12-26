@@ -44,6 +44,9 @@ pub enum Place {
     Body(usize),
 }
 
+/// How far the light under the pointer reaches.
+pub const REACH: f32 = 130.0;
+
 /// The scrolled part. It is painted in strips, and only the ones near the view exist.
 struct Body {
     clip: ContainerVisual,
@@ -278,6 +281,10 @@ impl Page {
         })
     }
 
+    /// Take this out of there when its animation is over.
+    pub fn bury(&mut self, host: &ContainerVisual, v: Visual, time: Duration) {
+        self.gone.push((host.clone(), v, Instant::now() + time));
+    }
     fn drop_part(&self, v: &impl Interface) {
         if let Ok(v) = v.cast::<Visual>() {
             let _ = self.root.Children().and_then(|c| c.Remove(&v));
@@ -678,6 +685,14 @@ impl Page {
         })
     }
 
+    /// The pointer is there on the page, and so is the light of the highlight.
+    pub fn shine(&self, k: f32, x: f32, y: f32) {
+        for (f, dx, dy) in self.hover.iter().map(|f| (f, 0.0, 0.0)).chain(self.body.iter().map(|b| (&b.hover, b.area.x, b.area.y - b.scroll))) {
+            if f.at().is_some() {
+                let _ = f.shine((x - dx) * k, (y - dy) * k, REACH * k);
+            }
+        }
+    }
     pub fn hover(&mut self, cx: &Cx, p: Option<Place>) -> Result<()> {
         let k = cx.scale;
         let glow = p.and_then(|p| self.spot(p).and_then(|s| Some((p, s.r, s.glow?))));
@@ -816,7 +831,7 @@ impl Surface {
         if matches!(what, What::Menu(_)) {
             glass.over()?;
         }
-        glass.style(style, &cx.st.pal)?;
+        glass.style(style, &cx.st.pal, Duration::ZERO)?;
         glass.set_anchor(anchor.0, anchor.1)?;
         let mut s = Surface { what: what.clone(), key: views::key(cx.st, what), swapped: false, page: Page::new(cx, &glass)?, glass, old: vec![], rect: r };
         s.glass.move_to(s.shape(cx, r), None)?;
@@ -875,15 +890,38 @@ impl Surface {
         self.rect = r;
         self.glass.move_to(self.shape(cx, r), spring)
     }
-    /// Colours or sizes changed: start over, without a transition.
-    pub fn redo(&mut self, cx: &Cx, style: &GlassStyle) -> Result<()> {
-        self.glass.style(style, &cx.st.pal)?;
-        for (p, _) in self.old.drain(..) {
-            p.remove(&self.glass);
+    /// Colours or sizes changed: start over. With a `time` the old look fades into the new one.
+    pub fn redo(&mut self, cx: &Cx, style: &GlassStyle, time: Duration) -> Result<()> {
+        self.glass.style(style, &cx.st.pal, time)?;
+        if time.is_zero() {
+            for (p, _) in self.old.drain(..) {
+                p.remove(&self.glass);
+            }
         }
         let mut next = Page::new(cx, &self.glass)?;
         next.paint(cx, &self.glass, &self.what, self.rect, false)?;
-        std::mem::replace(&mut self.page, next).remove(&self.glass);
+        if let Some((b, was)) = next.body.as_mut().zip(self.page.body.as_ref()) {
+            b.go(cx, &self.what, was.scroll, None)?;
+        }
+        let mut was = std::mem::replace(&mut self.page, next);
+        if time.is_zero() {
+            was.remove(&self.glass);
+        } else {
+            for v in [&self.page.root, &self.page.above] {
+                fade(v, Some(0.0), 1.0, time.mul_f32(0.7), Duration::ZERO)?;
+            }
+            // On the bar are icons, which would be paler half way: the old ones stay until they are covered. Panels have cards that
+            // shine through, and two of them would be too bright.
+            if matches!(self.what, What::Island(_)) {
+                for v in [&was.root, &was.above] {
+                    fade(v, None, 0.0, time.mul_f32(0.3), time.mul_f32(0.7))?;
+                }
+            } else {
+                was.leave(time)?;
+            }
+            self.page.gone.append(&mut was.gone);
+            self.old.push((was, Instant::now() + time));
+        }
         Ok(())
     }
     /// A point of the overlay as a point of the page, if it is on this glass.

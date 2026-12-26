@@ -48,6 +48,8 @@ pub enum News {
     Changed,
     /// What is under the pointer: left, top, right, bottom, in pixels of our window. And whether files would be dropped into it.
     Over(Option<[i32; 4]>, bool),
+    /// The pointer moved over it, to there.
+    At([i32; 2]),
     /// Somebody chose how this folder looks, in a menu of the list or with the wheel.
     Look(Look),
     /// Or sorted it.
@@ -213,6 +215,7 @@ impl Shared {
                             match what {
                                 Said::Over(r, goal) => s.say(News::Over(r, goal)),
                                 Said::Fold(done) => s.fold(done),
+                                Said::At(p) => s.say(News::At([p.x, p.y])),
                                 Said::Rest(on) => s.rest_on(on),
                                 Said::Zoom(larger) => s.zoom(larger),
                             }
@@ -605,10 +608,14 @@ impl Shared {
         self.soon(FRESH);
         Ok(())
     }
+    /// The first of what is selected.
+    fn chosen(&self) -> Option<IShellItem> {
+        unsafe { self.view::<IFolderView2>()?.GetSelection(false).ok()?.GetItemAt(0).ok() }
+    }
     /// The list hears of what is new a little later.
     fn name_it(&self) {
         let Some((p, tries)) = self.fresh.take() else { return };
-        let chosen = || unsafe { self.view::<IFolderView2>()?.GetSelection(false).ok()?.GetItemAt(0).ok() }.map(|i| path(&i));
+        let chosen = || self.chosen().map(|i| path(&i));
         if let Some(i) = parse(p.as_ref()) {
             self.select(&i);
         }
@@ -848,6 +855,10 @@ impl Folder {
         }
         v.reverse();
         v
+    }
+    /// The first of what is selected: its name, and what Windows can find it by.
+    pub fn chosen(&self) -> Option<(String, String)> {
+        self.s.chosen().map(|i| (name(&i, SIGDN_NORMALDISPLAY), path(&i)))
     }
     /// How many things there are, and how many of them are selected.
     pub fn counts(&self) -> (u32, u32) {

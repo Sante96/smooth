@@ -218,6 +218,18 @@ impl App {
 
     /// The pointer is at a point of screen `n`, or has left it.
     pub fn point(&mut self, n: usize, at: Option<(f32, f32)>) {
+        self.point_at(n, at);
+        self.shine();
+    }
+    /// The light of what is under the pointer is where the pointer is.
+    fn shine(&self) {
+        let (Some((_, slot, _)), Some((w, x, y))) = (self.hover, self.pointer) else { return };
+        let Some(s) = self.index(w).map(|n| &self.screens[n]) else { return };
+        if let Some((f, (x, y))) = s.surface(slot).and_then(|f| Some((f, f.local(x, y)?))) {
+            f.page.shine(s.scale, x, y);
+        }
+    }
+    fn point_at(&mut self, n: usize, at: Option<(f32, f32)>) {
         let win = self.screens[n].input;
         let hit = at.and_then(|(x, y)| self.screens[n].hit(&self.st, x, y)).map(|(s, p)| (win, s, p));
         self.pointer = at.map(|(x, y)| (win, x, y));
@@ -920,6 +932,7 @@ impl App {
                 if hit == over {
                     if let Some((_, slot, place)) = over {
                         let _ = self.screens[n].with(&self.st, self.motion, slot, |cx, s| s.page.hover(cx, place));
+                        self.shine();
                     }
                 } else {
                     self.point(n, Some((x, y)));

@@ -10,6 +10,7 @@ pub mod clipboard;
 pub mod files;
 mod find;
 pub mod folder;
+pub mod glance;
 pub mod image;
 pub mod keys;
 mod marks;
