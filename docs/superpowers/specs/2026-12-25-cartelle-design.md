@@ -214,7 +214,7 @@ Non si può sostituire:
 - la richiesta di diritti di amministratore e l'avviso di SmartScreen;
 - ciò che chiede Esplora file stesso, per esempio premendo Canc sul desktop o nelle sue finestre.
 
-Prossima versione (chiesto il 26/12/2026):
+Nella 0.5.2 (chiesto il 26/12/2026):
 - le finestre «Apri» e «Salva con nome» degli altri programmi. Entrare in quei programmi resta escluso; la strada da provare è da fuori: la finestra
   di Windows resta invisibile, al suo posto c'è la nostra, e la scelta viene scritta nella sua prima di premere il suo pulsante. Prima di tutto una prova,
   perché quella vecchia non deve lampeggiare. Quella di Windows resta visibile quando ha dentro qualcosa che non capiamo (campi aggiunti dal programma),
