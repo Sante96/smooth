@@ -29,7 +29,7 @@ pub fn draw(ui: &mut Ui) {
     for (glyph, label, keys, act) in [
         (g::BACK, tr("Back"), "Alt+\u{2190}", FilesAct::Back),
         (g::FORWARD, tr("Forward"), "Alt+\u{2192}", FilesAct::Forward),
-        (g::UP, tr("One folder up"), "Alt+\u{2191}", FilesAct::Up),
+        (g::ABOVE, tr("One folder up"), "Alt+\u{2191}", FilesAct::Up),
         (g::REFRESH, tr("Reload"), "F5", FilesAct::Reload),
     ] {
         let r = rect(x, p.bar.y, 34.0, p.bar.h);

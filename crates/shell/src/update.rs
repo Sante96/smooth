@@ -109,7 +109,7 @@ fn replace(exe: &Path, bytes: &[u8], r: &Release, trial: bool) -> Result<(), Str
         let _ = std::fs::remove_file(&new);
         return Err(tr("The new version does not start on this computer").into());
     }
-    swap(exe)?;
+    swap(exe, Duration::from_secs(30))?;
     let mut c = Command::new(&old);
     c.args(["--handover", &std::process::id().to_string(), &r.version.to_string()]).args(trial.then_some("--try"));
     c.creation_flags(CREATE_NEW_PROCESS_GROUP.0 | DETACHED_PROCESS.0).spawn().map(drop).map_err(|e| {
@@ -119,16 +119,24 @@ fn replace(exe: &Path, bytes: &[u8], r: &Release, trial: bool) -> Result<(), Str
     })
 }
 /// Put the new file in the place of this one, which is kept.
-fn swap(exe: &Path) -> Result<(), String> {
+fn swap(exe: &Path, wait: Duration) -> Result<(), String> {
     let (new, old) = (new(exe), old(exe));
     // A window for folders that runs from it is at work until its files are copied.
-    if std::fs::remove_file(&old).is_err() && old.exists() {
+    make_room(&old, wait);
+    if old.exists() {
         let _ = std::fs::remove_file(&new);
         return Err(tr("Files are still being copied. Try again when that is done.").into());
     }
     // Windows lets a program that is running be renamed, but not overwritten.
     let swapped = std::fs::rename(exe, &old).and_then(|_| std::fs::rename(&new, exe).inspect_err(|_| drop(std::fs::rename(&old, exe))));
     swapped.map_err(|e| format!("{} {e}", tr("Smooth cannot change its own file:")))
+}
+/// Right after an update the program before it still watches over this one, and Windows keeps the file of whatever is running.
+fn make_room(old: &Path, time: Duration) {
+    let since = Instant::now();
+    while std::fs::remove_file(old).is_err() && old.exists() && since.elapsed() < time {
+        std::thread::sleep(Duration::from_millis(200));
+    }
 }
 /// What a program answers to `--version`, if it does so within a moment.
 fn says(exe: &Path) -> Option<String> {
@@ -210,13 +218,30 @@ mod tests {
         std::fs::write(&exe, "the one before").unwrap();
         std::fs::write(old(&exe), "older still").unwrap();
         let held = std::fs::OpenOptions::new().read(true).share_mode(0).open(old(&exe)).unwrap();
-        assert_eq!(swap(&exe), Err(tr("Files are still being copied. Try again when that is done.").into()));
+        assert_eq!(swap(&exe, Duration::ZERO), Err(tr("Files are still being copied. Try again when that is done.").into()));
         assert_eq!(std::fs::read_to_string(&exe).unwrap(), "the one before");
         drop(held);
         std::fs::write(new(&exe), "the new one").unwrap();
-        assert_eq!(swap(&exe), Ok(()));
+        assert_eq!(swap(&exe, Duration::ZERO), Ok(()));
         assert_eq!([&exe, &old(&exe)].map(|f| std::fs::read_to_string(f).unwrap()), ["the new one", "the one before"]);
         std::fs::remove_dir_all(dir).unwrap();
+    }
+    /// Two updates in a row: the second one waits for the watch of the first to end.
+    #[test]
+    fn waits_for_a_file_in_use() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let old = std::env::temp_dir().join(format!("smooth-room-{}.exe", std::process::id()));
+        std::fs::write(&old, "the one before").unwrap();
+        let held = std::fs::OpenOptions::new().read(true).share_mode(0).open(&old).unwrap();
+        make_room(&old, Duration::from_millis(100));
+        assert!(old.exists());
+        let t = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(300));
+            drop(held);
+        });
+        make_room(&old, Duration::from_secs(20));
+        assert!(!old.exists());
+        t.join().unwrap();
     }
     /// Something that is not the program must leave the running one alone.
     #[test]
