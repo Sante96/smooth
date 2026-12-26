@@ -18,6 +18,7 @@ pub mod notify;
 pub mod places;
 pub mod power;
 pub mod privacy;
+mod rubber;
 mod scrollbar;
 pub mod sqlite;
 pub mod stats;

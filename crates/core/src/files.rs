@@ -71,20 +71,61 @@ pub fn status(items: u32, selected: u32) -> String {
     format!("{all}, {some}")
 }
 
-/// What the window remembers. `place` is x, y, width, height.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct Prefs {
-    pub details: bool,
-    pub icon: u32,
-    pub place: Option<[i32; 4]>,
-    pub full: bool,
+/// How the files of a folder are laid out.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub enum Look {
+    /// Pictures of this size, with the name below.
+    Icons(u32),
+    /// Small pictures beside the names, in rows or in columns.
+    Small,
+    List,
+    Details,
+    Tiles,
+    Content,
+}
+impl Default for Look {
+    fn default() -> Self {
+        Look::Icons(80)
+    }
+}
+impl Look {
+    /// The next one with Ctrl and the wheel, in the order that Windows has.
+    pub fn step(self, larger: bool) -> Look {
+        const ALL: [Look; 5] = [Look::Content, Look::Tiles, Look::Details, Look::List, Look::Small];
+        const SIZES: [u32; 7] = [48, 64, 80, 96, 128, 192, 256];
+        match (self, ALL.iter().position(|l| *l == self)) {
+            (Look::Icons(n), _) if larger => Look::Icons(SIZES.into_iter().find(|s| *s > n).unwrap_or(n)),
+            (Look::Icons(n), _) => SIZES.into_iter().rev().find(|s| *s < n).map_or(Look::Small, Look::Icons),
+            (_, Some(i)) if larger => ALL.get(i + 1).copied().unwrap_or(Look::Icons(SIZES[0])),
+            (_, i) => ALL[i.unwrap_or(0).saturating_sub(1)],
+        }
+    }
+}
+/// The folders that do not look the usual way, the last one changed at the end.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct Looks(Vec<(String, Look)>);
+impl Looks {
+    pub fn of(&self, path: &str) -> Look {
+        self.0.iter().find(|l| l.0.eq_ignore_ascii_case(path)).map_or(Look::default(), |l| l.1)
+    }
+    pub fn set(&mut self, path: &str, look: Look) {
+        self.0.retain(|l| !l.0.eq_ignore_ascii_case(path));
+        if look != Look::default() {
+            self.0.push((path.into(), look));
+        }
+        let old = self.0.len().saturating_sub(500);
+        self.0.drain(..old);
+    }
 }
 
-impl Default for Prefs {
-    fn default() -> Self {
-        Prefs { details: false, icon: 80, place: None, full: false }
-    }
+/// What the window remembers. `place` is x, y, width, height.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Prefs {
+    pub looks: Looks,
+    pub place: Option<[i32; 4]>,
+    pub full: bool,
 }
 
 /// Where the window opens. `screens` are x, y, width, height, and `here` is the one in use.
@@ -162,5 +203,29 @@ mod tests {
         set(Tongue::It);
         assert_eq!((status(16, 2), status(1, 1)), ("16 elementi, 2 selezionati".into(), "1 elemento, 1 selezionato".into()));
         set(Tongue::En);
+    }
+    #[test]
+    fn the_wheel_goes_through_all_looks_and_back() {
+        let go = |larger| std::iter::successors(Some(if larger { Look::Content } else { Look::Icons(256) }), move |l: &Look| Some(l.step(larger)).filter(|n| n != l)).collect::<Vec<_>>();
+        let (up, mut down) = (go(true), go(false));
+        down.reverse();
+        assert_eq!((up.len(), up[0], up[5], up[11]), (12, Look::Content, Look::Icons(48), Look::Icons(256)));
+        assert_eq!(up, down);
+        // A size that Windows chose.
+        assert_eq!((Look::Icons(100).step(true), Look::Icons(100).step(false)), (Look::Icons(128), Look::Icons(96)));
+    }
+    #[test]
+    fn a_folder_keeps_its_look() {
+        // The way it was written before every folder had its own.
+        let mut p: Prefs = serde_json::from_str(r#"{"details": true, "icon": 80, "full": true}"#).unwrap();
+        assert_eq!((p.looks.of(r"C:\A"), p.full), (Look::Icons(80), true));
+        p.looks.set(r"C:\A", Look::Details);
+        p.looks.set(r"C:\B", Look::Icons(48));
+        let mut p: Prefs = serde_json::from_str(&serde_json::to_string(&p).unwrap()).unwrap();
+        assert_eq!((p.looks.of(r"c:\a"), p.looks.of(r"C:\B"), p.looks.of(r"C:\C")), (Look::Details, Look::Icons(48), Look::default()));
+        p.looks.set(r"C:\a", Look::default());
+        assert_eq!(p.looks.0.len(), 1);
+        (0..600).for_each(|n| p.looks.set(&n.to_string(), Look::List));
+        assert_eq!((p.looks.0.len(), p.looks.of("599")), (500, Look::List));
     }
 }

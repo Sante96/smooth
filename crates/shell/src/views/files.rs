@@ -1,9 +1,9 @@
 //! The window for folders, except for the list itself: that is a window of Windows, on top of its card.
 use crate::state::*;
 use crate::ui::*;
-use smooth_compose::{Align, Painter};
+use smooth_compose::{Align, Painter, TextStyle};
 use smooth_core::color::{rgb, Color, Palette};
-use smooth_core::files::{first_shown, parts, status};
+use smooth_core::files::{first_shown, parts, status, Look};
 use smooth_core::i18n::tr;
 use smooth_core::rect;
 
@@ -22,10 +22,12 @@ pub fn draw(ui: &mut Ui) {
     ui.p.fill(p.card, ROUND, if !f.solid { light } else { list_color(c.dark) });
 
     let mut x = a.x + 12.0;
-    for (glyph, label, act) in [(g::BACK, tr("Back"), FilesAct::Back), (g::FORWARD, tr("Forward"), FilesAct::Forward), (g::UP, tr("One folder up"), FilesAct::Up)] {
+    for (glyph, label, keys, act) in
+        [(g::BACK, tr("Back"), "Alt+\u{2190}", FilesAct::Back), (g::FORWARD, tr("Forward"), "Alt+\u{2192}", FilesAct::Forward), (g::UP, tr("One folder up"), "Alt+\u{2191}", FilesAct::Up)]
+    {
         let r = rect(x, 12.0, 34.0, 32.0);
         ui.p.icon(glyph, r, 13.0, c.text);
-        ui.spot(r, label, 10.0, Act::Files(act));
+        ui.spot(r, label, 10.0, Act::Files(act)).tip = Some(format!("{label}\n{keys}"));
         x += 36.0;
     }
     let mut x = p.card.x.max(x + 8.0);
@@ -36,7 +38,7 @@ pub fn draw(ui: &mut Ui) {
     for (i, (glyph, label, act)) in [(g::MINIMISE, tr("Minimise"), FilesAct::Min), (max.0, max.1, FilesAct::Max), (g::LEAVE, tr("Close"), FilesAct::Close)].into_iter().enumerate() {
         let r = rect(end + i as f32 * 38.0, 12.0, 36.0, 32.0);
         ui.p.icon(glyph, r, 10.0, c.text);
-        ui.spot(r, label, 10.0, Act::Files(act));
+        ui.spot(r, label, 10.0, Act::Files(act)).tip = Some(label.into());
     }
 
     if let Some(side) = p.side {
@@ -45,15 +47,17 @@ pub fn draw(ui: &mut Ui) {
     }
 
     let foot = rect(p.card.x + 8.0, p.card.bottom() + 3.0, p.card.w - 8.0, 30.0);
-    let views = [(g::TILES, tr("Icons"), false), (g::LIST, tr("Details"), true)];
-    for (i, (glyph, label, details)) in views.into_iter().enumerate() {
+    let views = [(g::TILES, tr("Icons"), Look::default()), (g::LIST, tr("Details"), Look::Details)];
+    for (i, (glyph, label, look)) in views.into_iter().enumerate() {
         let r = rect(foot.right() - 72.0 + i as f32 * 37.0, foot.y + 1.0, 35.0, 28.0);
-        let on = f.details == details;
+        // The size of the icons does not matter.
+        let on = std::mem::discriminant(&f.look) == std::mem::discriminant(&look);
         if on {
             ui.p.fill(r, 9.0, c.track);
         }
         ui.p.icon(glyph, r, 13.0, c.text);
-        ui.spot(r, label, 9.0, Act::Files(FilesAct::Details(details))).role = Role::Radio(on);
+        let s = ui.spot(r, label, 9.0, Act::Files(FilesAct::Look(look)));
+        (s.role, s.tip) = (Role::Radio(on), Some(format!("{label}\n{}", tr("Ctrl and the wheel change the view"))));
     }
     let label = tr("Open in File Explorer");
     let w = ui.p.measure(label, 12.0, 400).ceil() + 38.0;
@@ -75,6 +79,28 @@ pub fn nothing(p: &Painter, pal: &Palette, hint: bool) {
     line(tr("Nothing here yet"), y + 90.0, 24.0, 16.0, 600, pal.text);
     if hint {
         line(tr("Drop files here, or paste them with Ctrl+V"), y + 115.0, 20.0, 12.5, 400, pal.dim);
+    }
+}
+
+/// The size of a bubble with a name and what there is to say about it. The rest of the drawing is `bubble`.
+pub fn bubble_size(sh: &smooth_compose::painter::Shared, title: &str, text: &str) -> (f32, f32) {
+    let (w, h) = sh.measure(title, 12.5, 600, Some(BUBBLE));
+    let one = sh.measure(title, 12.5, 600, None).0;
+    let lines = text.lines().map(|l| sh.measure(l, 12.0, 400, None).0).fold(0.0, f32::max);
+    let rows = text.lines().count() as f32;
+    (w.max(one.min(BUBBLE)).max(lines.min(BUBBLE)).ceil() + 25.0, h.ceil() + rows * 17.0 + if rows > 0.0 { 3.0 } else { 0.0 } + 15.0)
+}
+/// How wide its text may be.
+const BUBBLE: f32 = 340.0;
+pub fn bubble(p: &Painter, pal: &Palette, title: &str, text: &str) {
+    let a = p.area();
+    p.fill(a, 10.0, pal.solid.alpha(1.0));
+    p.stroke(a.inset(0.5, 0.5), 9.5, 1.0, pal.line);
+    let mut a = a.inset(12.0, 7.0);
+    let mut foot = a.cut_bottom(text.lines().count() as f32 * 17.0);
+    p.text(title, a, TextStyle { wrap: true, ..Ui::style(12.5, 600, pal.text, Align::Left) });
+    for l in text.lines() {
+        p.text(l, foot.cut_top(17.0), Ui::style(12.0, 400, pal.dim, Align::Left));
     }
 }
 
@@ -190,8 +216,8 @@ mod tests {
             count(|a| matches!(a, FilesAct::Back)),
             count(|a| matches!(a, FilesAct::Forward)),
             count(|a| matches!(a, FilesAct::Up)),
-            count(|a| matches!(a, FilesAct::Details(true))),
-            count(|a| matches!(a, FilesAct::Details(false))),
+            count(|a| matches!(a, FilesAct::Look(Look::Details))),
+            count(|a| matches!(a, FilesAct::Look(Look::Icons(_)))),
             count(|a| matches!(a, FilesAct::Explorer)),
             count(|a| matches!(a, FilesAct::Min)),
             count(|a| matches!(a, FilesAct::Max)),

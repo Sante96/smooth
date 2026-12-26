@@ -498,3 +498,4 @@ Files are still being copied. Try again when that is done. = Trwa jeszcze kopiow
 Your folders, the way Smooth looks = Twoje foldery w stylu Smooth
 Nothing here yet = Jeszcze nic tu nie ma
 Drop files here, or paste them with Ctrl+V = Upuść tu pliki albo wklej je przez Ctrl+V
+Ctrl and the wheel change the view = Ctrl i kółko myszy zmieniają widok

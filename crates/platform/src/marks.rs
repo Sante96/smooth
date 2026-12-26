@@ -1,5 +1,6 @@
 //! The marks in a list of Windows, drawn by us: what is selected is painted into the list itself, so that it scrolls with the files;
 //! what lies under the pointer, or under files that are dragged, is only told, for a mark that glides. Where the files are, the list says to screen readers, and to us.
+use crate::rubber::{frame, pieces, Band};
 use crate::subclass::*;
 use crate::titles;
 use smooth_core::color::Color;
@@ -11,6 +12,7 @@ use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::Com::{IDataObject, IDispatch, IServiceProvider};
 use windows::Win32::System::Ole::*;
 use windows::Win32::System::SystemServices::*;
+use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::System::Variant::*;
 use windows::Win32::UI::Accessibility::*;
 use windows::Win32::UI::Controls::*;
@@ -19,12 +21,17 @@ use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::Shell::{BHID_SFUIObject, IFolderView2, IShellItem, SIGDN_NORMALDISPLAY};
 use windows::Win32::UI::WindowsAndMessaging::*;
 
-/// Where the thing under the pointer is: left, top, right, bottom, in pixels of the window all this is in.
-/// Whether files would be dropped into it comes second.
-pub(crate) type Tell = Box<dyn Fn(Option<[i32; 4]>, bool)>;
-
-/// A group is about to be opened or closed; then with where it begins in the list and by how much all below it moves, down if positive.
-pub(crate) type Fold = Box<dyn Fn(Option<(i32, i32)>)>;
+pub(crate) enum Said {
+    /// Where the thing under the pointer is: left, top, right, bottom, in pixels of the window all this is in.
+    /// Whether files would be dropped into it comes second.
+    Over(Option<[i32; 4]>, bool),
+    /// A group is about to be opened or closed; then with where it begins in the list and by how much all below it moves, down if positive.
+    Fold(Option<(i32, i32)>),
+    /// The pointer rests on this file, there in that window; or not any more.
+    Rest(Option<(IShellItem, POINT)>),
+    /// The wheel was turned with Ctrl. Whether things are to become larger.
+    Zoom(bool),
+}
 
 /// What can be marked.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -41,8 +48,7 @@ pub(crate) enum Mark {
 struct Eye {
     dark: bool,
     accent: Rc<Cell<Color>>,
-    tell: Tell,
-    folds: Fold,
+    tell: Box<dyn Fn(Said)>,
     view: Option<IFolderView2>,
     list: OnceCell<IAccessible>,
     /// The one under the pointer, on the screen.
@@ -56,11 +62,19 @@ struct Eye {
     tracked: Cell<bool>,
     /// There may be scroll bars that are not ours yet.
     bars: Cell<bool>,
+    /// The pointer when it was last heard of, in the list.
+    at: Cell<POINT>,
+    /// Something was said about the file it rests on.
+    told: Cell<bool>,
+    /// What the wheel was turned by with Ctrl and is not used up.
+    turned: Cell<i32>,
+    band: Band,
 }
 const LOOK: usize = 0x5303;
+const REST: usize = 0x5304;
 
 /// Mark the files of this list. Doing it twice changes nothing.
-pub(crate) fn watch(h: HWND, dark: bool, accent: Rc<Cell<Color>>, view: Option<IFolderView2>, tell: Tell, folds: Fold) {
+pub(crate) fn watch(h: HWND, dark: bool, accent: Rc<Cell<Color>>, view: Option<IFolderView2>, tell: Box<dyn Fn(Said)>) {
     unsafe {
         if subclass_get(h, Some(proc), 1, std::ptr::null_mut()).as_bool() {
             return;
@@ -69,7 +83,6 @@ pub(crate) fn watch(h: HWND, dark: bool, accent: Rc<Cell<Color>>, view: Option<I
             dark,
             accent,
             tell,
-            folds,
             view,
             list: OnceCell::new(),
             on: Cell::new(None),
@@ -78,6 +91,10 @@ pub(crate) fn watch(h: HWND, dark: bool, accent: Rc<Cell<Color>>, view: Option<I
             drops: Cell::new(false),
             tracked: Cell::new(false),
             bars: Cell::new(false),
+            at: Default::default(),
+            told: Cell::new(false),
+            turned: Cell::new(0),
+            band: Default::default(),
         };
         let p = Rc::into_raw(Rc::new(e));
         if !subclass_set(h, Some(proc), 1, p as usize).as_bool() {
@@ -136,7 +153,7 @@ fn cover(x: f32, y: f32, w: f32, h: f32, round: f32) -> f32 {
     (0.5 + round - a.max(b).min(0.0) - a.max(0.0).hypot(b.max(0.0))).clamp(0.0, 1.0)
 }
 /// Change this part of a picture, pixel by pixel.
-unsafe fn retouch(dc: HDC, [x, y, w, h]: [i32; 4], f: impl FnOnce(HDC, &mut [u32])) {
+pub(crate) unsafe fn retouch(dc: HDC, [x, y, w, h]: [i32; 4], f: impl FnOnce(HDC, &mut [u32])) {
     if w <= 0 || h <= 0 {
         return;
     }
@@ -157,11 +174,11 @@ unsafe fn retouch(dc: HDC, [x, y, w, h]: [i32; 4], f: impl FnOnce(HDC, &mut [u32
 }
 /// Lay a box in this colour behind what is there. A dark list has no alpha between its files, so their pictures keep their colours.
 /// A light one is a white sheet all over, and there the box lies on top.
-unsafe fn blend(dc: HDC, at: [i32; 4], round: f32, c: Color, dark: bool) {
+pub(crate) unsafe fn blend(dc: HDC, at: [i32; 4], round: f32, c: Color, dark: bool) {
     let (w, h) = (at[2], at[3]);
     retouch(dc, at, |_, bits| {
         for (i, p) in bits.iter_mut().enumerate() {
-            let a = 0.32 * cover((i as i32 % w) as f32 + 0.5, (i as i32 / w) as f32 + 0.5, w as f32, h as f32, round);
+            let a = c.a * cover((i as i32 % w) as f32 + 0.5, (i as i32 / w) as f32 + 0.5, w as f32, h as f32, round);
             let was = p.to_le_bytes().map(|v| v as f32);
             let new = [c.b, c.g, c.r, 1.0].map(|v| v * a * 255.0);
             let (keep, add) = if dark { (1.0, 1.0 - was[3] / 255.0) } else { (1.0 - a, 1.0) };
@@ -190,32 +207,43 @@ pub(crate) fn strip(dc: HDC, r: RECT, dark: bool, f: impl FnOnce(&Ink)) {
         });
     }
 }
+unsafe fn face(name: PCWSTR, size: f32, weight: i32) -> HFONT {
+    CreateFontW(-size.round() as i32, 0, 0, 0, weight, 0, 0, 0, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_NATURAL_QUALITY, 0, name)
+}
 impl Ink {
-    /// One line of text. Where it ends, or how wide it is from the left of `r` if it stands on the right.
-    pub fn text(&self, s: &str, r: RECT, size: f32, bold: bool, right: bool, c: Color) -> i32 {
+    /// One line of text.
+    pub fn text(&self, s: &str, r: RECT, size: f32, bold: bool, right: bool, c: Color) {
         let side = if right { DT_RIGHT } else { DT_LEFT };
-        self.write(s, r, (w!("Segoe UI"), size, if bold { 600 } else { 400 }), side, c)
+        self.write(s, r, (w!("Segoe UI"), size, if bold { 600 } else { 400 }), side, c);
+    }
+    /// How much room this takes.
+    pub fn wide(&self, s: &str, size: f32, bold: bool) -> i32 {
+        unsafe {
+            let font = face(w!("Segoe UI"), size, if bold { 600 } else { 400 });
+            let old = SelectObject(self.dc, font.into());
+            let mut z = SIZE::default();
+            let _ = GetTextExtentPoint32W(self.dc, &s.encode_utf16().collect::<Vec<u16>>(), &mut z);
+            SelectObject(self.dc, old);
+            let _ = DeleteObject(font.into());
+            z.cx
+        }
     }
     pub fn icon(&self, s: &str, r: RECT, size: f32, c: Color) {
         self.write(s, r, (w!("Segoe MDL2 Assets"), size, 400), DT_CENTER, c);
     }
-    fn write(&self, s: &str, mut r: RECT, (font, size, weight): (PCWSTR, f32, i32), side: DRAW_TEXT_FORMAT, c: Color) -> i32 {
+    fn write(&self, s: &str, mut r: RECT, (font, size, weight): (PCWSTR, f32, i32), side: DRAW_TEXT_FORMAT, c: Color) {
         if r.right <= r.left || s.is_empty() {
-            return r.left;
+            return;
         }
         unsafe {
-            let font = CreateFontW(-size.round() as i32, 0, 0, 0, weight, 0, 0, 0, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_NATURAL_QUALITY, 0, font);
+            let font = face(font, size, weight);
             let old = SelectObject(self.dc, font.into());
             let words: Vec<u16> = s.encode_utf16().collect();
-            let mut z = SIZE::default();
-            let _ = GetTextExtentPoint32W(self.dc, &words, &mut z);
             let color = COLORREF(u32::from_le_bytes([c.r, c.g, c.b, 0.0].map(|v| (v * 255.0).round() as u8)));
             let o = DTTOPTS { dwSize: size_of::<DTTOPTS>() as u32, dwFlags: DTT_COMPOSITED | DTT_TEXTCOLOR, crText: color, ..Default::default() };
-            let (left, wide) = (r.left, r.right - r.left);
             let _ = DrawThemeTextEx(self.theme, self.dc, 0, 0, &words, side | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS, &mut r, Some(&o));
             SelectObject(self.dc, old);
             let _ = DeleteObject(font.into());
-            left + z.cx.min(wide)
         }
     }
 }
@@ -278,7 +306,7 @@ impl Eye {
         if self.dragged.get() {
             let n = index(&a)?;
             if self.takes.get().0 != n {
-                self.takes.set((n, self.takes(n, &name(&a))));
+                self.takes.set((n, self.takes(&a)));
             }
             if !self.takes.get().1 {
                 return None;
@@ -291,16 +319,45 @@ impl Eye {
         Some((r, m))
     }
     /// Windows says of every file that it does, but only some have something to do it with.
-    fn takes(&self, n: i32, name: &str) -> bool {
-        let Some(i) = self.view.as_ref().and_then(|v| unsafe { v.GetItem::<IShellItem>(n) }.ok()) else { return false };
+    fn takes(&self, a: &IAccessible) -> bool {
+        self.file(a).is_some_and(|i| unsafe { i.BindToHandler::<_, IDropTarget>(None, &BHID_SFUIObject) }.is_ok())
+    }
+    fn file(&self, a: &IAccessible) -> Option<IShellItem> {
+        let i: IShellItem = unsafe { self.view.as_ref()?.GetItem(index(a)?) }.ok()?;
         // The number is not documented to be the one of the view.
-        let known = unsafe { i.GetDisplayName(SIGDN_NORMALDISPLAY) }.map(crate::util::take).is_ok_and(|n| n == name);
-        known && unsafe { i.BindToHandler::<_, IDropTarget>(None, &BHID_SFUIObject) }.is_ok()
+        let known = unsafe { i.GetDisplayName(SIGDN_NORMALDISPLAY) }.map(crate::util::take).is_ok_and(|n| n == name(a));
+        known.then_some(i)
+    }
+    /// The pointer has rested on a file for a while.
+    fn rest(&self, h: HWND) {
+        let mut p = self.at.get();
+        let _ = unsafe { ClientToScreen(h, &mut p) };
+        let Some((a, _)) = self.find(h, p, |a, _| role(a) == ROLE_SYSTEM_LISTITEM) else { return };
+        if let Some(i) = self.file(&a) {
+            let _ = unsafe { ScreenToClient(GetAncestor(h, GA_ROOT), &mut p) };
+            self.told.set(true);
+            (self.tell)(Said::Rest(Some((i, p))));
+        }
+    }
+    /// Say no more about it.
+    fn hush(&self, h: HWND) {
+        let _ = unsafe { KillTimer(Some(h), REST) };
+        if self.told.take() {
+            (self.tell)(Said::Rest(None));
+        }
     }
     fn set(&self, h: HWND, r: Option<(RECT, Mark)>) {
         let was = self.on.replace(r);
         if was == r {
             return;
+        }
+        self.hush(h);
+        if r.is_some_and(|r| r.1 == Mark::File) {
+            unsafe {
+                // Those of Windows look different, and would come as well.
+                let _ = EnumThreadWindows(GetCurrentThreadId(), Some(quiet), LPARAM(0));
+                SetTimer(Some(h), REST, 550, None);
+            }
         }
         let here = |r: RECT, to: HWND| {
             let mut p = [POINT { x: r.left, y: r.top }, POINT { x: r.right, y: r.bottom }];
@@ -312,7 +369,7 @@ impl Eye {
             let [left, top, right, bottom] = here(r, h);
             let _ = unsafe { InvalidateRect(Some(h), Some(&RECT { left, top, right, bottom }), false) };
         }
-        (self.tell)(r.map(|r| here(r.0, unsafe { GetAncestor(h, GA_ROOT) })), r.is_some_and(|r| r.1 == Mark::Goal));
+        (self.tell)(Said::Over(r.map(|r| here(r.0, unsafe { GetAncestor(h, GA_ROOT) })), r.is_some_and(|r| r.1 == Mark::Goal)));
     }
     /// Open or close the group whose name is there.
     fn fold(&self, h: HWND, p: POINT) -> bool {
@@ -320,13 +377,13 @@ impl Eye {
         let Some((a, _)) = self.find(h, p, |a, _| role(a) == ROLE_SYSTEM_GROUPING) else { return false };
         let ends = || Some((place(&a)?, place(&up(&a)?)?.bottom));
         let was = ends();
-        (self.folds)(None);
+        (self.tell)(Said::Fold(None));
         let done = unsafe { a.accDoDefaultAction(&VARIANT::from(CHILDID_SELF as i32)) }.is_ok();
         let mut z = RECT::default();
         let _ = unsafe { GetWindowRect(h, &mut z) };
         // If the list had to scroll as well, there is no simple way from one to the other.
         let by = was.zip(ends()).filter(|(a, b)| a.0 == b.0).map_or((0, 0), |(a, b)| (a.0.bottom - z.top, b.1 - a.1));
-        (self.folds)(Some(by));
+        (self.tell)(Said::Fold(Some(by)));
         done
     }
     fn list(&self, h: HWND, z: &RECT) -> Option<&IAccessible> {
@@ -338,16 +395,20 @@ impl Eye {
         self.list.get()
     }
     /// Paint what is selected and the names, where the list has just painted.
-    fn paint(&self, h: HWND, dc: HDC, fresh: &RECT) -> Option<()> {
+    fn paint(&self, h: HWND, dc: HDC, fresh: &RECT, parts: &[RECT]) -> Option<()> {
         unsafe {
+            let band = self.band.lift(h, dc, self.at.get(), parts, self.dark);
             let mut z = RECT::default();
             GetWindowRect(h, &mut z).ok()?;
             let list = self.list(h, &z)?;
             let k = scale(h);
             for r in selected(&list.accSelection().unwrap_or_default()).iter().filter_map(place).filter(|r| r.bottom > z.top && r.top < z.bottom) {
-                blend(dc, [r.left - z.left, r.top - z.top, r.right - r.left, r.bottom - r.top], 6.0 * k, self.accent.get(), self.dark);
+                blend(dc, [r.left - z.left, r.top - z.top, r.right - r.left, r.bottom - r.top], 6.0 * k, self.accent.get().alpha(0.32), self.dark);
             }
-            titles::draw(dc, list, self.view.as_ref(), [&z, fresh], (k, self.dark, self.accent.get()), self.on.get());
+            let head = titles::draw(dc, list, self.view.as_ref(), [&z, fresh], (k, self.dark, self.accent.get()), self.on.get());
+            if let Some(r) = band {
+                frame(dc, h, r, head, self.accent.get(), self.dark);
+            }
         }
         Some(())
     }
@@ -407,6 +468,12 @@ unsafe fn stand_in(h: HWND, eye: Weak<Eye>) {
     }
 }
 
+unsafe extern "system" fn quiet(h: HWND, _: LPARAM) -> BOOL {
+    if crate::wins::class(h) == "tooltips_class32" {
+        SendMessageW(h, TTM_ACTIVATE, Some(WPARAM(0)), None);
+    }
+    true.into()
+}
 unsafe extern "system" fn bar(h: HWND, dark: LPARAM) -> BOOL {
     if crate::wins::class(h) == "ScrollBar" {
         crate::scrollbar::dress(h, dark.0 != 0);
@@ -418,13 +485,25 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM, _: usize, 
     // The list may go while it is being asked.
     Rc::increment_strong_count(p);
     let e = Rc::from_raw(p);
+    let here = || POINT { x: l.0 as i16 as i32, y: (l.0 >> 16) as i16 as i32 };
+    // They are shown long before the list paints itself.
+    if e.bars.get() && m != WM_PARENTNOTIFY {
+        let _ = EnumChildWindows(Some(h), Some(bar), LPARAM(e.dark as isize));
+    }
+    if matches!(m, WM_LBUTTONDOWN | WM_RBUTTONDOWN) {
+        e.band.begin(h, here());
+    }
+    if matches!(m, WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN | WM_KEYDOWN | WM_MOUSEWHEEL | WM_MOUSEHWHEEL) {
+        e.hush(h);
+    }
     match m {
         WM_MOUSEMOVE => {
+            e.at.set(here());
             if !e.tracked.replace(true) {
                 let mut t = TRACKMOUSEEVENT { cbSize: size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: h, dwHoverTime: 0 };
                 let _ = TrackMouseEvent(&mut t);
             }
-            let mut p = POINT { x: l.0 as i16 as i32, y: (l.0 >> 16) as i16 as i32 };
+            let mut p = here();
             let _ = ClientToScreen(h, &mut p);
             e.dragged.set(false);
             if w.0 as u32 & (MK_LBUTTON.0 | MK_RBUTTON.0 | MK_MBUTTON.0) != 0 {
@@ -441,11 +520,22 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM, _: usize, 
             }
         }
         WM_LBUTTONDOWN | WM_LBUTTONDBLCLK if e.on.get().is_some_and(|r| r.1 == Mark::Group) => {
-            let mut p = POINT { x: l.0 as i16 as i32, y: (l.0 >> 16) as i16 as i32 };
+            let mut p = here();
             let _ = ClientToScreen(h, &mut p);
             if e.fold(h, p) {
                 return LRESULT(0);
             }
+        }
+        WM_LBUTTONUP | WM_RBUTTONUP => e.band.end(),
+        WM_MOUSEWHEEL if w.0 as u32 & MK_CONTROL.0 != 0 => {
+            // A wheel without notches turns by less than one.
+            let all = e.turned.get() + (w.0 >> 16) as i16 as i32;
+            e.turned.set(all % 120);
+            e.set(h, None);
+            for _ in 0..(all / 120).abs() {
+                (e.tell)(Said::Zoom(all > 0));
+            }
+            return LRESULT(0);
         }
         // The files move away under the pointer.
         WM_MOUSEWHEEL | WM_MOUSEHWHEEL => {
@@ -459,9 +549,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM, _: usize, 
             if e.on.get().is_some() {
                 SetTimer(Some(h), LOOK, 150, None);
             }
-            if e.bars.take() {
-                let _ = EnumChildWindows(Some(h), Some(bar), LPARAM(e.dark as isize));
-            }
+            e.bars.set(false);
             if !e.drops.replace(true) {
                 stand_in(h, Rc::downgrade(&e));
             }
@@ -472,7 +560,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM, _: usize, 
             GetRgnBox(fresh, &mut all);
             let dc = GetDC(Some(h));
             SelectClipRgn(dc, Some(fresh));
-            e.paint(h, dc, &all);
+            e.paint(h, dc, &all, &pieces(fresh));
             ReleaseDC(Some(h), dc);
             let _ = DeleteObject(fresh.into());
             return r;
@@ -482,7 +570,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM, _: usize, 
             let r = subclass_next(h, m, w, l);
             let mut all = RECT::default();
             let _ = GetClientRect(h, &mut all);
-            e.paint(h, HDC(w.0 as _), &all);
+            e.paint(h, HDC(w.0 as _), &all, &[all]);
             return r;
         }
         WM_TIMER if w.0 == LOOK => {
@@ -493,7 +581,12 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM, _: usize, 
             }
             return LRESULT(0);
         }
-        // Another way to look at the files has scroll bars of its own.
+        WM_TIMER if w.0 == REST => {
+            let _ = KillTimer(Some(h), REST);
+            e.rest(h);
+            return LRESULT(0);
+        }
+        // With another order or another look the list makes new scroll bars. They must not be seen before they are ours.
         WM_PARENTNOTIFY if w.0 as u32 & 0xffff == WM_CREATE => {
             e.bars.set(true);
         }

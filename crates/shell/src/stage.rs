@@ -1,5 +1,5 @@
 //! What lies above the list of files: the mark that glides, the pictures of lists that come and go, and the words for an empty folder.
-use crate::views::files::nothing;
+use crate::views::files::{bubble, bubble_size, nothing};
 use smooth_compose::glass::{fade, go};
 use smooth_compose::parts::Frame;
 use smooth_compose::{Bitmap, Gfx, Layer};
@@ -35,6 +35,9 @@ pub struct Stage {
     words: Layer,
     /// Whether the words are seen, and whether they tell what to do.
     said: Option<bool>,
+    /// What there is to say about the thing under the pointer. It may stick out of the list.
+    tip: Layer,
+    tipped: bool,
     _target: DesktopWindowTarget,
 }
 
@@ -63,7 +66,10 @@ impl Stage {
         room.Children()?.InsertAtTop(&words.visual)?;
         let mark = Frame::new(gfx, (0.0, 0.0), 0.0, shade(accent, false))?;
         room.Children()?.InsertAtTop(&mark.visual)?;
-        Ok(Stage { gfx: gfx.clone(), room, shape, at: rect(0.0, 0.0, 0.0, 0.0), mark, goal: false, shown: vec![], words, said: None, _target: target })
+        let tip = gfx.layer()?;
+        tip.visual.SetOpacity(0.0)?;
+        root.Children()?.InsertAtTop(&tip.visual)?;
+        Ok(Stage { tip, tipped: false, gfx: gfx.clone(), room, shape, at: rect(0.0, 0.0, 0.0, 0.0), mark, goal: false, shown: vec![], words, said: None, _target: target })
     }
     pub fn color(&self, accent: Color) -> Result<()> {
         self.mark.color(&self.gfx, shade(accent, self.goal))
@@ -99,6 +105,24 @@ impl Stage {
         let [a, b, c, d] = r.map(|v| v as f32);
         self.mark.visual.SetSize(Vector2 { X: self.at.w, Y: self.at.h })?;
         self.mark.go(rect(a - self.at.x, b - self.at.y, c - a, d - b), 6.0 * k, m.feedback(), time)
+    }
+    /// Say this below `[x, top, bottom]`, or above if there is no room, in a window of this size. All in units of the interface. The
+    /// first line is the name.
+    pub fn tip(&mut self, say: Option<(&str, [f32; 3])>, (w, h): (f32, f32), k: f32, pal: &Palette, m: &Motion) -> Result<()> {
+        let Some((words, [x, top, bottom])) = say else {
+            if std::mem::take(&mut self.tipped) {
+                fade(&self.tip.visual, None, 0.0, m.content_out(), Duration::ZERO)?;
+            }
+            return Ok(());
+        };
+        let (title, text) = words.split_once('\n').unwrap_or((words, ""));
+        let (tw, th) = bubble_size(&self.gfx.shared, title, text);
+        let x = x.min(w - tw - 8.0).max(8.0);
+        let y = if bottom + th + 8.0 <= h { bottom } else { (top - th).max(8.0) };
+        self.tip.paint(tw, th, k, |p| bubble(p, pal, title, text))?;
+        self.tip.visual.SetOffset(Vector3 { X: (x * k).round(), Y: (y * k).round(), Z: 0.0 })?;
+        self.tipped = true;
+        fade(&self.tip.visual, Some(0.0), 1.0, m.content_in().mul_f32(0.6), Duration::ZERO)
     }
     /// A part of a picture, where it was in it.
     fn show(&mut self, b: &Rc<Bitmap>, r: Rect) -> Result<Visual> {

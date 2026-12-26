@@ -1,8 +1,9 @@
 //! The file list of Windows, inside a window of ours. Only Windows touches the files.
 use crate::image::Pixels;
+use crate::marks::Said;
 use crate::util::{hwnd, id, take};
 use smooth_core::color::{rgb, Color};
-use smooth_core::files::Target;
+use smooth_core::files::{Look, Target};
 use std::cell::{Cell, RefCell};
 use std::ffi::c_void;
 use std::path::Path;
@@ -59,6 +60,10 @@ pub enum News {
     Settled(Pixels, i32, i32),
     /// The list is seen again.
     Shown,
+    /// Somebody chose how this folder looks, in a menu of the list or with the wheel.
+    Look(Look),
+    /// The pointer rests on a file, there in our window: its name, and what Windows has to say about it. Or it does not any more.
+    Tip(Option<(String, String, [i32; 2])>),
 }
 /// A place on the way to a folder. `path` is what Windows can open again: `C:\Users`, but also `::{…}`.
 #[derive(Clone, Debug, PartialEq)]
@@ -72,6 +77,7 @@ pub struct Folder {
     s: Rc<Shared>,
     events: u32,
 }
+type Looks = dyn Fn(&str) -> Look;
 /// Windows calls back in the middle of our calls, so nothing here stays borrowed during one.
 struct Shared {
     eb: IExplorerBrowser,
@@ -94,7 +100,12 @@ struct Shared {
     rest: Cell<Duration>,
     /// Of the marks in the list.
     accent: Rc<Cell<Color>>,
-    look: Cell<(bool, u32)>,
+    /// How a folder is to look, by its path.
+    looks: RefCell<Rc<Looks>>,
+    /// The look is being changed by us.
+    dressing: Cell<bool>,
+    /// Goes up with every file the pointer rests on.
+    tip: Cell<u32>,
     here: RefCell<Option<IShellItem>>,
     /// Where we were sent, until we are there, and what to select then.
     aim: RefCell<Option<(IShellItem, Option<IShellItem>)>>,
@@ -226,20 +237,19 @@ impl Shared {
             match crate::wins::class(h).as_str() {
                 "ScrollBar" => crate::scrollbar::dress(h, self.dark),
                 "DirectUIHWND" => {
-                    let (me, us) = (Rc::downgrade(self), Rc::downgrade(self));
+                    let me = Rc::downgrade(self);
                     crate::marks::watch(
                         h,
                         self.dark,
                         self.accent.clone(),
                         v.cast().ok(),
-                        Box::new(move |r, goal| {
-                            if let Some(s) = me.upgrade() {
-                                s.say(News::Over(r, goal));
-                            }
-                        }),
-                        Box::new(move |done| {
-                            if let Some(s) = us.upgrade() {
-                                s.fold(done);
+                        Box::new(move |what| {
+                            let Some(s) = me.upgrade() else { return };
+                            match what {
+                                Said::Over(r, goal) => s.say(News::Over(r, goal)),
+                                Said::Fold(done) => s.fold(done),
+                                Said::Rest(on) => s.rest_on(on),
+                                Said::Zoom(larger) => s.zoom(larger),
                             }
                         }),
                     );
@@ -524,13 +534,72 @@ impl Shared {
             ILFree(Some(p));
         }
     }
+    /// The way it looked last time.
     fn show(&self) {
-        let (details, icon) = self.look.get();
-        let (mode, size) = if details { (FVM_DETAILS, 16) } else { (FVM_ICON, icon as i32) };
+        let here = self.here.borrow().as_ref().map(path);
+        let looks = self.looks.borrow().clone();
+        if let Some(p) = here {
+            self.dress_up(looks(&p));
+        }
+    }
+    fn dress_up(&self, l: Look) {
+        let (mode, size) = match l {
+            Look::Icons(n) => (FVM_ICON, n as i32),
+            Look::Small => (FVM_SMALLICON, 16),
+            Look::List => (FVM_LIST, 16),
+            Look::Details => (FVM_DETAILS, 16),
+            Look::Tiles => (FVM_TILE, 48),
+            Look::Content => (FVM_CONTENT, 32),
+        };
         if let Some(v) = self.view::<IFolderView2>() {
+            self.dressing.set(true);
             // Some places have one view only.
             let _ = unsafe { v.SetViewModeAndIconSize(mode, size) };
+            self.dressing.set(false);
         }
+    }
+    fn look(&self) -> Option<Look> {
+        let (mut mode, mut size) = (FOLDERVIEWMODE::default(), 0);
+        unsafe { self.view::<IFolderView2>()?.GetViewModeAndIconSize(&mut mode, &mut size) }.ok()?;
+        Some(match mode {
+            FVM_SMALLICON => Look::Small,
+            FVM_LIST => Look::List,
+            FVM_DETAILS => Look::Details,
+            FVM_TILE => Look::Tiles,
+            FVM_CONTENT => Look::Content,
+            _ if size < 32 => Look::Small,
+            _ => Look::Icons(size as u32),
+        })
+    }
+    fn zoom(&self, larger: bool) {
+        let Some(old) = self.look() else { return };
+        let new = old.step(larger);
+        if new != old {
+            // A picture of the list has the old look.
+            if self.step.get() != Move::Still {
+                self.seen();
+            }
+            self.dress_up(new);
+            self.say(News::Look(new));
+        }
+    }
+    /// Ask Windows what it knows about a file. It may have to read it, and the disk may be far away.
+    fn rest_on(&self, on: Option<(IShellItem, POINT)>) {
+        let turn = self.tip.get().wrapping_add(1);
+        self.tip.set(turn);
+        let Some((i, at)) = on else { return self.say(News::Tip(None)) };
+        let Ok(p) = (unsafe { SHGetIDListFromObject(&i) }) else { return };
+        let (p, to, title) = (p as usize, id(self.ears.get()), name(&i, SIGDN_NORMALDISPLAY));
+        crate::util::thread("tip", move || unsafe {
+            let p = p as *mut ITEMIDLIST;
+            let info = SHCreateItemFromIDList::<IShellItem>(p).and_then(|i| i.BindToHandler::<_, IQueryInfo>(None, &BHID_SFUIObject));
+            let text = info.and_then(|q| q.GetInfoTip(QITIPF_DEFAULT)).map(take).unwrap_or_default();
+            ILFree(Some(p));
+            let told = Box::into_raw(Box::new((turn, title, text, [at.x, at.y])));
+            if PostMessageW(Some(hwnd(to)), KNOWN, WPARAM(0), LPARAM(told as isize)).is_err() {
+                drop(Box::from_raw(told));
+            }
+        });
     }
     fn say(&self, n: News) {
         // A panic cannot cross Windows: the program would end, and a copy with it.
@@ -613,7 +682,9 @@ impl Folder {
                 step: Default::default(),
                 rest: Default::default(),
                 accent: Rc::new(Cell::new(rgb(0x808080))),
-                look: Cell::new((false, 80)),
+                looks: RefCell::new(Rc::new(|_| Look::default())),
+                dressing: Default::default(),
+                tip: Default::default(),
                 here: Default::default(),
                 aim: Default::default(),
                 turn: Default::default(),
@@ -702,7 +773,6 @@ impl Folder {
         self.s.round.set(round);
         self.s.shape();
     }
-    /// With details, or as icons of this size.
     pub fn accent(&self, c: Color) {
         if self.s.accent.replace(c) != c {
             if let Some(Ok(h)) = self.s.view::<IShellView>().map(|v| unsafe { v.GetWindow() }) {
@@ -710,9 +780,14 @@ impl Folder {
             }
         }
     }
-    pub fn view(&self, details: bool, icon: u32) {
-        self.s.look.set((details, icon));
-        self.s.show();
+    /// This folder, from now on.
+    pub fn view(&self, l: Look) {
+        self.s.dress_up(l);
+        self.s.say(News::Look(l));
+    }
+    /// Asked for every folder that is opened.
+    pub fn looks(&self, f: impl Fn(&str) -> Look + 'static) {
+        self.s.looks.replace(Rc::new(f));
     }
     /// Give the list the keyboard.
     pub fn focus(&self) {
@@ -828,6 +903,9 @@ const EARS: PCWSTR = w!("Smooth.Folder");
 const HEARD: u32 = WM_APP;
 /// The answer to `seek`.
 const FOUND: u32 = WM_APP + 1;
+/// What there is to say about a file: a `Known`.
+const KNOWN: u32 = WM_APP + 2;
+type Known = (u32, String, String, [i32; 2]);
 const RETRY: usize = 1;
 const LOOK: usize = 2;
 const SHOW: usize = 3;
@@ -841,7 +919,7 @@ const WAIT: Duration = Duration::from_millis(300);
 unsafe extern "system" fn ears(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     unsafe {
         let s = GetWindowLongPtrW(h, GWLP_USERDATA) as *const Shared;
-        if s.is_null() || !matches!(m, HEARD | FOUND | WM_TIMER) {
+        if s.is_null() || !matches!(m, HEARD | FOUND | KNOWN | WM_TIMER) {
             return DefWindowProcW(h, m, w, l);
         }
         // Held, in case the folder is closed meanwhile.
@@ -856,6 +934,13 @@ unsafe extern "system" fn ears(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
                 CLEAR => s.clear(),
                 SETTLE => s.settled(),
                 _ => s.look_around(),
+            }
+            return LRESULT(0);
+        }
+        if m == KNOWN {
+            let (turn, title, text, at) = *Box::from_raw(l.0 as *mut Known);
+            if turn == s.tip.get() {
+                s.say(News::Tip(Some((title, text, at))));
             }
             return LRESULT(0);
         }
@@ -940,6 +1025,12 @@ impl IDispatch_Impl for Changes_Impl {
         Err(E_NOTIMPL.into())
     }
     fn Invoke(&self, id: i32, _: *const GUID, _: u32, _: DISPATCH_FLAGS, _: *const DISPPARAMS, _: *mut VARIANT, _: *mut EXCEPINFO, _: *mut u32) -> Result<()> {
+        if let (DISPID_VIEWMODECHANGED | DISPID_ICONSIZECHANGED, Some(s)) = (id as u32, self.0.upgrade()) {
+            // A new list has not been told yet how to look.
+            if let (false, Move::Still, Some(l)) = (s.dressing.get(), s.step.get(), s.look()) {
+                s.say(News::Look(l));
+            }
+        }
         if let (DISPID_SELECTIONCHANGED | DISPID_FILELISTENUMDONE | DISPID_CONTENTSCHANGED, Some(s)) = (id as u32, self.0.upgrade()) {
             let whole = id as u32 == DISPID_FILELISTENUMDONE;
             if whole {

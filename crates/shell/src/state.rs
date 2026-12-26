@@ -6,6 +6,7 @@ use smooth_core::config::{Agents, Config, Island};
 use smooth_core::date::Date;
 use smooth_core::edit::TextBox;
 use smooth_core::feeds::{Town, Weather};
+use smooth_core::files::Look;
 use smooth_core::ics::Event;
 use smooth_core::release::{Release, Version};
 use smooth_core::stash::{Sort, Stash};
@@ -232,7 +233,7 @@ pub enum FilesAct {
     Crumb(usize),
     /// A folder from the column on the left.
     Place(String),
-    Details(bool),
+    Look(Look),
     /// The same folder in the window of Windows.
     Explorer,
     Min,
@@ -251,7 +252,7 @@ pub struct FilesView {
     pub selected: u32,
     /// There is nothing in it, for certain.
     pub empty: bool,
-    pub details: bool,
+    pub look: Look,
     /// Name, glyph and path.
     pub places: Vec<(String, char, String)>,
     /// Letters of network drives: how much room they have may take long to find out.

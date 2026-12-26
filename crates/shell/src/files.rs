@@ -10,7 +10,7 @@ use smooth_compose::parts::Lens;
 use smooth_compose::{Backdrop, Gfx, GlassStyle, Shape};
 use smooth_core::color::{rgb, Color, Palette};
 use smooth_core::config::{Config, Glass};
-use smooth_core::files::{parts, placed, target, Prefs, Target, LIST_ROUND};
+use smooth_core::files::{parts, placed, target, Look, Looks, Prefs, Target, LIST_ROUND};
 use smooth_core::i18n::tr;
 use smooth_core::{rect, store};
 use smooth_motion::Motion;
@@ -48,6 +48,7 @@ const LATE: u32 = WM_APP + 2;
 /// Timers.
 const TICK: usize = 1;
 const LOOK: usize = 2;
+const HINT: usize = 3;
 /// What Windows calls "This PC".
 const THIS_PC: &str = "::{20D04FE0-3AEA-1069-A2D8-08002B30309D}";
 
@@ -165,6 +166,19 @@ impl Face {
     fn mark(&mut self, r: Option<[i32; 4]>, goal: bool) -> Result<()> {
         self.stage.mark(r, goal, self.scale, self.st.pal.accent, &self.motion)
     }
+    /// Say something about a thing in the window, there: x, top, bottom.
+    fn tip(&mut self, say: Option<(&str, [f32; 3])>) {
+        // Without these one only knows less.
+        let _ = self.stage.tip(say, self.size, self.scale, &self.st.pal, &self.motion);
+    }
+    /// The pointer has rested on something of ours for a while.
+    fn hint(&mut self) {
+        let Some(s) = self.on.filter(|_| self.down.is_none()).and_then(|p| self.surface.page.spot(p)) else { return };
+        if let Some(t) = s.tip.clone() {
+            let r = s.r;
+            self.tip(Some((&t, [r.x, r.y - 6.0, r.bottom() + 6.0])));
+        }
+    }
     fn with<R>(&mut self, f: impl FnOnce(&Cx, &mut Surface, &GlassStyle) -> R) -> R {
         let cx = Cx { gfx: &self.gfx, st: &self.st, motion: self.motion, ctx: Ctx { apps: 0, monitor: 0, w: self.size.0, h: self.size.1 }, scale: self.scale, lens: &self.lens };
         f(&cx, &mut self.surface, &self.style)
@@ -247,7 +261,9 @@ struct Win {
     anew: Cell<bool>,
     watched: Cell<bool>,
     closed: Cell<bool>,
-    icon: u32,
+    looks: Rc<RefCell<Looks>>,
+    /// How the open folder looks from now on.
+    looked: Cell<Option<Look>>,
 }
 thread_local!(static WIN: RefCell<Option<Rc<Win>>> = const { RefCell::new(None) });
 fn win() -> Option<Rc<Win>> {
@@ -275,10 +291,7 @@ impl Win {
     /// Make the list, and send it there.
     fn fill(self: &Rc<Self>, to: &Target) -> Result<()> {
         drop(self.folder.take());
-        let (dark, details) = {
-            let f = self.face.borrow();
-            (f.st.pal.dark, f.st.files.details)
-        };
+        let dark = self.face.borrow().st.pal.dark;
         let me = Rc::downgrade(self);
         let f = Rc::new(Folder::new(self.h, self.room(), dark, move |n| {
             if let Some(w) = me.upgrade() {
@@ -287,7 +300,8 @@ impl Win {
         })?);
         self.folder.replace(Some(f.clone()));
         self.put(&f);
-        f.view(details, self.icon);
+        let looks = self.looks.clone();
+        f.looks(move |p| looks.try_borrow().map_or(Look::default(), |l| l.of(p)));
         self.tint();
         f.rest(stage::time(&self.face.borrow().motion));
         f.go(to);
@@ -302,13 +316,24 @@ impl Win {
     }
     /// Said from inside the list, sometimes hundreds of times in a row.
     fn told(&self, n: News) {
-        if let (News::Over(..) | News::Came(..) | News::Settled(..) | News::Shown, Ok(mut f)) = (&n, self.face.try_borrow_mut()) {
+        if let (News::Over(..) | News::Came(..) | News::Settled(..) | News::Shown | News::Tip(_), Ok(mut f)) = (&n, self.face.try_borrow_mut()) {
             let (k, m) = (f.scale, f.motion);
             // Without these the list is only less lively.
             let _ = match n {
                 News::Over(r, goal) => f.mark(r, goal),
                 News::Came(old, new, way) => f.stage.came(old, new, way, k, &m),
                 News::Settled(new, y, by) => f.stage.settled(new, y, by, k, &m),
+                News::Tip(t) => {
+                    match t {
+                        Some((title, text, [x, y])) => {
+                            let (x, y) = (x as f32 / k, y as f32 / k);
+                            let words = format!("{title}\n{}", text.replace('\r', ""));
+                            f.tip(Some((&words, [x + 2.0, y - 10.0, y + 22.0])));
+                        }
+                        None => f.tip(None),
+                    }
+                    Ok(())
+                }
                 _ => f.stage.still(),
             };
             return;
@@ -316,6 +341,7 @@ impl Win {
         match n {
             News::Moved => self.moved.set(true),
             News::Changed => {}
+            News::Look(l) => self.looked.set(Some(l)),
             _ => return,
         }
         if !self.spoke.replace(true) {
@@ -328,14 +354,24 @@ impl Win {
         let moved = self.moved.take();
         let trail = moved.then(|| folder.trail());
         let ((count, selected), empty) = (folder.counts(), folder.empty());
+        // Of the folder one was in when it was chosen.
+        if let Some(l) = self.looked.take() {
+            let here = self.here();
+            self.looks.borrow_mut().set(&here, l);
+            let path = file("files.json");
+            let mut p: Prefs = store::load(&path);
+            p.looks.set(&here, l);
+            let _ = store::save(&path, &p);
+        }
+        let look = self.looks.borrow().of(&trail.as_ref().and_then(|t| t.last()).map_or_else(|| self.here(), |s| s.path.clone()));
         let mut title = None;
         {
             let mut f = self.face.borrow_mut();
             let v = &mut f.st.files;
-            if !moved && (v.count, v.selected, v.empty) == (count, selected, empty) {
+            if !moved && (v.count, v.selected, v.empty, v.look) == (count, selected, empty, look) {
                 return;
             }
-            (v.count, v.selected, v.empty) = (count, selected, empty);
+            (v.count, v.selected, v.empty, v.look) = (count, selected, empty, look);
             if let Some(t) = trail {
                 v.trail = t.iter().map(|s| s.name.clone()).collect();
                 v.here = t.last().map(|s| s.path.clone()).unwrap_or_default();
@@ -465,15 +501,7 @@ impl Win {
                 }
             }
             FilesAct::Place(p) => f.go_to(&p),
-            FilesAct::Details(on) => {
-                {
-                    let mut face = self.face.borrow_mut();
-                    face.st.files.details = on;
-                    face.paint();
-                }
-                f.view(on, self.icon);
-                self.tick();
-            }
+            FilesAct::Look(l) => f.view(l),
             FilesAct::Explorer => {
                 let p = self.here();
                 util::thread("explorer", move || explorer(&Target::Folder(p)));
@@ -516,7 +544,6 @@ impl Win {
     fn keep(&self) {
         let path = file("files.json");
         let mut p: Prefs = store::load(&path);
-        p.details = self.face.borrow().st.files.details;
         p.full = unsafe { IsZoomed(hwnd(self.h)) }.as_bool();
         p.place = places::normal(self.h).or(p.place);
         let _ = store::save(&path, &p);
@@ -585,18 +612,27 @@ impl Win {
                     let mut t = TRACKMOUSEEVENT { cbSize: size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: h, dwHoverTime: 0 };
                     let _ = unsafe { TrackMouseEvent(&mut t) };
                 }
-                self.face.borrow_mut().point(Some((x, y)));
+                let mut f = self.face.borrow_mut();
+                let was = f.on;
+                f.point(Some((x, y)));
+                if f.on != was {
+                    f.tip(None);
+                    unsafe { SetTimer(Some(h), HINT, 550, None) };
+                }
             }
             // WM_MOUSELEAVE
             0x02A3 => {
                 self.watched.set(false);
-                self.face.borrow_mut().point(None);
+                let mut f = self.face.borrow_mut();
+                f.point(None);
+                f.tip(None);
             }
             WM_LBUTTONDOWN => {
                 {
                     let mut f = self.face.borrow_mut();
                     f.point(Some((x, y)));
                     f.press();
+                    f.tip(None);
                 }
                 unsafe { SetCapture(h) };
                 self.tick();
@@ -645,6 +681,7 @@ impl Win {
                 let sys = self.face.borrow().st.look;
                 match w.0 {
                     TICK => self.tick(),
+                    HINT => self.face.borrow_mut().hint(),
                     LOOK if sys != util::system_look() || self.face.borrow().st.files.solid != self.face.borrow().solid() => self.look(None),
                     _ => {}
                 }
@@ -830,10 +867,8 @@ fn open_window(to: &Target, accent: Option<Color>) -> Result<()> {
     let mut st = State::new(cfg, util::system_look());
     st.accent = accent.unwrap_or(st.accent);
     let mut p: Prefs = store::load(&file("files.json"));
-    st.files.details = p.details;
     let [x, y, w, h] = place(&mut p, st.cfg.general.size.factor());
     crate::app::look(&mut st);
-    let icon = p.icon.clamp(32, 256);
     unsafe {
         let hi = GetModuleHandleW(None)?;
         RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(proc), hInstance: hi.into(), lpszClassName: CLASS, hCursor: LoadCursorW(None, IDC_ARROW)?, ..Default::default() });
@@ -857,7 +892,8 @@ fn open_window(to: &Target, accent: Option<Color>) -> Result<()> {
                 anew: Default::default(),
                 watched: Default::default(),
                 closed: Default::default(),
-                icon,
+                looks: Rc::new(RefCell::new(p.looks.clone())),
+                looked: Default::default(),
             });
             WIN.set(Some(me.clone()));
             me.mail.to.store(me.h, SeqCst);

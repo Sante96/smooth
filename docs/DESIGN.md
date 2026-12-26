@@ -222,6 +222,13 @@ When the folder changes, or a group opens or closes, pictures of the list move, 
 list meanwhile. It is never taken away before the end, because the glass is brighter or darker where windows of the list come and go. Windows
 moves the files of a group on its own for 170 ms but says at once that they are there, so the first pictures come from before.
 
+The frame that one draws around files is painted blue into the list, and Windows offers no other colour. It is always the same mixture, so
+`platform/rubber.rs` takes it out again and puts ours in; if the edge is not where it should be, the blue one stays. The bubble with what Windows knows
+about a file is ours as well: the text is fetched on a thread, since the file may be far away.
+
+Every folder keeps its own look (`core/files.rs`, `Look`), whether it was chosen with the buttons, in the menu of the list or with Ctrl and the wheel. A folder
+that was never changed shows icons. They are kept in `files.json`, the 500 that were changed last.
+
 The acrylic and the dark lists are not documented. If a function is missing, the second way is used.
 
 ## Notification-area icons
