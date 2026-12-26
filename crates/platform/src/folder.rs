@@ -4,7 +4,8 @@ use crate::slide::{Shot, Slide, Still, Way};
 use crate::util::{hwnd, id, take};
 use crate::wheel::Beat;
 use smooth_core::color::{rgb, Color};
-use smooth_core::files::{Look, Target};
+use smooth_core::files::{on_disk, unused, By, Deed, Look, Order, Target};
+use smooth_core::i18n::tr;
 use std::cell::{Cell, RefCell};
 use std::ffi::c_void;
 use std::path::Path;
@@ -14,8 +15,11 @@ use std::time::{Duration, Instant};
 use windows::core::*;
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Gdi::*;
+use windows::Win32::Storage::EnhancedStorage::{PKEY_DateModified, PKEY_ItemNameDisplay, PKEY_ItemTypeText, PKEY_Size};
+use windows::Win32::Storage::FileSystem::{FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_NORMAL};
 use windows::Win32::Storage::Xps::{PrintWindow, PW_CLIENTONLY};
 use windows::Win32::System::Com::*;
+use windows::Win32::System::DataExchange::{IsClipboardFormatAvailable, RegisterClipboardFormatW};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Ole::{IOleWindow, OleFlushClipboard, OleGetClipboard};
 use windows::Win32::System::Variant::VARIANT;
@@ -44,6 +48,8 @@ pub enum News {
     Over(Option<[i32; 4]>, bool),
     /// Somebody chose how this folder looks, in a menu of the list or with the wheel.
     Look(Look),
+    /// Or sorted it.
+    Order(Order),
     /// The pointer rests on a file, there in our window: its name, and what Windows has to say about it. Or it does not any more.
     Tip(Option<(String, String, [i32; 2])>),
 }
@@ -59,7 +65,7 @@ pub struct Folder {
     s: Rc<Shared>,
     events: u32,
 }
-type Looks = dyn Fn(&str) -> Look;
+type Looks = dyn Fn(&str) -> (Look, Option<Order>);
 /// Windows calls back in the middle of our calls, so nothing here stays borrowed during one.
 struct Shared {
     eb: IExplorerBrowser,
@@ -86,6 +92,10 @@ struct Shared {
     looks: RefCell<Rc<Looks>>,
     /// The look is being changed by us.
     dressing: Cell<bool>,
+    /// The way the list was sorted when it was last heard of.
+    order: Cell<Option<Order>>,
+    /// Something new that is to be named as soon as the list has it, and how often that was looked for.
+    fresh: RefCell<Option<(String, u32)>>,
     /// Goes up with every file the pointer rests on.
     tip: Cell<u32>,
     here: RefCell<Option<IShellItem>>,
@@ -377,6 +387,7 @@ impl Shared {
     fn forget(&self) {
         self.turn();
         self.aim.take();
+        self.fresh.take();
         let _ = unsafe { KillTimer(Some(self.ears.get()), RETRY) };
     }
     /// Look for the first of these that exists. That can take seconds, so the answer comes as a message.
@@ -460,8 +471,12 @@ impl Shared {
     fn show(&self) {
         let here = self.here.borrow().as_ref().map(path);
         let looks = self.looks.borrow().clone();
-        if let Some(p) = here {
-            self.dress_up(looks(&p));
+        if let Some((look, order)) = here.map(|p| looks(&p)) {
+            self.dress_up(look);
+            if let Some(o) = order {
+                self.sort(o);
+            }
+            self.order.set(self.order());
         }
     }
     fn dress_up(&self, l: Look) {
@@ -478,6 +493,67 @@ impl Shared {
             // Some places have one view only.
             let _ = unsafe { v.SetViewModeAndIconSize(mode, size) };
             self.dressing.set(false);
+        }
+    }
+    fn sort(&self, o: Order) {
+        let column = SORTCOLUMN { propkey: key(o.by), direction: if o.down { SORT_DESCENDING } else { SORT_ASCENDING } };
+        if let Some(v) = self.view::<IFolderView2>() {
+            // Some places cannot be sorted like this.
+            let _ = unsafe { v.SetSortColumns(&[column]) };
+        }
+    }
+    /// `None` if it is sorted by something else.
+    fn order(&self) -> Option<Order> {
+        let mut all = [SORTCOLUMN::default()];
+        unsafe { self.view::<IFolderView2>()?.GetSortColumns(&mut all) }.ok()?;
+        let by = [By::Name, By::Date, By::Size, By::Kind].into_iter().find(|b| key(*b) == all[0].propkey)?;
+        Some(Order { by, down: all[0].direction == SORT_DESCENDING })
+    }
+    /// Somebody may have clicked the name of a column, or chosen it in a menu.
+    fn sorted(&self) {
+        let now = self.order();
+        if let (Some(o), true) = (now, self.step.get() == Move::Still && now != self.order.get()) {
+            self.order.set(now);
+            self.say(News::Order(o));
+        }
+    }
+    /// Make something new here, which is then to be named.
+    fn create(&self, folder: bool) -> Result<()> {
+        let Some(here) = self.here.borrow().clone() else { return Ok(()) };
+        let dir = path(&here);
+        if !on_disk(&dir) {
+            return Ok(());
+        }
+        let (name, end, what) = if folder { (tr("New folder"), "", FILE_ATTRIBUTE_DIRECTORY) } else { (tr("New text document"), ".txt", FILE_ATTRIBUTE_NORMAL) };
+        let name = unused(name, end, |n| Path::new(&dir).join(n).symlink_metadata().is_ok());
+        unsafe {
+            let op: IFileOperation = CoCreateInstance(&FileOperation, None, CLSCTX_ALL)?;
+            if let Some(h) = self.window() {
+                op.SetOwnerWindow(h)?;
+            }
+            // With this Ctrl+Z takes it away again.
+            op.SetOperationFlags(FOF_ALLOWUNDO | FOFX_ADDUNDORECORD)?;
+            op.NewItem(&here, what.0, &HSTRING::from(name.as_str()), None, None)?;
+            op.PerformOperations()?;
+        }
+        self.fresh.replace(Some((Path::new(&dir).join(name).to_string_lossy().into_owned(), 0)));
+        self.soon(FRESH);
+        Ok(())
+    }
+    /// The list hears of what is new a little later.
+    fn name_it(&self) {
+        let Some((p, tries)) = self.fresh.take() else { return };
+        let chosen = || unsafe { self.view::<IFolderView2>()?.GetSelection(false).ok()?.GetItemAt(0).ok() }.map(|i| path(&i));
+        if let Some(i) = parse(p.as_ref()) {
+            self.select(&i);
+        }
+        if chosen().is_some_and(|c| c.eq_ignore_ascii_case(&p)) {
+            if let Some(v) = self.view::<IFolderView2>() {
+                let _ = unsafe { v.DoRename() };
+            }
+        } else if tries < 60 {
+            self.fresh.replace(Some((p, tries + 1)));
+            self.soon(FRESH);
         }
     }
     fn look(&self) -> Option<Look> {
@@ -604,8 +680,10 @@ impl Folder {
                 step: Default::default(),
                 rest: Default::default(),
                 accent: Rc::new(Cell::new(rgb(0x808080))),
-                looks: RefCell::new(Rc::new(|_| Look::default())),
+                looks: RefCell::new(Rc::new(|_| Default::default())),
                 dressing: Default::default(),
+                order: Default::default(),
+                fresh: Default::default(),
                 tip: Default::default(),
                 here: Default::default(),
                 aim: Default::default(),
@@ -708,8 +786,31 @@ impl Folder {
         self.s.say(News::Look(l));
     }
     /// Asked for every folder that is opened.
-    pub fn looks(&self, f: impl Fn(&str) -> Look + 'static) {
+    pub fn looks(&self, f: impl Fn(&str) -> (Look, Option<Order>) + 'static) {
         self.s.looks.replace(Rc::new(f));
+    }
+    pub fn order(&self) -> Option<Order> {
+        self.s.order()
+    }
+    /// This folder, from now on.
+    pub fn sort(&self, o: Order) {
+        self.s.sort(o);
+        self.s.sorted();
+    }
+    /// Do this to what is selected, or here. What goes wrong is said by Windows.
+    pub fn act(&self, d: Deed) {
+        let Some((view, list)) = self.s.view::<IShellView>().zip(self.s.view::<IFolderView2>()) else { return };
+        let menu = |on, verb| unsafe { order(&view.GetItemObject(on)?, view.GetWindow()?, verb) };
+        let _ = match d {
+            Deed::Copy => menu(SVGIO_SELECTION, s!("copy")),
+            Deed::Cut => menu(SVGIO_SELECTION, s!("cut")),
+            Deed::Delete => menu(SVGIO_SELECTION, s!("delete")),
+            Deed::Rename => unsafe { list.DoRename() },
+            Deed::NewFolder => self.s.create(true),
+            Deed::NewText => self.s.create(false),
+            Deed::Paste if unsafe { view.GetWindow() }.is_ok_and(|h| self.paste_aside(h)) => Ok(()),
+            Deed::Paste => menu(SVGIO_BACKGROUND, s!("paste")),
+        };
     }
     /// Give the list the keyboard.
     pub fn focus(&self) {
@@ -769,6 +870,22 @@ impl Drop for Folder {
             let _ = DestroyWindow(self.s.ears.get());
         }
     }
+}
+
+fn key(by: By) -> PROPERTYKEY {
+    match by {
+        By::Name => PKEY_ItemNameDisplay,
+        By::Date => PKEY_DateModified,
+        By::Size => PKEY_Size,
+        By::Kind => PKEY_ItemTypeText,
+    }
+}
+/// Whether there are files to paste.
+pub fn can_paste() -> bool {
+    const HDROP: u32 = 15;
+    // Files that are only inside something else, an archive for one, have no path.
+    let named = |n| unsafe { RegisterClipboardFormatW(n) };
+    [HDROP, named(CFSTR_SHELLIDLIST), named(CFSTR_FILEDESCRIPTORW)].into_iter().any(|f| unsafe { IsClipboardFormatAvailable(f) }.is_ok())
 }
 
 /// Into this folder, on behalf of this window.
@@ -833,6 +950,7 @@ type Known = (u32, String, String, [i32; 2]);
 const RETRY: usize = 1;
 const LOOK: usize = 2;
 const SHOW: usize = 3;
+const FRESH: usize = 4;
 /// How long an empty place may be seen before the list says why.
 const WAIT: Duration = Duration::from_millis(300);
 /// Windows can say what happens to folders only to a window.
@@ -850,6 +968,7 @@ unsafe extern "system" fn ears(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
             let _ = KillTimer(Some(h), w.0);
             match w.0 {
                 RETRY => s.retry(),
+                FRESH => s.name_it(),
                 SHOW => s.seen(),
                 _ => s.look_around(),
             }
@@ -956,6 +1075,9 @@ impl IDispatch_Impl for Changes_Impl {
             if let (false, Move::Still, Some(l)) = (s.dressing.get(), s.step.get(), s.look()) {
                 s.say(News::Look(l));
             }
+        }
+        if let (DISPID_SORTDONE, Some(s)) = (id as u32, self.0.upgrade()) {
+            s.sorted();
         }
         if let (DISPID_SELECTIONCHANGED | DISPID_FILELISTENUMDONE | DISPID_CONTENTSCHANGED, Some(s)) = (id as u32, self.0.upgrade()) {
             let whole = id as u32 == DISPID_FILELISTENUMDONE;
@@ -1357,6 +1479,65 @@ mod tests {
         assert!(temp.0.join("one.txt").exists());
         assert!(press(&f, VK_BACK));
         until("goes up", || at(&f) == text(temp.0.parent().unwrap()));
+    }
+
+    #[test]
+    #[ignore = "needs a desktop"]
+    fn a_new_folder_waits_for_its_name() {
+        let (host, temp) = (Host::new(), Temp::new("new"));
+        std::fs::write(temp.0.join("one.txt"), "1").unwrap();
+        std::fs::write(temp.0.join("two.txt"), "22").unwrap();
+        let _ = unsafe { ShowWindow(hwnd(host.0), SW_SHOWNOACTIVATE) };
+        let said = Rc::new(RefCell::new(vec![]));
+        let to = said.clone();
+        let f = Folder::new(host.0, [0, 0, 800, 500], false, move |n| {
+            if let News::Order(o) = n {
+                to.borrow_mut().push(o);
+            }
+        })
+        .unwrap();
+        let big = Order { by: By::Size, down: true };
+        f.looks(move |p| (Look::Details, p.ends_with("(2)").then_some(big)));
+        f.go_to(&text(&temp.0));
+        until("opens", || f.counts().0 == 2);
+        f.focus();
+        for (n, (deed, name)) in [(Deed::NewFolder, "New folder"), (Deed::NewFolder, "New folder (2)"), (Deed::NewText, "New text document.txt")].into_iter().enumerate() {
+            f.act(deed);
+            until("asks for its name", || focused().0 == "Edit" && focused().1 == name);
+            assert!(press(&f, VK_ESCAPE));
+            until("leaves the name", || focused().0 == "DirectUIHWND" && f.counts() == (n as u32 + 3, 1));
+        }
+        assert!(temp.0.join("New folder (2)").is_dir() && temp.0.join("New text document.txt").metadata().unwrap().len() == 0);
+
+        assert!(said.borrow().is_empty(), "nobody has sorted anything: {:?}", said.borrow());
+        f.sort(big);
+        until("sorts", || f.order() == Some(big));
+        assert_eq!(*said.borrow(), [big]);
+        f.go_to(&text(&temp.0.join("New folder (2)")));
+        until("remembers", || at(&f).ends_with("(2)") && f.order() == Some(big));
+        assert_eq!(said.borrow().len(), 1);
+    }
+    #[test]
+    #[ignore = "needs a desktop"]
+    fn what_was_copied_is_pasted_here() {
+        let (host, temp) = (Host::new(), Temp::new("paste"));
+        let _was = Clipboard::keep(host.0);
+        std::fs::create_dir(temp.0.join("sub")).unwrap();
+        std::fs::write(temp.0.join("one.txt"), "1").unwrap();
+        let f = Folder::new(host.0, [0, 0, 800, 500], false, |_| ()).unwrap();
+        for (deed, stays) in [(Deed::Copy, true), (Deed::Cut, false)] {
+            f.go(&Target::Select(text(&temp.0.join("one.txt"))));
+            until("selects", || at(&f) == text(&temp.0) && f.counts().1 == 1);
+            f.act(deed);
+            until("has it", can_paste);
+            f.go_to(&text(&temp.0.join("sub")));
+            until("goes in", || at(&f).ends_with("sub"));
+            f.act(Deed::Paste);
+            until("is there", || temp.0.join("sub").join("one.txt").exists() && temp.0.join("one.txt").exists() == stays);
+            if stays {
+                std::fs::remove_file(temp.0.join("sub").join("one.txt")).unwrap();
+            }
+        }
     }
 
     /// Windows gives a copy its full size at once, so the end has to be told from nothing.

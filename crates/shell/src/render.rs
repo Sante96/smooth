@@ -10,7 +10,7 @@ use smooth_core::config::{Agents, Config, Island};
 use smooth_core::date::Date;
 use smooth_core::edit::TextBox;
 use smooth_core::feeds::{Sky, Town, Weather};
-use smooth_core::files::Look;
+use smooth_core::files::{By, Look, Order};
 use smooth_core::i18n::{tr, Tongue};
 use smooth_core::ics::Event;
 use smooth_core::release::{Note, Release, Version};
@@ -208,6 +208,8 @@ pub fn folders(st: &mut State, solid: bool) {
         selected: 2,
         empty: false,
         look: Look::default(),
+        order: Some(Order { by: By::Name, down: false }),
+        paste: true,
         places: vec![place("Desktop", g::DESKTOP), place("Downloads", g::DOWNLOAD), place("Documents", g::FILE), place("Pictures", g::PICTURE), place("Music", g::MUSIC), place("Videos", g::VIDEO)],
         remote: vec!['N'],
         solid,

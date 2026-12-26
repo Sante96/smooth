@@ -2,21 +2,22 @@
 //! breaks there breaks alone. The other half of this file is how the bar speaks to these windows.
 use crate::app::file;
 use crate::stage::{self, Stage};
-use crate::state::{Act, FilesAct, State, What};
+use crate::state::{Act, FilesAct, FilesMenu, State, What};
 use crate::surface::{Cx, Place, Surface};
 use crate::ui::{g, Ctx};
-use crate::views::{files::HEAD, topic};
+use crate::views::files::{self as view, HEAD};
+use crate::views::topic;
 use smooth_compose::parts::Lens;
 use smooth_compose::{Backdrop, Gfx, GlassStyle, Shape};
 use smooth_core::color::{rgb, Color, Palette};
 use smooth_core::config::{Config, Glass};
-use smooth_core::files::{parts, placed, target, Look, Looks, Prefs, Target, LIST_ROUND};
+use smooth_core::files::{parts, placed, target, Deed, Look, Order, Prefs, Target, LIST_ROUND};
 use smooth_core::i18n::tr;
-use smooth_core::{rect, store};
+use smooth_core::{rect, store, Rect};
 use smooth_motion::Motion;
-use smooth_platform::folder::{Folder, News, Step, Work};
+use smooth_platform::folder::{can_paste, Folder, News, Step, Work};
 use smooth_platform::util::{self, hwnd, id};
-use smooth_platform::{backdrop, places, stats, wallpaper, wins};
+use smooth_platform::{backdrop, clipboard, places, stats, wallpaper, wins};
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::process::{Child, Command};
@@ -100,6 +101,8 @@ struct Face {
     down: Option<(Place, FilesAct)>,
     /// What is above the list.
     stage: Stage,
+    /// The open menu, where it is, and the line that is lit.
+    menu: Option<(FilesMenu, Rect, Option<usize>)>,
     _target: DesktopWindowTarget,
 }
 
@@ -160,7 +163,7 @@ impl Face {
         root.Children()?.InsertAtTop(&surface.glass.root)?;
         surface.glass.show()?;
         let stage = Stage::new(h, &gfx, st.pal.accent)?;
-        Ok(Face { stage, gfx, st, motion, lens, style, surface, scale, size, flat: false, at: None, on: None, down: None, _target: target })
+        Ok(Face { menu: None, stage, gfx, st, motion, lens, style, surface, scale, size, flat: false, at: None, on: None, down: None, _target: target })
     }
     /// Move the mark there, in pixels of the window.
     fn mark(&mut self, r: Option<[i32; 4]>, goal: bool) -> Result<()> {
@@ -178,6 +181,52 @@ impl Face {
             let r = s.r;
             self.tip(Some((&t, [r.x, r.y - 6.0, r.bottom() + 6.0])));
         }
+    }
+    /// Open a menu above this button, or light another line of it.
+    fn menu(&mut self, what: FilesMenu, by: Option<Rect>, hot: Option<usize>) {
+        let all = view::lines(&self.st.files, what);
+        let at = match (by, &self.menu) {
+            (Some(b), _) => {
+                let (w, h) = view::menu_size(&self.gfx.shared, &all);
+                rect(b.x.min(self.size.0 - w - 8.0).max(8.0), (b.y - h - 6.0).max(8.0), w, h)
+            }
+            (None, Some(m)) => m.1,
+            _ => return,
+        };
+        let new = self.menu.replace((what, at, hot)).is_none();
+        let pal = self.st.pal;
+        let _ = self.stage.menu(at, new, self.scale, &self.motion, |p| view::menu(p, &pal, &all, hot));
+    }
+    /// The line of the open menu under the pointer.
+    fn line(&self) -> Option<usize> {
+        let ((what, r, _), (x, y)) = (self.menu?, self.at?);
+        view::menu_at(&view::lines(&self.st.files, what), r.w, x - r.x, y - r.y)
+    }
+    fn light(&mut self, hot: Option<usize>) {
+        if let Some((what, _, was)) = self.menu {
+            if was != hot {
+                self.menu(what, None, hot);
+            }
+        }
+    }
+    /// The next line with something to choose.
+    fn walk(&mut self, down: bool) {
+        let Some((what, _, hot)) = self.menu else { return };
+        let all = view::lines(&self.st.files, what);
+        let some: Vec<usize> = (0..all.len()).filter(|i| all[*i].is_some()).collect();
+        let n = match (hot.and_then(|h| some.iter().position(|i| *i == h)), down) {
+            (Some(p), true) => (p + 1) % some.len(),
+            (Some(p), false) => (p + some.len() - 1) % some.len(),
+            (None, true) => 0,
+            (None, false) => some.len() - 1,
+        };
+        self.light(Some(some[n]));
+    }
+    /// Close the menu, and say what was lit.
+    fn choose(&mut self) -> Option<FilesAct> {
+        let (what, _, hot) = self.menu.take()?;
+        let _ = self.stage.no_menu(&self.motion);
+        view::lines(&self.st.files, what).into_iter().nth(hot?).flatten().map(|l| l.2)
     }
     fn with<R>(&mut self, f: impl FnOnce(&Cx, &mut Surface, &GlassStyle) -> R) -> R {
         let cx = Cx { gfx: &self.gfx, st: &self.st, motion: self.motion, ctx: Ctx { apps: 0, monitor: 0, w: self.size.0, h: self.size.1 }, scale: self.scale, lens: &self.lens };
@@ -261,9 +310,11 @@ struct Win {
     anew: Cell<bool>,
     watched: Cell<bool>,
     closed: Cell<bool>,
-    looks: Rc<RefCell<Looks>>,
-    /// How the open folder looks from now on.
+    /// How folders look and what they are sorted by.
+    prefs: Rc<RefCell<Prefs>>,
+    /// The same of the open folder, from now on.
     looked: Cell<Option<Look>>,
+    sorted: Cell<Option<Order>>,
 }
 thread_local!(static WIN: RefCell<Option<Rc<Win>>> = const { RefCell::new(None) });
 fn win() -> Option<Rc<Win>> {
@@ -300,8 +351,8 @@ impl Win {
         })?);
         self.folder.replace(Some(f.clone()));
         self.put(&f);
-        let looks = self.looks.clone();
-        f.looks(move |p| looks.try_borrow().map_or(Look::default(), |l| l.of(p)));
+        let prefs = self.prefs.clone();
+        f.looks(move |p| prefs.try_borrow().map_or_else(|_| Default::default(), |l| (l.looks.of(p), l.orders.of(p))));
         self.tint();
         f.rest(stage::time(&self.face.borrow().motion));
         f.go(to);
@@ -340,6 +391,7 @@ impl Win {
             News::Moved => self.moved.set(true),
             News::Changed => {}
             News::Look(l) => self.looked.set(Some(l)),
+            News::Order(o) => self.sorted.set(Some(o)),
             _ => return,
         }
         if !self.spoke.replace(true) {
@@ -351,25 +403,33 @@ impl Win {
         let Some(folder) = self.folder() else { return };
         let moved = self.moved.take();
         let trail = moved.then(|| folder.trail());
-        let ((count, selected), empty) = (folder.counts(), folder.empty());
+        let ((count, selected), empty, order) = (folder.counts(), folder.empty(), folder.order());
         // Of the folder one was in when it was chosen.
-        if let Some(l) = self.looked.take() {
+        let (looked, sorted) = (self.looked.take(), self.sorted.take());
+        if looked.is_some() || sorted.is_some() {
             let here = self.here();
-            self.looks.borrow_mut().set(&here, l);
             let path = file("files.json");
+            // Other windows write it too.
             let mut p: Prefs = store::load(&path);
-            p.looks.set(&here, l);
+            for p in [&mut *self.prefs.borrow_mut(), &mut p] {
+                if let Some(l) = looked {
+                    p.looks.set(&here, l);
+                }
+                if sorted.is_some() {
+                    p.orders.set(&here, sorted);
+                }
+            }
             let _ = store::save(&path, &p);
         }
-        let look = self.looks.borrow().of(&trail.as_ref().and_then(|t| t.last()).map_or_else(|| self.here(), |s| s.path.clone()));
+        let look = self.prefs.borrow().looks.of(&trail.as_ref().and_then(|t| t.last()).map_or_else(|| self.here(), |s| s.path.clone()));
         let mut title = None;
         {
             let mut f = self.face.borrow_mut();
             let v = &mut f.st.files;
-            if !moved && (v.count, v.selected, v.empty, v.look) == (count, selected, empty, look) {
+            if !moved && (v.count, v.selected, v.empty, v.look, v.order) == (count, selected, empty, look, order) {
                 return;
             }
-            (v.count, v.selected, v.empty, v.look) = (count, selected, empty, look);
+            (v.count, v.selected, v.empty, v.look, v.order) = (count, selected, empty, look, order);
             if let Some(t) = trail {
                 v.trail = t.iter().map(|s| s.name.clone()).collect();
                 v.here = t.last().map(|s| s.path.clone()).unwrap_or_default();
@@ -500,6 +560,21 @@ impl Win {
             }
             FilesAct::Place(p) => f.go_to(&p),
             FilesAct::Look(l) => f.view(l),
+            FilesAct::Sort(o) => f.sort(o),
+            FilesAct::Menu(m) => {
+                let mut f = self.face.borrow_mut();
+                let by = f.on.and_then(|p| f.surface.page.spot(p)).map(|s| s.r);
+                f.menu(m, by, None);
+                drop(f);
+                // Until something is chosen, every click is for the menu.
+                unsafe { SetCapture(h) };
+                return;
+            }
+            FilesAct::Do(d) => {
+                // Before, or the name that is being typed would lose the keyboard.
+                self.focus();
+                return f.act(d);
+            }
             FilesAct::Explorer => {
                 let p = self.here();
                 util::thread("explorer", move || explorer(&Target::Folder(p)));
@@ -508,8 +583,24 @@ impl Win {
         }
         self.focus();
     }
+    /// Close the menu, and do what was chosen there.
+    fn chosen(self: &Rc<Self>, yes: bool) {
+        let a = self.face.borrow_mut().choose();
+        let _ = unsafe { ReleaseCapture() };
+        if let Some(a) = a.filter(|_| yes) {
+            self.act(a);
+        }
+    }
     /// Keys, before they go where they were typed. The list comes first.
     fn key(self: &Rc<Self>, m: &MSG) -> bool {
+        if self.face.borrow().menu.is_some() && (WM_KEYFIRST..=WM_KEYLAST).contains(&m.message) {
+            match VIRTUAL_KEY(m.wParam.0 as u16) {
+                _ if m.message != WM_KEYDOWN && m.message != WM_SYSKEYDOWN => {}
+                k @ (VK_UP | VK_DOWN) => self.face.borrow_mut().walk(k == VK_DOWN),
+                k => self.chosen(k == VK_RETURN),
+            }
+            return true;
+        }
         let Some(f) = self.folder() else { return false };
         if f.key(m) {
             return true;
@@ -530,6 +621,7 @@ impl Win {
                 _ => return false,
             },
             WM_KEYDOWN if k == VK_BACK => f.up(),
+            WM_KEYDOWN if k == VK_N && held(VK_CONTROL) && held(VK_SHIFT) && !held(VK_MENU) => f.act(Deed::NewFolder),
             WM_KEYDOWN if held(VK_CONTROL) && !held(VK_MENU) && !held(VK_SHIFT) => match k {
                 VK_N => drop(spawn(&Target::Folder(self.here()), Some(self.face.borrow().st.accent))),
                 VK_W => post(self.h, WM_CLOSE),
@@ -605,6 +697,23 @@ impl Win {
                 let k = self.face.borrow().scale;
                 unsafe { (*(l.0 as *mut MINMAXINFO)).ptMinTrackSize = POINT { x: (640.0 * k) as i32, y: (420.0 * k) as i32 } };
             }
+            WM_MOUSEMOVE | WM_LBUTTONDOWN | WM_LBUTTONUP | WM_RBUTTONDOWN if self.face.borrow().menu.is_some() => {
+                let line = {
+                    let mut f = self.face.borrow_mut();
+                    f.at = Some((x as f32 / f.scale, y as f32 / f.scale));
+                    let line = f.line();
+                    f.light(line);
+                    line
+                };
+                match (m, line) {
+                    (WM_MOUSEMOVE, _) => {
+                        unsafe { SetCursor(LoadCursorW(None, IDC_ARROW).ok()) };
+                    }
+                    (WM_LBUTTONUP, Some(_)) => self.chosen(true),
+                    (WM_LBUTTONDOWN | WM_RBUTTONDOWN, None) => self.chosen(false),
+                    _ => {}
+                }
+            }
             WM_MOUSEMOVE => {
                 if !self.watched.replace(true) {
                     let mut t = TRACKMOUSEEVENT { cbSize: size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: h, dwHoverTime: 0 };
@@ -647,7 +756,20 @@ impl Win {
                     self.act(a);
                 }
             }
-            WM_CAPTURECHANGED => drop(self.face.borrow_mut().release()),
+            WM_CAPTURECHANGED => {
+                // Closing the menu gives the mouse back too.
+                if let Ok(mut f) = self.face.try_borrow_mut() {
+                    drop(f.release());
+                    f.choose();
+                }
+            }
+            WM_CLIPBOARDUPDATE => {
+                let mut f = self.face.borrow_mut();
+                let now = can_paste();
+                if std::mem::replace(&mut f.st.files.paste, now) != now {
+                    f.paint();
+                }
+            }
             WM_APPCOMMAND => {
                 let f = self.folder()?;
                 // The side buttons of the mouse: APPCOMMAND_BROWSER_BACKWARD and _FORWARD.
@@ -864,6 +986,7 @@ fn open_window(to: &Target, accent: Option<Color>) -> Result<()> {
     }
     let mut st = State::new(cfg, util::system_look());
     st.accent = accent.unwrap_or(st.accent);
+    st.files.paste = can_paste();
     let mut p: Prefs = store::load(&file("files.json"));
     let [x, y, w, h] = place(&mut p, st.cfg.general.size.factor());
     crate::app::look(&mut st);
@@ -890,11 +1013,13 @@ fn open_window(to: &Target, accent: Option<Color>) -> Result<()> {
                 anew: Default::default(),
                 watched: Default::default(),
                 closed: Default::default(),
-                looks: Rc::new(RefCell::new(p.looks.clone())),
+                prefs: Rc::new(RefCell::new(p.clone())),
                 looked: Default::default(),
+                sorted: Default::default(),
             });
             WIN.set(Some(me.clone()));
             me.mail.to.store(me.h, SeqCst);
+            clipboard::watch(me.h);
             me.fill(to)?;
             // With the places from the start, if Windows does not take too long.
             let until = Instant::now() + Duration::from_millis(150);

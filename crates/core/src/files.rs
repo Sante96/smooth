@@ -101,17 +101,54 @@ impl Look {
         }
     }
 }
-/// The folders that do not look the usual way, the last one changed at the end.
+/// What the files of a folder are sorted by.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub enum By {
+    Name,
+    Date,
+    Size,
+    Kind,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Order {
+    pub by: By,
+    /// From the last to the first.
+    pub down: bool,
+}
+
+/// What can be done to files here. Windows does it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Deed {
+    Copy,
+    Cut,
+    Paste,
+    Rename,
+    Delete,
+    NewFolder,
+    NewText,
+}
+
+/// Whether this is a folder on a disk, where files can be made.
+pub fn on_disk(path: &str) -> bool {
+    path.starts_with(r"\\") || path.get(1..3) == Some(r":\")
+}
+/// This name, or the first one with a number that nothing has yet. `end` is what comes after the number.
+pub fn unused(name: &str, end: &str, taken: impl Fn(&str) -> bool) -> String {
+    let all = std::iter::once(format!("{name}{end}")).chain((2..).map(|n| format!("{name} ({n}){end}")));
+    all.into_iter().find(|n| !taken(n)).unwrap_or_default()
+}
+
+/// The folders for which something is not the usual, the last one changed at the end.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(transparent)]
-pub struct Looks(Vec<(String, Look)>);
-impl Looks {
-    pub fn of(&self, path: &str) -> Look {
-        self.0.iter().find(|l| l.0.eq_ignore_ascii_case(path)).map_or(Look::default(), |l| l.1)
+pub struct Looks<T = Look>(Vec<(String, T)>);
+impl<T: Copy + Default + PartialEq> Looks<T> {
+    pub fn of(&self, path: &str) -> T {
+        self.0.iter().find(|l| l.0.eq_ignore_ascii_case(path)).map_or(T::default(), |l| l.1)
     }
-    pub fn set(&mut self, path: &str, look: Look) {
+    pub fn set(&mut self, path: &str, look: T) {
         self.0.retain(|l| !l.0.eq_ignore_ascii_case(path));
-        if look != Look::default() {
+        if look != T::default() {
             self.0.push((path.into(), look));
         }
         let old = self.0.len().saturating_sub(500);
@@ -124,6 +161,8 @@ impl Looks {
 #[serde(default)]
 pub struct Prefs {
     pub looks: Looks,
+    /// Folders that somebody sorted. For the others Windows knows best: downloads go by date.
+    pub orders: Looks<Option<Order>>,
     pub place: Option<[i32; 4]>,
     pub full: bool,
 }
@@ -213,6 +252,25 @@ mod tests {
         assert_eq!(up, down);
         // A size that Windows chose.
         assert_eq!((Look::Icons(100).step(true), Look::Icons(100).step(false)), (Look::Icons(128), Look::Icons(96)));
+    }
+    #[test]
+    fn a_new_name_is_not_taken() {
+        let has = ["New.txt", "New (2).txt"];
+        assert_eq!(unused("New", ".txt", |n| has.contains(&n)), "New (3).txt");
+        assert_eq!(unused("New", "", |n| has.contains(&n)), "New");
+    }
+    #[test]
+    fn where_files_can_be_made() {
+        assert!(on_disk(r"C:\") && on_disk(r"\\server\share"));
+        assert!(!on_disk("") && !on_disk("::{20D04FE0-3AEA-1069-A2D8-08002B30309D}") && !on_disk("ż:"));
+    }
+    #[test]
+    fn a_folder_keeps_its_order() {
+        let mut p = Prefs::default();
+        let o = Some(Order { by: By::Date, down: true });
+        p.orders.set(r"C:\A", o);
+        let p: Prefs = serde_json::from_str(&serde_json::to_string(&p).unwrap()).unwrap();
+        assert_eq!((p.orders.of(r"c:\a"), p.orders.of(r"C:\B")), (o, None));
     }
     #[test]
     fn a_folder_keeps_its_look() {

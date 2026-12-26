@@ -56,6 +56,9 @@ pub mod g {
     pub const GLOBE: char = '\u{E774}';
     pub const CALC: char = '\u{E8EF}';
     pub const COPY: char = '\u{E8C8}';
+    pub const CUT: char = '\u{E8C6}';
+    pub const RENAME: char = '\u{E8AC}';
+    pub const SORT: char = '\u{E8CB}';
     pub const PASTE: char = '\u{E77F}';
     pub const CAMERA: char = '\u{E722}';
     pub const MIC: char = '\u{E720}';

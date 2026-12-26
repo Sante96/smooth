@@ -2,7 +2,7 @@
 use crate::views::files::{bubble, bubble_size, nothing};
 use smooth_compose::glass::fade;
 use smooth_compose::parts::Frame;
-use smooth_compose::{Gfx, Layer};
+use smooth_compose::{Gfx, Layer, Painter};
 use smooth_core::color::{Color, Palette};
 use smooth_core::files::LIST_ROUND;
 use smooth_core::{rect, Rect};
@@ -31,6 +31,8 @@ pub struct Stage {
     /// What there is to say about the thing under the pointer. It may stick out of the list.
     tip: Layer,
     tipped: bool,
+    /// It opens upwards from a button.
+    menu: Layer,
     _target: DesktopWindowTarget,
 }
 
@@ -62,7 +64,10 @@ impl Stage {
         let tip = gfx.layer()?;
         tip.visual.SetOpacity(0.0)?;
         root.Children()?.InsertAtTop(&tip.visual)?;
-        Ok(Stage { tip, tipped: false, gfx: gfx.clone(), room, shape, at: rect(0.0, 0.0, 0.0, 0.0), mark, goal: false, words, said: None, _target: target })
+        let menu = gfx.layer()?;
+        menu.visual.SetOpacity(0.0)?;
+        root.Children()?.InsertAtTop(&menu.visual)?;
+        Ok(Stage { menu, tip, tipped: false, gfx: gfx.clone(), room, shape, at: rect(0.0, 0.0, 0.0, 0.0), mark, goal: false, words, said: None, _target: target })
     }
     pub fn color(&self, accent: Color) -> Result<()> {
         self.mark.color(&self.gfx, shade(accent, self.goal))
@@ -96,6 +101,18 @@ impl Stage {
         let [a, b, c, d] = r.map(|v| v as f32);
         self.mark.visual.SetSize(Vector2 { X: self.at.w, Y: self.at.h })?;
         self.mark.go(rect(a - self.at.x, b - self.at.y, c - a, d - b), 6.0 * k, m.feedback(), time)
+    }
+    /// Draw a menu there. `new` if it was not open before.
+    pub fn menu(&mut self, r: Rect, new: bool, k: f32, m: &Motion, draw: impl FnOnce(&mut Painter)) -> Result<()> {
+        self.menu.paint(r.w, r.h, k, draw)?;
+        self.menu.visual.SetOffset(Vector3 { X: (r.x * k).round(), Y: (r.y * k).round(), Z: 0.0 })?;
+        if new {
+            fade(&self.menu.visual, Some(0.0), 1.0, m.content_in().mul_f32(0.6), Duration::ZERO)?;
+        }
+        Ok(())
+    }
+    pub fn no_menu(&mut self, m: &Motion) -> Result<()> {
+        fade(&self.menu.visual, None, 0.0, m.content_out(), Duration::ZERO)
     }
     /// Say this below `[x, top, bottom]`, or above if there is no room, in a window of this size. All in units of the interface. The
     /// first line is the name.

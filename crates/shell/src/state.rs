@@ -6,7 +6,7 @@ use smooth_core::config::{Agents, Config, Island};
 use smooth_core::date::Date;
 use smooth_core::edit::TextBox;
 use smooth_core::feeds::{Town, Weather};
-use smooth_core::files::Look;
+use smooth_core::files::{Deed, Look, Order};
 use smooth_core::ics::Event;
 use smooth_core::release::{Release, Version};
 use smooth_core::stash::{Sort, Stash};
@@ -234,11 +234,21 @@ pub enum FilesAct {
     /// A folder from the column on the left.
     Place(String),
     Look(Look),
+    Sort(Order),
+    /// Something with the files.
+    Do(Deed),
+    Menu(FilesMenu),
     /// The same folder in the window of Windows.
     Explorer,
     Min,
     Max,
     Close,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum FilesMenu {
+    New,
+    Sort,
 }
 
 /// What that window shows around the list. Fixed drives are in `stats.disks`.
@@ -253,6 +263,9 @@ pub struct FilesView {
     /// There is nothing in it, for certain.
     pub empty: bool,
     pub look: Look,
+    pub order: Option<Order>,
+    /// There are files on the clipboard.
+    pub paste: bool,
     /// Name, glyph and path.
     pub places: Vec<(String, char, String)>,
     /// Letters of network drives: how much room they have may take long to find out.
