@@ -3,6 +3,7 @@
 use crate::rubber::{frame, pieces, Band};
 use crate::subclass::*;
 use crate::titles;
+use crate::wheel::{self, Wheel};
 use smooth_core::color::Color;
 use std::cell::{Cell, OnceCell};
 use std::rc::{Rc, Weak};
@@ -69,6 +70,11 @@ struct Eye {
     /// What the wheel was turned by with Ctrl and is not used up.
     turned: Cell<i32>,
     band: Band,
+    wheel: Wheel,
+    /// A place in the first row that is seen, on the screen, if the wheel moves rows.
+    top: Cell<Option<POINT>>,
+    /// Where the names of the columns ended when they were last painted.
+    head: Cell<i32>,
 }
 const LOOK: usize = 0x5303;
 const REST: usize = 0x5304;
@@ -95,6 +101,9 @@ pub(crate) fn watch(h: HWND, dark: bool, accent: Rc<Cell<Color>>, view: Option<I
             told: Cell::new(false),
             turned: Cell::new(0),
             band: Default::default(),
+            wheel: Default::default(),
+            top: Default::default(),
+            head: Default::default(),
         };
         let p = Rc::into_raw(Rc::new(e));
         if !subclass_set(h, Some(proc), 1, p as usize).as_bool() {
@@ -172,17 +181,37 @@ pub(crate) unsafe fn retouch(dc: HDC, [x, y, w, h]: [i32; 4], f: impl FnOnce(HDC
     let _ = DeleteDC(mem);
     let _ = DeleteObject(pic.into());
 }
+/// A colour that is laid on many pixels, in whole numbers: a list as large as the screen is painted for every step of the wheel.
+pub(crate) struct Tint([u32; 4], u32);
+impl Tint {
+    pub fn new(c: Color) -> Tint {
+        Tint([c.b, c.g, c.r, 1.0].map(|v| (v * c.a * 255.0).round() as u32), (c.a * 256.0).round() as u32)
+    }
+    /// On top of this pixel, so much of 256 of it.
+    pub fn over(&self, p: u32, part: u32) -> u32 {
+        let (was, keep) = (p.to_le_bytes(), 65536 - self.1 * part);
+        u32::from_le_bytes(std::array::from_fn(|n| ((was[n] as u32 * keep + self.0[n] * part * 256 + 32768) >> 16).min(255) as u8))
+    }
+    /// As light behind it.
+    pub fn behind(&self, p: u32, part: u32) -> u32 {
+        let was = p.to_le_bytes();
+        let room = part * (255 - was[3] as u32);
+        u32::from_le_bytes(std::array::from_fn(|n| (was[n] as u32 + (self.0[n] * room + 32640) / 65280).min(255) as u8))
+    }
+}
 /// Lay a box in this colour behind what is there. A dark list has no alpha between its files, so their pictures keep their colours.
 /// A light one is a white sheet all over, and there the box lies on top.
 pub(crate) unsafe fn blend(dc: HDC, at: [i32; 4], round: f32, c: Color, dark: bool) {
-    let (w, h) = (at[2], at[3]);
+    let (w, h, edge, tint) = (at[2], at[3], round.ceil() as i32, Tint::new(c));
     retouch(dc, at, |_, bits| {
-        for (i, p) in bits.iter_mut().enumerate() {
-            let a = c.a * cover((i as i32 % w) as f32 + 0.5, (i as i32 / w) as f32 + 0.5, w as f32, h as f32, round);
-            let was = p.to_le_bytes().map(|v| v as f32);
-            let new = [c.b, c.g, c.r, 1.0].map(|v| v * a * 255.0);
-            let (keep, add) = if dark { (1.0, 1.0 - was[3] / 255.0) } else { (1.0 - a, 1.0) };
-            *p = u32::from_le_bytes(std::array::from_fn(|n| (was[n] * keep + new[n] * add).round().min(255.0) as u8));
+        for (y, row) in bits.chunks_exact_mut(w as usize).enumerate() {
+            let y = y as i32;
+            let ends = y < edge || y >= h - edge;
+            for (x, p) in row.iter_mut().enumerate() {
+                let x = x as i32;
+                let part = if ends && (x < edge || x >= w - edge) { (cover(x as f32 + 0.5, y as f32 + 0.5, w as f32, h as f32, round) * 256.0) as u32 } else { 256 };
+                *p = if dark { tint.behind(*p, part) } else { tint.over(*p, part) };
+            }
         }
     });
 }
@@ -290,10 +319,9 @@ impl Eye {
         self.find(h, POINT { x, y }, |a, r| role(a) == ROLE_SYSTEM_LIST && r.top == all.top && r.bottom - r.top < half).map(|f| f.1.bottom)
     }
     fn item(&self, h: HWND, p: POINT) -> Option<(RECT, Mark)> {
-        let title = |a: &IAccessible| role(a) == ROLE_SYSTEM_GROUPING && up(a).is_some_and(|b| role(&b) == ROLE_SYSTEM_GROUPING);
         let (a, mut r) = self.find(h, p, |a, _| matches!(role(a), ROLE_SYSTEM_LISTITEM | ROLE_SYSTEM_SPLITBUTTON) || title(a))?;
         let mut m = match role(&a) {
-            ROLE_SYSTEM_SPLITBUTTON => return Some((r, Mark::Column)),
+            ROLE_SYSTEM_SPLITBUTTON => return Some((titles::cell(r, scale(h)), Mark::Column)),
             ROLE_SYSTEM_LISTITEM => Mark::File,
             _ => {
                 r = titles::group(&a, scale(h))?.1;
@@ -386,6 +414,31 @@ impl Eye {
         (self.tell)(Said::Fold(Some(by)));
         done
     }
+    /// Let the list glide. False if there is nothing to scroll.
+    fn wheel(&self, h: HWND, turn: i32) -> bool {
+        let all = bars(h);
+        let pick = |across: bool| all.iter().copied().find(|b| unsafe { IsWindowVisible(*b).as_bool() && (GetWindowLongW(*b, GWL_STYLE) & SBS_VERT == 0) == across }).unwrap_or_default();
+        let bars = [pick(false), pick(true)];
+        // Some lists only go across.
+        let Some(n) = (0..2).find(|&n| !bars[n].is_invalid() && crate::scrollbar::numbers(bars[n]).is_some()) else { return false };
+        self.wheel.turn(h, bars[n], turn, scale(h), || {
+            let (z, below) = (on_screen(h), on_screen(bars[1]));
+            if n == 1 {
+                self.top.set(None);
+                return (z.right - z.left) as f32;
+            }
+            let p = POINT { x: z.left + (40.0 * scale(h)) as i32, y: z.top };
+            let y = self.head(h, p.x, &z).unwrap_or(z.top);
+            self.top.set(Some(POINT { y, ..p }));
+            (z.bottom - y - (below.bottom - below.top)) as f32
+        })
+    }
+    /// How high the row is that lies this many pixels below the names of the columns.
+    fn row(&self, h: HWND, y: f32) -> Option<f32> {
+        let p = self.top.get()?;
+        let r = self.find(h, POINT { y: p.y + y as i32 + 2, ..p }, |a, _| role(a) == ROLE_SYSTEM_LISTITEM || title(a))?.1;
+        Some((r.bottom - r.top) as f32)
+    }
     fn list(&self, h: HWND, z: &RECT) -> Option<&IAccessible> {
         if self.list.get().is_none() {
             // Whatever is in the middle, the list is around it.
@@ -406,12 +459,23 @@ impl Eye {
                 blend(dc, [r.left - z.left, r.top - z.top, r.right - r.left, r.bottom - r.top], 6.0 * k, self.accent.get().alpha(0.32), self.dark);
             }
             let head = titles::draw(dc, list, self.view.as_ref(), [&z, fresh], (k, self.dark, self.accent.get()), self.on.get());
+            self.head.set(head);
+            bars(h).into_iter().for_each(|b| crate::scrollbar::below(b, head));
             if let Some(r) = band {
                 frame(dc, h, r, head, self.accent.get(), self.dark);
             }
         }
         Some(())
     }
+}
+/// Whether this is the line with the name of a group.
+fn title(a: &IAccessible) -> bool {
+    role(a) == ROLE_SYSTEM_GROUPING && up(a).is_some_and(|b| role(&b) == ROLE_SYSTEM_GROUPING)
+}
+fn on_screen(h: HWND) -> RECT {
+    let mut r = RECT::default();
+    let _ = unsafe { GetWindowRect(h, &mut r) };
+    r
 }
 fn scale(h: HWND) -> f32 {
     unsafe { GetDpiForWindow(h) as f32 / 96.0 }
@@ -474,11 +538,17 @@ unsafe extern "system" fn quiet(h: HWND, _: LPARAM) -> BOOL {
     }
     true.into()
 }
-unsafe extern "system" fn bar(h: HWND, dark: LPARAM) -> BOOL {
-    if crate::wins::class(h) == "ScrollBar" {
-        crate::scrollbar::dress(h, dark.0 != 0);
+/// The scroll bars of this list.
+fn bars(h: HWND) -> Vec<HWND> {
+    unsafe extern "system" fn each(h: HWND, to: LPARAM) -> BOOL {
+        if crate::wins::class(h) == "ScrollBar" {
+            (*(to.0 as *mut Vec<HWND>)).push(h);
+        }
+        true.into()
     }
-    true.into()
+    let mut all = vec![];
+    let _ = unsafe { EnumChildWindows(Some(h), Some(each), LPARAM(&mut all as *mut _ as isize)) };
+    all
 }
 unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM, _: usize, data: usize) -> LRESULT {
     let p = data as *const Eye;
@@ -488,10 +558,16 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM, _: usize, 
     let here = || POINT { x: l.0 as i16 as i32, y: (l.0 >> 16) as i16 as i32 };
     // They are shown long before the list paints itself.
     if e.bars.get() && m != WM_PARENTNOTIFY {
-        let _ = EnumChildWindows(Some(h), Some(bar), LPARAM(e.dark as isize));
+        for b in bars(h) {
+            crate::scrollbar::dress(b, e.dark);
+            crate::scrollbar::below(b, e.head.get());
+        }
     }
     if matches!(m, WM_LBUTTONDOWN | WM_RBUTTONDOWN) {
         e.band.begin(h, here());
+    }
+    if matches!(m, WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN | WM_KEYDOWN) {
+        e.wheel.stop();
     }
     if matches!(m, WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN | WM_KEYDOWN | WM_MOUSEWHEEL | WM_MOUSEHWHEEL) {
         e.hush(h);
@@ -509,8 +585,14 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM, _: usize, 
             if w.0 as u32 & (MK_LBUTTON.0 | MK_RBUTTON.0 | MK_MBUTTON.0) != 0 {
                 // Something is being dragged, or a frame drawn around files.
                 e.set(h, None);
-            } else if !e.on.get().is_some_and(|r| PtInRect(&r.0, p).as_bool()) {
-                e.set(h, e.item(h, p));
+            } else {
+                // Whoever drags files lets go of them without a word to the list.
+                if GetCapture() != h {
+                    e.band.end();
+                }
+                if !e.on.get().is_some_and(|r| PtInRect(&r.0, p).as_bool()) {
+                    e.set(h, e.item(h, p));
+                }
             }
         }
         WM_MOUSELEAVE => {
@@ -537,6 +619,16 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM, _: usize, 
             }
             return LRESULT(0);
         }
+        WM_MOUSEWHEEL if w.0 as u32 & (MK_SHIFT.0 | MK_LBUTTON.0) == 0 && e.wheel(h, (w.0 >> 16) as i16 as i32) => {
+            e.set(h, None);
+            return LRESULT(0);
+        }
+        m if m == wheel::step() => {
+            if e.wheel.go_on(|y| e.row(h, y)) {
+                SetTimer(Some(h), LOOK, 60, None);
+            }
+            return LRESULT(0);
+        }
         // The files move away under the pointer.
         WM_MOUSEWHEEL | WM_MOUSEHWHEEL => {
             if e.on.get().is_some() {
@@ -553,17 +645,32 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM, _: usize, 
             if !e.drops.replace(true) {
                 stand_in(h, Rc::downgrade(&e));
             }
+            if e.band.is_on() {
+                // It is found by its edges, so all of them have to be there.
+                let _ = InvalidateRect(Some(h), None, false);
+            }
             let fresh = CreateRectRgn(0, 0, 0, 0);
             GetUpdateRgn(h, fresh, false);
-            let r = subclass_next(h, m, w, l);
-            let mut all = RECT::default();
-            GetRgnBox(fresh, &mut all);
-            let dc = GetDC(Some(h));
-            SelectClipRgn(dc, Some(fresh));
-            e.paint(h, dc, &all, &pieces(fresh));
-            ReleaseDC(Some(h), dc);
+            let parts = pieces(fresh);
             let _ = DeleteObject(fresh.into());
-            return r;
+            if !parts.is_empty() {
+                // All of it is put together elsewhere, or what Windows draws would be seen for a moment before ours.
+                let mut p = PAINTSTRUCT::default();
+                let dc = BeginPaint(h, &mut p);
+                let mut mem = HDC::default();
+                let b = BeginBufferedPaint(dc, &p.rcPaint, BPBF_TOPDOWNDIB, None, &mut mem);
+                let to = if b == 0 { dc } else { mem };
+                subclass_next(h, WM_PRINTCLIENT, WPARAM(to.0 as usize), LPARAM(PRF_CLIENT as isize));
+                e.paint(h, to, &p.rcPaint, &parts);
+                if b != 0 {
+                    let _ = EndBufferedPaint(b, true);
+                }
+                let _ = EndPaint(h, &p);
+            }
+            // Windows does more than paint then, so it hears of it as well, unless there is something new that it would draw.
+            if GetUpdateRect(h, None, false).as_bool() {
+                return LRESULT(0);
+            }
         }
         // For a picture of the list.
         WM_PRINTCLIENT => {
@@ -603,6 +710,13 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM, _: usize, 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_tint_is_mixed_in() {
+        let t = Tint::new(Color { r: 1.0, g: 0.5, b: 0.0, a: 0.5 });
+        assert_eq!((t.over(0xffff_ffff, 256), t.over(0xffff_ffff, 0), t.over(0, 256)), (0xffff_c080, 0xffff_ffff, 0x8080_4000));
+        // Nothing shines through what is solid.
+        assert_eq!((t.behind(0xff12_3456, 256), t.behind(0x0019_1919, 256)), (0xff12_3456, 0x8099_5919));
+    }
     #[test]
     fn a_box_has_round_corners() {
         let at = |x, y| cover(x, y, 80.0, 40.0, 6.0);

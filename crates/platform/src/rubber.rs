@@ -1,6 +1,6 @@
 //! The frame that one draws around files. Windows paints it blue into the list and offers no other colour, so here it is taken out of
 //! what was painted, and ours goes in.
-use crate::marks::retouch;
+use crate::marks::{retouch, Tint};
 use smooth_core::color::Color;
 use std::cell::Cell;
 use windows::Win32::Foundation::*;
@@ -58,6 +58,9 @@ fn before(p: u32, c: [i32; 3]) -> u32 {
 impl Band {
     pub fn begin(&self, h: HWND, at: POINT) {
         self.0.set(Some((at, scrolled(h))));
+    }
+    pub fn is_on(&self) -> bool {
+        self.0.get().is_some()
     }
     pub fn end(&self) {
         self.0.set(None);
@@ -135,21 +138,19 @@ pub(crate) unsafe fn frame(dc: HDC, h: HWND, r: RECT, head: i32, c: Color, dark:
     let _ = GetClientRect(h, &mut all);
     let (x, y, right, bottom) = (r.left.max(0), r.top.max(head), r.right.min(all.right), r.bottom.min(all.bottom));
     let w = right - x;
+    let [edge, fill] = [0.75, 0.16].map(|a| Tint::new(c.alpha(a)));
     retouch(dc, [x, y, w, bottom - y], |_, bits| {
         for (i, p) in bits.iter_mut().enumerate() {
             let (a, b) = (x + i as i32 % w, y + i as i32 / w);
             let (side, end) = (a == r.left || a == r.right - 1, b == r.top || b == r.bottom - 1);
-            let a = match (side, end) {
+            let tint = match (side, end) {
                 // Round, as far as one pixel can be.
-                (true, true) => 0.0,
-                (false, false) => 0.16,
-                _ => 0.75,
+                (true, true) => continue,
+                (false, false) => &fill,
+                _ => &edge,
             };
-            let was = p.to_le_bytes().map(|v| v as f32);
-            let new = [c.b, c.g, c.r, 1.0].map(|v| v * a * 255.0);
             // Between its files a dark list is light added to the glass.
-            let keep = if dark && was[3] == 0.0 { 1.0 } else { 1.0 - a };
-            *p = u32::from_le_bytes(std::array::from_fn(|n| (was[n] * keep + new[n]).round().min(255.0) as u8));
+            *p = if dark && *p >> 24 == 0 { tint.behind(*p, 256) } else { tint.over(*p, 256) };
         }
     });
 }

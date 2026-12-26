@@ -151,45 +151,27 @@ impl Stage {
         go(&v, name, Some(from), 0.0, m.feedback(), PAUSE)?;
         fade(&v, Some(0.0), 1.0, m.content_in(), PAUSE)
     }
-    /// The files of a group go in under its name, or make room to come out, and what is below follows. Of the new picture only the
-    /// name is of use yet.
+    /// What is below a group moves up over its files, or down from them.
     fn fold(&mut self, [old, new]: [&Rc<Bitmap>; 2], y: f32, by: f32, all: Rect, k: f32, m: &Motion) -> Result<()> {
         // No further than one sees.
         let far = by.abs().min(all.h - y);
         if far == 0.0 {
+            self.show(new, all)?;
             return fade(&self.show(old, all)?, Some(1.0), 0.0, m.content_out(), PAUSE);
         }
-        // The scroll bars stay where they are.
-        let (w, bottom) = (all.w - BAR * k, all.h - BAR * k);
+        // The scroll bar stays where it is.
+        let w = all.w - BAR * k;
         self.show(new, rect(0.0, 0.0, all.w, y))?;
         self.show(new, rect(w, y, BAR * k, all.h - y))?;
-        let (from, to) = if by > 0.0 { (y, y + far) } else { (y + far, y) };
-        if from < bottom {
-            go(&self.show(old, rect(0.0, from, w, bottom - from))?, h!("Offset.Y"), Some(from), to, m.feedback(), PAUSE)?;
-        }
-        if by < 0.0 {
-            let files = self.show(old, rect(0.0, y, w, far))?;
-            let clip = self.gfx.compositor.CreateInsetClip()?;
-            files.SetClip(&clip)?;
-            go(&clip, h!("BottomInset"), Some(0.0), far, m.feedback(), PAUSE)?;
-            fade(&files, Some(1.0), 0.0, m.content_out(), PAUSE)?;
-        }
-        Ok(())
-    }
-    /// What could not be seen before: the files that came out, or what came up from further below.
-    pub fn settled(&mut self, new: Pixels, y: i32, by: i32, k: f32, m: &Motion) -> Result<()> {
-        let (w, high, new) = (new.w as f32, new.h as f32, Bitmap::new(new.w, new.h, new.bgra));
-        let y = (y as f32).clamp(1.0, high - 1.0);
-        let far = (by.abs() as f32).min(high - y);
-        let part = match by {
-            0 => rect(0.0, 0.0, w, high),
-            1.. => rect(0.0, y, w - BAR * k, far),
-            _ => {
-                let top = (high - far - BAR * k).max(y);
-                rect(0.0, top, w - BAR * k, high - top)
-            }
-        };
-        fade(&self.show(&new, part)?, Some(0.0), 1.0, m.content_in(), Duration::ZERO)
+        let opens = by > 0.0;
+        let (below, files) = if opens { (old, new) } else { (new, old) };
+        let (shut, open) = (y, y + far);
+        let (from, to) = if opens { (shut, open) } else { (open, shut) };
+        go(&self.show(below, rect(0.0, y, w, all.h - y))?, h!("Offset.Y"), Some(from), to, m.feedback(), PAUSE)?;
+        let files = self.show(files, rect(0.0, y, w, far))?;
+        let clip = self.gfx.compositor.CreateInsetClip()?;
+        files.SetClip(&clip)?;
+        go(&clip, h!("BottomInset"), Some(open - from), open - to, m.feedback(), PAUSE)
     }
     /// The list itself is there again.
     pub fn still(&mut self) -> Result<()> {

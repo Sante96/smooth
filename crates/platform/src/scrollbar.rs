@@ -14,11 +14,15 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 struct Bar {
     dark: bool,
     upright: bool,
+    /// How much of it is taken by the names of the columns.
+    top: Cell<i32>,
     hover: Cell<bool>,
     /// How far it has grown, from 0 to 1.
     grown: Cell<f32>,
     /// Where on the line the pointer holds it, and the position that gives.
     held: Cell<Option<(i32, i32)>>,
+    /// The position the wheel leads it to.
+    led: Cell<Option<i32>>,
     /// The way it goes while a place beside the line is pressed.
     push: Cell<Option<SCROLLBAR_COMMAND>>,
 }
@@ -52,13 +56,62 @@ pub(crate) fn dress(h: HWND, dark: bool) {
             return;
         }
         let upright = GetWindowLongW(h, GWL_STYLE) & SBS_VERT != 0;
-        let b = Rc::new(Bar { dark, upright, hover: Default::default(), grown: Default::default(), held: Default::default(), push: Default::default() });
+        let b =
+            Rc::new(Bar { dark, upright, top: Default::default(), hover: Default::default(), grown: Default::default(), held: Default::default(), led: Default::default(), push: Default::default() });
         let p = Rc::into_raw(b);
         if !subclass_set(h, Some(proc), 1, p as usize).as_bool() {
             drop(Rc::from_raw(p));
         }
         let _ = InvalidateRect(Some(h), None, false);
     }
+}
+
+fn with<R>(h: HWND, f: impl FnOnce(&Bar) -> R) -> Option<R> {
+    let mut p = 0;
+    if !unsafe { subclass_get(h, Some(proc), 1, &mut p) }.as_bool() {
+        return None;
+    }
+    // The list may take the bar away while it is being told something.
+    let p = p as *const Bar;
+    let b = unsafe {
+        Rc::increment_strong_count(p);
+        Rc::from_raw(p)
+    };
+    Some(f(&b))
+}
+/// The numbers of Windows, if it is one of ours and there is something to scroll.
+pub(crate) fn numbers(h: HWND) -> Option<SCROLLINFO> {
+    with(h, |b| b.now(h).map(|n| n.3))?
+}
+/// It stands beside the files, not beside the names of the columns, which are this high.
+pub(crate) fn below(h: HWND, top: i32) {
+    with(h, |b| {
+        // What lies there is the list's. It has the bar in a window as large as the bar.
+        let around = unsafe { GetParent(h) }.unwrap_or_default();
+        // The list cuts that window as well, and then ours is gone.
+        let mut cut = RECT::default();
+        unsafe { GetWindowRgnBox(around, &mut cut) };
+        if b.upright && (b.top.replace(top) != top || cut.top != top) {
+            unsafe {
+                let part = (top > 0).then(|| CreateRectRgn(0, top, i16::MAX as i32, i16::MAX as i32));
+                SetWindowRgn(around, part, true);
+                let _ = InvalidateRect(Some(h), None, false);
+                let _ = InvalidateRect(GetParent(around).ok(), None, false);
+            }
+        }
+    });
+}
+/// Whether the pointer moves it.
+pub(crate) fn held(h: HWND) -> bool {
+    with(h, |b| b.held.get().is_some() || b.push.get().is_some()).unwrap_or(false)
+}
+/// Bring the list there, as if the line had been pulled.
+pub(crate) fn lead(h: HWND, pos: i32) {
+    with(h, |b| {
+        b.led.set(Some(pos));
+        b.say(h, SB_THUMBTRACK, pos);
+        b.led.set(None);
+    });
 }
 
 impl Bar {
@@ -73,15 +126,15 @@ impl Bar {
             (r.right, r.bottom, k)
         }
     }
-    /// The gap at both ends, the line, the track and the numbers of Windows.
+    /// Where the track begins, the line on it, how long it is and the numbers of Windows.
     fn now(&self, h: HWND) -> Option<(i32, (i32, i32), i32, SCROLLINFO)> {
         let mut s = SCROLLINFO { cbSize: size_of::<SCROLLINFO>() as u32, fMask: SIF_ALL, ..Default::default() };
         unsafe { GetScrollInfo(h, SB_CTL, &mut s) }.ok()?;
         let (long, _, k) = self.size(h);
         let gap = (4.0 * k) as i32;
-        let track = long - 2 * gap;
+        let track = long - self.top.get() - 2 * gap;
         let pos = self.held.get().map_or(s.nPos, |d| d.1);
-        Some((gap, line(track, (28.0 * k) as i32, &s, pos)?, track, s))
+        Some((self.top.get() + gap, line(track, (28.0 * k) as i32, &s, pos)?, track, s))
     }
     fn say(&self, h: HWND, what: SCROLLBAR_COMMAND, pos: i32) {
         let m = if self.upright { WM_VSCROLL } else { WM_HSCROLL };
@@ -265,7 +318,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM, _: usize, 
         // Windows knows of this only when it follows the mouse itself.
         SBM_GETSCROLLINFO => {
             let r = subclass_next(h, m, w, l);
-            if let (Some((_, pos)), Some(s)) = (b.held.get(), (l.0 as *mut SCROLLINFO).as_mut()) {
+            if let (Some(pos), Some(s)) = (b.led.get().or(b.held.get().map(|d| d.1)), (l.0 as *mut SCROLLINFO).as_mut()) {
                 if s.fMask.contains(SIF_TRACKPOS) {
                     s.nTrackPos = pos;
                 }

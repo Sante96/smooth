@@ -213,14 +213,20 @@ The glass is made in two ways, because a list of Windows can only be drawn on bl
 - Light, without transparency, with high contrast, or where Windows lacks what the first needs: our own glass around a list on a solid sheet.
 
 The marks and the scroll bars are ours too (`platform/marks.rs`, `platform/scrollbar.rs`). With a name for its theme the list draws none of its own.
-What is selected is painted into the list right after it has painted itself, so that it scrolls with the files. The mark under the pointer glides,
+What is selected is painted into the list itself, so that it scrolls with the files. The list paints into a picture, ours goes on top, and only
+then is it seen: otherwise what Windows draws would flash up first. The mark under the pointer glides,
 so it lies in a layer above the list (`shell/stage.rs`). Files that are dragged over a folder light it up: our drop target stands before the one of the
 list and only looks on. The names of groups and columns are painted over those of Windows (`platform/titles.rs`). Where all of this is, the list says
 through the interface for screen readers. With high contrast it stays with Windows.
 
 When the folder changes, or a group opens or closes, pictures of the list move, not the list. A window with a still picture (the “curtain”) hides the
-list meanwhile. It is never taken away before the end, because the glass is brighter or darker where windows of the list come and go. Windows
-moves the files of a group on its own for 170 ms but says at once that they are there, so the first pictures come from before.
+list meanwhile. It is never taken away before the end, because the glass is brighter or darker where windows of the list come and go. While a
+group opens or closes, the list does not animate on its own (`FVO_NOANIMATIONS`), so its new look is there at once. That is not for always: new files
+sometimes did not come up then.
+
+The wheel moves a list by three rows at a time, however high they are. Here it glides by pixels instead (`platform/wheel.rs`): a list counts a hundred
+for every row and stops anywhere in between, so we lead its scroll bar there, once for every picture on the screen. A thread that waits for the screen
+gives the beat, and ends with the glide.
 
 The frame that one draws around files is painted blue into the list, and Windows offers no other colour. It is always the same mixture, so
 `platform/rubber.rs` takes it out again and puts ours in; if the edge is not where it should be, the blue one stays. The bubble with what Windows knows

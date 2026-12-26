@@ -36,6 +36,12 @@ pub(crate) fn group(title: &IAccessible, k: f32) -> Option<(RECT, RECT)> {
     Some((all, RECT { left: all.left + px(6.0), top: all.top + px(2.0), right: right.min(all.right), bottom: all.bottom - px(2.0) }))
 }
 
+/// The part of the name of a column that is marked. It lies in the sheet behind all of them.
+pub(crate) fn cell(r: RECT, k: f32) -> RECT {
+    let px = |v: f32| (v * k).round() as i32;
+    RECT { left: r.left + px(2.0), top: r.top + px(2.0), right: r.right - px(2.0), bottom: r.bottom - px(1.0) }
+}
+
 struct Column {
     name: String,
     number: bool,
@@ -93,26 +99,28 @@ pub(crate) fn draw(dc: HDC, list: &IAccessible, view: Option<&IFolderView2>, [z,
     }
     // Above the files that are scrolled halfway out.
     let Some(head) = first.iter().find(|a| role(a) == ROLE_SYSTEM_LIST) else { return 0 };
-    let Some(all) = place(head).map(here) else { return 0 };
+    // The scroll bar begins below them.
+    let Some(all) = place(head).map(|r| RECT { right: z.right - z.left, ..here(r) }) else { return 0 };
     if !seen(&all) {
         return all.bottom;
     }
     let cols = view.and_then(|v| columns(v).ok()).unwrap_or_default();
     strip(dc, all, dark, |ink: &Ink| {
-        // One sheet for all of them, as wide as the marks of the files, and on it the one that the files are sorted by.
+        // One sheet for all of them, from edge to edge. What the files are sorted by only stands out: a box is what lies
+        // under the pointer, here as everywhere.
         let (top, h) = (px(2.0), all.bottom - all.top - px(3.0));
         let sheet = if dark { Color::WHITE.alpha(0.06) } else { Color::BLACK.alpha(0.045) };
         let names = inside(head, usize::MAX);
-        let left = names.first().and_then(place).map_or(0, |r| here(r).left) + px(4.0);
-        unsafe { blend(ink.dc, [left, top, all.right - all.left - px(18.0) - left, h], 7.0 * k, sheet, dark) };
+        let left = names.first().and_then(place).map_or(0, |r| here(r).left) + px(2.0);
+        unsafe { blend(ink.dc, [left, top, all.right - all.left - px(2.0) - left, h], 7.0 * k, sheet, dark) };
         for (n, b) in names.iter().enumerate() {
             let Some(r) = place(b) else { continue };
-            let on = on.is_some_and(|(o, m)| m == Mark::Column && o == r);
-            let (cell, words) = (here(r), name(b));
+            let on = on.is_some_and(|(o, m)| m == Mark::Column && o == cell(r, k));
+            let (all, words) = (here(r), name(b));
             let c = cols.iter().find(|c| c.name == words);
             let (number, sort) = c.map_or((false, 0), |c| (c.number, c.sort));
             // The first one stands over the names, which have a picture before them.
-            let mut r = RECT { left: cell.left + px(if n == 0 { 38.0 } else { 6.0 }), top, right: cell.right - px(8.0), bottom: top + h };
+            let mut r = RECT { left: all.left + px(if n == 0 { 38.0 } else { 8.0 }), top, right: all.right - px(8.0), bottom: top + h };
             if on {
                 // There is a menu here.
                 let end = r.right + px(4.0);
@@ -121,19 +129,17 @@ pub(crate) fn draw(dc: HDC, list: &IAccessible, view: Option<&IFolderView2>, [z,
             }
             let arrow = px(14.0) * (sort != 0) as i32;
             let room = RECT { right: r.right - if number { 0 } else { arrow }, ..r };
+            // Something between it and the next one.
+            let x = all.right - px(1.0);
+            rule(ink.dc, x, x + px(1.0).max(1), top + (h - px(9.0)) / 2, px(9.0), line);
             if sort == 0 {
-                ink.text(&words, room, 12.0 * k, false, number, dim);
-                // Something between it and the next one.
-                let x = cell.right - px(1.0);
-                rule(ink.dc, x, x + px(1.0).max(1), top + (h - px(9.0)) / 2, px(9.0), line);
+                ink.text(&words, room, 12.0 * k, false, number, if on { strong } else { dim });
                 continue;
             }
             let end = r.left + ink.wide(&words, 12.0 * k, true).min(room.right - r.left);
             let x = if number { (r.right - (end - r.left) - arrow).max(r.left - arrow) } else { end + px(4.0) };
-            let (from, to) = if number { (x - px(7.0), r.right + px(7.0)) } else { (r.left - px(8.0), x + px(17.0)) };
-            unsafe { blend(ink.dc, [from, top, to - from, h], 7.0 * k, accent.alpha(0.32), dark) };
             ink.text(&words, room, 12.0 * k, true, number, strong);
-            ink.text(if sort > 0 { "\u{2191}" } else { "\u{2193}" }, RECT { left: x, right: x + px(12.0), ..r }, 12.0 * k, true, false, strong);
+            ink.text(if sort > 0 { "\u{2191}" } else { "\u{2193}" }, RECT { left: x, right: x + px(12.0), ..r }, 12.0 * k, true, false, accent);
         }
     });
     all.bottom

@@ -56,8 +56,6 @@ pub enum News {
     /// The list went to another folder and is hidden: what it looked like there, and what it will look like when it is seen again,
     /// after the time asked for with `rest`. A still picture of the old one stays for `PAUSE`.
     Came(Pixels, Pixels, Way),
-    /// After `Came` with a `Fold`, where only the names in the new picture were in place: now all is. With the same two numbers.
-    Settled(Pixels, i32, i32),
     /// The list is seen again.
     Shown,
     /// Somebody chose how this folder looks, in a menu of the list or with the wheel.
@@ -346,18 +344,15 @@ impl Shared {
     }
     /// The list stays, but a group in it is about to be opened or closed; then with what became of it.
     fn fold(&self, done: Option<(i32, i32)>) {
+        // What is to move, we move. Only now: with this all the time, new files sometimes do not come up in the list.
+        let still = if done.is_none() { FVO_NOANIMATIONS } else { FVO_DEFAULT };
+        let _ = unsafe { self.eb.cast::<IFolderViewOptions>().and_then(|o| o.SetFolderViewOptions(FVO_NOANIMATIONS, still)) };
         match done {
             None => self.leave(Way::Elsewhere),
             Some((y, by)) => {
                 self.way.set(Way::Fold(y, by));
                 self.enter(true);
             }
-        }
-    }
-    /// Windows is done with moving the files on its own.
-    fn settled(&self) {
-        if let (Move::Coming, Way::Fold(y, by), Some(new)) = (self.step.get(), self.way.get(), self.shot()) {
-            self.say(News::Settled(new.pixels(self.dark), y, by));
         }
     }
     /// The new one has something to show, or even all.
@@ -369,14 +364,10 @@ impl Shared {
                 match last.zip(self.shot()) {
                     Some((old, new)) => {
                         self.step.set(Move::Coming);
-                        let more = if matches!(self.way.get(), Way::Fold(..)) { SETTLED } else { PAUSE };
-                        self.later(self.rest.get() + more);
+                        self.later(self.rest.get() + PAUSE);
                         self.say(News::Came(old, new.pixels(self.dark), self.way.get()));
                         unsafe {
                             SetTimer(Some(self.ears.get()), CLEAR, PAUSE.as_millis() as u32, None);
-                            if more == SETTLED {
-                                SetTimer(Some(self.ears.get()), SETTLE, SETTLED.as_millis() as u32, None);
-                            }
                         }
                     }
                     None => self.seen(),
@@ -910,9 +901,6 @@ const RETRY: usize = 1;
 const LOOK: usize = 2;
 const SHOW: usize = 3;
 const CLEAR: usize = 4;
-const SETTLE: usize = 5;
-/// Files slide for 170 ms when a group is opened or closed, though they say at once that they are there.
-const SETTLED: Duration = Duration::from_millis(230);
 /// How long an empty place may be seen before the list says why.
 const WAIT: Duration = Duration::from_millis(300);
 /// Windows can say what happens to folders only to a window.
@@ -932,7 +920,6 @@ unsafe extern "system" fn ears(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
                 RETRY => s.retry(),
                 SHOW => s.seen(),
                 CLEAR => s.clear(),
-                SETTLE => s.settled(),
                 _ => s.look_around(),
             }
             return LRESULT(0);

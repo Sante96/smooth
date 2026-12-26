@@ -29,6 +29,7 @@ pub mod tray;
 pub mod util;
 pub mod wallpaper;
 pub mod web;
+mod wheel;
 pub mod wins;
 
 use std::sync::Arc;
