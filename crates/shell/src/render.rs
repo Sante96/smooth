@@ -32,6 +32,9 @@ use windows::Win32::System::WinRT::*;
 /// What the compositor needs on this thread, for as long as it is used.
 pub fn queue() -> Result<windows::System::DispatcherQueueController> {
     unsafe {
+        // Tests come and go on threads of their own. When the last one ends, Windows unloads the compositor, and what `windows` remembers of it leads nowhere.
+        #[cfg(test)]
+        windows::Win32::System::Com::CoIncrementMTAUsage()?;
         RoInitialize(RO_INIT_SINGLETHREADED)?;
         CreateDispatcherQueueController(DispatcherQueueOptions { dwSize: size_of::<DispatcherQueueOptions>() as u32, threadType: DQTYPE_THREAD_CURRENT, apartmentType: DQTAT_COM_STA })
     }
