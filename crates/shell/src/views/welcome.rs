@@ -1,4 +1,4 @@
-//! The first run: three short questions and nothing else.
+//! The first run: a few short questions and nothing else.
 use crate::state::*;
 use crate::ui::*;
 use smooth_core::config::{Edge, Theme};
@@ -6,13 +6,17 @@ use smooth_core::i18n::tr;
 use smooth_core::{rect, Rect};
 use std::rc::Rc;
 
-pub const SIZE: (f32, f32) = (520.0, 400.0);
+pub const SIZE: (f32, f32) = (520.0, 420.0);
+/// The step with the last question.
+pub const LAST: u8 = 3;
+/// What it is, what it does, whether it is on, and what a click does.
+type Row<'a> = (&'a str, &'a str, bool, Act);
 
 pub fn draw(ui: &mut Ui, step: u8) {
     let (st, c) = (ui.st, ui.c);
     let mut a = ui.p.area().inset(34.0, 30.0);
     let mut foot = a.cut_bottom(40.0);
-    for i in 0..3u8 {
+    for i in 0..=LAST {
         let on = i == step;
         ui.p.fill(rect(foot.x + i as f32 * 14.0 + if i > step { 14.0 } else { 0.0 }, foot.cy() - 3.5, if on { 21.0 } else { 7.0 }, 7.0), 3.5, if on { c.accent } else { c.track });
     }
@@ -27,6 +31,7 @@ pub fn draw(ui: &mut Ui, step: u8) {
             a.cut_top(h + 20.0);
             for (gl, t) in [
                 (g::KEYBOARD, tr("The Windows key opens Start and search")),
+                (g::FOLDER, tr("Folders, menus and copying can look like the rest")),
                 (g::SHIELD, tr("No account, no tracking, everything stays on this PC")),
                 (g::RESTART, tr("Quit at any time and your taskbar comes back")),
             ] {
@@ -54,11 +59,22 @@ pub fn draw(ui: &mut Ui, step: u8) {
             ui.button(foot.cut_right(110.0).inset(6.0, 0.0), None, tr("Back"), Kind::Quiet, Act::Open(What::Welcome(0)));
             ui.button(next, None, tr("Continue"), Kind::Primary, Act::Open(What::Welcome(2)));
         }
+        2 => {
+            head(ui, &mut a, tr("And your folders?"), tr("File Explorer stays where it is, whatever you choose."));
+            let f = &st.cfg.files;
+            let mut all: Vec<Row> = vec![(tr("Open folders with Smooth"), tr("Win+E and File Explorer on the bar too"), f.ours, Act::Set(Rc::new(|c| c.files.ours ^= true)))];
+            if f.ours {
+                all.push((tr("Also from other programs"), tr("As long as Smooth runs"), f.all, Act::Set(Rc::new(|c| c.files.all ^= true))));
+            }
+            all.push((tr("Smooth menu on the right button"), tr("On the desktop and in File Explorer"), f.menu, Act::Set(Rc::new(|c| c.files.menu ^= true))));
+            rows(ui, a, all);
+            ui.button(foot.cut_right(110.0).inset(6.0, 0.0), None, tr("Back"), Kind::Quiet, Act::Open(What::Welcome(1)));
+            ui.button(next, None, tr("Continue"), Kind::Primary, Act::Open(What::Welcome(3)));
+        }
         _ => {
             head(ui, &mut a, tr("How deep should it go?"), tr("Everything here can be undone with one click."));
             let g = &st.cfg.general;
-            type Row<'a> = (&'a str, &'a str, bool, Act);
-            let rows: [Row; 3] = [
+            let all: Vec<Row> = vec![
                 (tr("Replace the taskbar"), tr("The Windows taskbar hides while this runs"), g.replace_taskbar, Act::Set(Rc::new(|c| c.general.replace_taskbar ^= true))),
                 (tr("Windows key and Alt+Tab"), tr("Open Start and the window switcher from here"), g.win_key && g.alt_tab, {
                     let on = !(g.win_key && g.alt_tab);
@@ -66,18 +82,21 @@ pub fn draw(ui: &mut Ui, step: u8) {
                 }),
                 (tr("Start with Windows"), tr("Be there right after signing in"), st.autostart, Act::Autostart(!st.autostart)),
             ];
-            for (t, s, on, act) in rows {
-                let r = a.cut_top(60.0).inset(0.0, 4.0);
-                ui.card(r);
-                let pad = 16.0;
-                let q = r.inset(pad, 0.0);
-                ui.text(t, rect(q.x, q.y + 7.0, q.w - 60.0, 20.0), 13.5, 600, c.text);
-                ui.text(s, rect(q.x, q.y + 27.0, q.w - 60.0, 18.0), 12.0, 400, c.dim);
-                ui.toggle(r, pad, 16.0, on, t, act);
-            }
-            ui.button(foot.cut_right(110.0).inset(6.0, 0.0), None, tr("Back"), Kind::Quiet, Act::Open(What::Welcome(1)));
+            rows(ui, a, all);
+            ui.button(foot.cut_right(110.0).inset(6.0, 0.0), None, tr("Back"), Kind::Quiet, Act::Open(What::Welcome(2)));
             ui.button(next, None, tr("Start"), Kind::Primary, Act::Close);
         }
+    }
+}
+fn rows(ui: &mut Ui, mut a: Rect, all: Vec<Row>) {
+    for (t, s, on, act) in all {
+        let r = a.cut_top(60.0).inset(0.0, 4.0);
+        ui.card(r);
+        let pad = 16.0;
+        let q = r.inset(pad, 0.0);
+        ui.text(t, rect(q.x, q.y + 7.0, q.w - 60.0, 20.0), 13.5, 600, ui.c.text);
+        ui.text(s, rect(q.x, q.y + 27.0, q.w - 60.0, 18.0), 12.0, 400, ui.c.dim);
+        ui.toggle(r, pad, 16.0, on, t, act);
     }
 }
 fn head(ui: &mut Ui, a: &mut Rect, title: &str, sub: &str) {
