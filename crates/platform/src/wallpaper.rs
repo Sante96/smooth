@@ -38,14 +38,14 @@ pub fn live() -> Option<isize> {
         next(Some(progman), None).into_iter().chain(old).filter(shell).find(foreign).map(|h| h.0 as isize)
     }
 }
-/// The part of it on the monitor at a point.
-fn frame(x: i32, y: i32) -> Option<Pixels> {
+/// The upper `most` rows of it, and where it is.
+fn grab(most: i32) -> Option<(Pixels, RECT)> {
     let h = hwnd(live()?);
     unsafe {
         let mut r = RECT::default();
         GetWindowRect(h, &mut r).ok()?;
         let screen = GetDC(None);
-        let (dc, b) = (CreateCompatibleDC(Some(screen)), CreateCompatibleBitmap(screen, r.right - r.left, r.bottom - r.top));
+        let (dc, b) = (CreateCompatibleDC(Some(screen)), CreateCompatibleBitmap(screen, r.right - r.left, most.min(r.bottom - r.top)));
         ReleaseDC(None, screen);
         let was = SelectObject(dc, b.into());
         let ok = PrintWindow(h, dc, PRINT_WINDOW_FLAGS(PW_RENDERFULLCONTENT)).as_bool();
@@ -53,8 +53,13 @@ fn frame(x: i32, y: i32) -> Option<Pixels> {
         let all = image::from_hbitmap(b).filter(|_| ok);
         let _ = DeleteObject(b.into());
         let _ = DeleteDC(dc);
-        let all = all?;
-
+        Some((all?, r))
+    }
+}
+/// The part of it on the monitor at a point.
+pub fn frame(x: i32, y: i32) -> Option<Pixels> {
+    let (all, r) = grab(i32::MAX)?;
+    unsafe {
         let mut i = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
         let _ = GetMonitorInfoW(MonitorFromPoint(POINT { x, y }, MONITOR_DEFAULTTONEAREST), &mut i);
         let within = |v: i32, max: u32| v.clamp(0, max as i32) as usize;
@@ -69,6 +74,52 @@ fn frame(x: i32, y: i32) -> Option<Pixels> {
         Some(Pixels { w: (right - left) as u32, h: (bottom - top) as u32, bgra })
     }
 }
+
+/// Tells when a live wallpaper is another one: nobody else does. Looks at a strip along its upper edge only, which costs next to nothing.
+pub struct Watch {
+    last: Vec<u8>,
+    /// It has changed, and perhaps is still fading over.
+    stir: bool,
+    /// How many times it may still ask for a look at all of the picture. A film would ask for ever.
+    left: f32,
+}
+impl Default for Watch {
+    fn default() -> Self {
+        Watch { last: vec![], stir: false, left: 8.0 }
+    }
+}
+impl Watch {
+    /// Twice a second. Whether the whole picture is worth a look.
+    pub fn look(&mut self) -> bool {
+        grab(48).is_some_and(|(p, _)| self.news(cells(&p)))
+    }
+    fn news(&mut self, now: Vec<u8>) -> bool {
+        self.left = (self.left + 1.0 / 60.0).min(8.0);
+        // Black all over while one goes and the next has not come.
+        if now.iter().all(|v| *v == 0) {
+            return false;
+        }
+        let apart: u32 = self.last.iter().zip(&now).map(|(a, b)| a.abs_diff(*b) as u32).sum();
+        let first = self.last.is_empty();
+        let moved = !first && (self.last.len() != now.len() || apart > 6 * now.len() as u32);
+        if first || moved {
+            self.last = now;
+        }
+        // Once more when it has come to rest.
+        let ask = (moved || self.stir) && self.left >= 1.0;
+        self.stir = moved;
+        if ask {
+            self.left -= 1.0;
+        }
+        ask
+    }
+}
+/// The mean colours along the lowest row, so that something small that moves does not count.
+fn cells(p: &Pixels) -> Vec<u8> {
+    let row = &p.bgra[(p.h as usize - 1) * p.w as usize * 4..];
+    row.chunks(64 * 4).flat_map(|c| (0..3).map(|i| (c.iter().skip(i).step_by(4).map(|v| *v as usize).sum::<usize>() / (c.len() / 4)) as u8)).collect()
+}
+
 pub fn current(x: i32, y: i32) -> Picture {
     frame(x, y).map_or_else(|| still(x, y), Picture::Frame)
 }
@@ -173,4 +224,23 @@ pub fn choices(max: usize) -> Vec<String> {
     }
     out.truncate(max);
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn another_wallpaper_is_noticed() {
+        let (a, b) = (vec![40; 180], vec![90; 180]);
+        let mut w = Watch::default();
+        assert!(!w.news(a.clone()) && !w.news(a.clone()), "nothing has changed");
+        assert!(!w.news(vec![43; 180]), "a little light is no other picture");
+        assert!(!w.news(vec![0; 180]), "nothing to see yet");
+        assert!(w.news(vec![65; 180]) && w.news(b.clone()) && w.news(b.clone()), "fading, there, and at rest");
+        assert!(!w.news(b.clone()));
+        // A film does not go on asking.
+        let asked = (0..240).filter(|i| w.news(if i % 2 == 0 { a.clone() } else { b.clone() })).count();
+        assert!((5..=12).contains(&asked), "{asked}");
+    }
 }

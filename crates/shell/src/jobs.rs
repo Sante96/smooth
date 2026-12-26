@@ -63,6 +63,8 @@ pub enum Msg {
     Agents(Option<Vec<Agent>>),
     /// A small picture of the desktop, its colour, and blurred ones for glass, by screen.
     Wallpaper(Pixels, Option<Color>, Vec<(isize, Pixels)>),
+    /// The live wallpaper is another one.
+    Live,
     Wallpapers(Vec<String>),
     ChosenIcon(String, String),
     /// Colour under the pointer while picking; `true` when it was clicked.
@@ -204,6 +206,23 @@ pub fn stats(link: &Link) -> Sender<Option<bool>> {
             }
             let now = s.sample();
             link.send(Msg::Stats(now, top.map(|m| s.top(6, m))));
+        }
+    });
+    tx
+}
+
+/// Looks whether a live wallpaper is another one, each time it is asked.
+pub fn watch(link: &Link) -> Sender<()> {
+    let (tx, rx) = channel();
+    let link = link.clone();
+    thread("live wallpaper", move || {
+        let mut w = os::wallpaper::Watch::default();
+        while rx.recv().is_ok() {
+            // Only the last time counts, should reading take longer than that.
+            while rx.try_recv().is_ok() {}
+            if w.look() {
+                link.send(Msg::Live);
+            }
         }
     });
     tx
@@ -472,11 +491,19 @@ fn codex() -> Option<Plan> {
 }
 
 /// `screens`: the ones that need a blurred picture, as id, x, y, width, height. With `now`, nothing happens unless
-/// another colour than that has taken over.
+/// another colour than that has taken over in a live one.
 pub fn wallpaper(link: &Link, main: (i32, i32), screens: Vec<(isize, i32, i32, i32, i32)>, now: Option<Color>) {
     let link = link.clone();
     thread("wallpaper", move || {
-        let small = os::wallpaper::pixels(&os::wallpaper::current(main.0, main.1), 320, 180);
+        let seen = match now {
+            None => os::wallpaper::current(main.0, main.1),
+            // It cannot be read just now. The picture of Windows behind it says nothing.
+            Some(_) => match os::wallpaper::frame(main.0, main.1) {
+                Some(f) => os::wallpaper::Picture::Frame(f),
+                None => return,
+            },
+        };
+        let small = os::wallpaper::pixels(&seen, 320, 180);
         let accent = smooth_core::color::accent(&small.rgba());
         if now.is_some_and(|n| accent.is_none_or(|a| smooth_core::color::alike(a, n))) {
             return;

@@ -70,6 +70,22 @@ impl Frame {
             self.shape.SetFillBrush(&b)
         }
     }
+    /// A highlight like light that falls in from the upper left, instead of one colour all over.
+    pub fn soft(gfx: &Gfx, area: (f32, f32), col: Color) -> Result<Frame> {
+        let f = Frame::new(gfx, area, 0.0, col)?;
+        f.light(gfx, col)?;
+        Ok(f)
+    }
+    pub fn light(&self, gfx: &Gfx, col: Color) -> Result<()> {
+        let c = &gfx.compositor;
+        let b = c.CreateLinearGradientBrush()?;
+        b.SetStartPoint(v2(0.0, 0.0))?;
+        b.SetEndPoint(v2(1.0, 1.0))?;
+        for (at, k) in [(0.0, 1.3), (0.5, 0.6), (1.0, 0.15)] {
+            b.ColorStops()?.Append(&c.CreateColorGradientStopWithOffsetAndColor(at, ui_color(col.alpha(col.a * k)))?)?;
+        }
+        self.shape.SetFillBrush(&b)
+    }
     pub fn at(&self) -> Option<Rect> {
         self.at.get()
     }

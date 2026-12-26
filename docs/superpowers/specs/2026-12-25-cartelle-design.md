@@ -190,6 +190,8 @@ file dell'utente.
 
 ## Più avanti, fuori da questo progetto
 
+- **Chiesto il 26/12/2026, da fare dopo il pezzo 4:** la finestra di avanzamento di copia, spostamento ed eliminazione nello stile di Smooth,
+  al posto di quella di Windows (percentuale, grafico, pausa, annulla, nome, tempo ed elementi rimanenti).
 - Anteprima del file a destra.
 - Menu del tasto destro in stile Smooth, con quello di Windows per le voci degli altri programmi.
 - Apertura al posto di Esplora file in tutto il sistema. L'idea è registrarsi per l'utente come programma che apre le cartelle, così

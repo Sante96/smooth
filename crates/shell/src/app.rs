@@ -39,6 +39,8 @@ pub enum Tick {
     Minute,
     Second,
     Stats,
+    /// Is the live wallpaper another one?
+    Live,
     /// Something the pill shows has run out.
     Pill,
     Windows,
@@ -127,6 +129,7 @@ pub struct Services {
     pub notes: Sender<notify::Cmd>,
     pub light: Sender<power::Cmd>,
     pub stats: Sender<Option<bool>>,
+    pub live: Sender<()>,
     pub clips: Sender<()>,
     pub loader: Loader,
 }
@@ -193,6 +196,8 @@ pub struct App {
     pub game: bool,
     visible: bool,
     listening: bool,
+    /// Another program draws the wallpaper.
+    live: bool,
     used: (String, i64),
     /// The last notification shown, and when.
     said: (String, Instant),
@@ -280,6 +285,7 @@ impl App {
             notes: notify::start(link.post(Msg::Notes)),
             light: power::brightness(link.post(Msg::Screens)),
             stats: jobs::stats(&link),
+            live: jobs::watch(&link),
             clips: jobs::clips(&link),
             loader: Loader::new(&link),
         };
@@ -321,6 +327,7 @@ impl App {
             game: false,
             visible: true,
             listening: false,
+            live: false,
             used: (String::new(), util::now()),
             said: (String::new(), Instant::now()),
             failed: 0,
@@ -482,9 +489,15 @@ impl App {
         crate::uia::publish(self);
     }
 
+    fn bar_seen(&self) -> bool {
+        self.visible && !self.game && self.screens.iter().any(|s| s.side == Side::Here)
+    }
     /// Start and stop whatever costs something, depending on what is on show.
     fn demand(&mut self) {
-        let bar = self.visible && !self.game && self.screens.iter().any(|s| s.side == Side::Here);
+        let bar = self.bar_seen();
+        if bar && self.live && !self.waiting(Tick::Live) {
+            self.after(Tick::Live, 500);
+        }
         let widget = match self.shown.panel.as_ref().map(|p| &p.what) {
             Some(What::Widget(i)) => Some(*i),
             _ => None,
@@ -544,9 +557,10 @@ impl App {
                 self.dirty |= topic::CLOCK | topic::AGENDA;
                 self.power();
                 self.screen_time();
-                // A live wallpaper does not say when it is another one.
+                // Neither does a live wallpaper say that it has started, nor that it is another one.
                 if self.visible && !self.game && smooth_platform::wallpaper::live().is_some() {
                     self.wallpaper(Some(self.st.accent));
+                    self.live = true;
                 }
                 self.after(Tick::Minute, (60 - self.st.now.rem_euclid(60)) as u64 * 1000 + 20);
             }
@@ -555,6 +569,16 @@ impl App {
                     self.timer_done();
                 }
                 self.dirty |= topic::TIMER | if self.shown.panel.as_ref().is_some_and(|p| p.what == What::Home) { topic::MEDIA } else { 0 };
+            }
+            Tick::Live => {
+                self.live = smooth_platform::wallpaper::live().is_some();
+                if !self.live {
+                    // What Windows shows is back.
+                    self.wallpaper(None);
+                } else if self.bar_seen() {
+                    let _ = self.to.live.send(());
+                    self.after(Tick::Live, 500);
+                }
             }
             Tick::Stats => {
                 let top = match self.shown.panel.as_ref().map(|p| &p.what) {
@@ -1071,7 +1095,9 @@ impl App {
                     self.agents(now);
                 }
             }
+            Msg::Live => self.wallpaper(Some(self.st.accent)),
             Msg::Wallpaper(small, accent, blurred) => {
+                self.live = smooth_platform::wallpaper::live().is_some();
                 st.wallpaper = Some(Bitmap::new(small.w, small.h, small.bgra));
                 self.walls = blurred.into_iter().map(|(id, p)| (id, Bitmap::new(p.w, p.h, p.bgra))).collect();
                 let accent = accent.unwrap_or(smooth_core::color::rgb(0x7aa2f7));

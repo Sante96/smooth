@@ -22,6 +22,11 @@ those who use Smooth: what they will notice, in plain words.
   right click. USB sticks come and go by themselves, network drives show how much room they have, and the recycle bin is at the bottom. Files can be
   dropped on all of these, on the path and on the tabs.
 
+### Better
+
+- The colour follows a live wallpaper (Wallpaper Engine and its like) within about a second. It took up to a minute before.
+- What lies under the pointer is lit softly from one corner, with a touch of your colour, instead of being covered by a plain grey.
+
 ## 0.4.1
 
 ### Fixed

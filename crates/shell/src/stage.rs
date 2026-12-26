@@ -38,7 +38,7 @@ pub struct Stage {
 
 /// One sees the file through it.
 fn shade(accent: Color, goal: bool) -> Color {
-    accent.alpha(if goal { 0.45 } else { 0.18 })
+    accent.alpha(if goal { 0.45 } else { 0.14 })
 }
 /// How long a new list needs to arrive.
 pub fn time(m: &Motion) -> Duration {
@@ -59,7 +59,7 @@ impl Stage {
         let words = gfx.layer()?;
         words.visual.SetOpacity(0.0)?;
         room.Children()?.InsertAtTop(&words.visual)?;
-        let mark = Frame::new(gfx, (0.0, 0.0), 0.0, shade(accent, false))?;
+        let mark = Frame::soft(gfx, (0.0, 0.0), shade(accent, false))?;
         room.Children()?.InsertAtTop(&mark.visual)?;
         let tip = gfx.layer()?;
         tip.visual.SetOpacity(0.0)?;
@@ -70,7 +70,13 @@ impl Stage {
         Ok(Stage { menu, tip, tipped: false, gfx: gfx.clone(), room, shape, at: rect(0.0, 0.0, 0.0, 0.0), mark, goal: false, words, said: None, _target: target })
     }
     pub fn color(&self, accent: Color) -> Result<()> {
-        self.mark.color(&self.gfx, shade(accent, self.goal))
+        let col = shade(accent, self.goal);
+        // Where files would land is told plainly.
+        if self.goal {
+            self.mark.color(&self.gfx, col)
+        } else {
+            self.mark.light(&self.gfx, col)
+        }
     }
     /// Where the list is, in pixels of the window, and whether it is empty; the words say what to do if files can be put there.
     pub fn place(&mut self, at: Rect, k: f32, pal: &Palette, empty: Option<Nothing>, m: &Motion) -> Result<()> {
