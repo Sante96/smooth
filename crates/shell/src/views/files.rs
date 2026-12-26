@@ -30,9 +30,11 @@ pub fn draw(ui: &mut Ui) {
         ui.spot(r, label, 10.0, Act::Files(act)).tip = Some(format!("{label}\n{keys}"));
         x += 36.0;
     }
-    let mut x = p.card.x.max(x + 8.0);
+    let x = p.card.x.max(x + 8.0);
     let end = a.w - 12.0 - 114.0;
-    path(ui, &mut x, end - 16.0);
+    let r = rect(end - 12.0 - if a.w >= 900.0 { 220.0 } else { 150.0 }, 12.0, if a.w >= 900.0 { 220.0 } else { 150.0 }, 32.0);
+    path(ui, rect(x, r.y, r.x - 8.0 - x, r.h));
+    search(ui, r);
 
     let max = if f.full { (g::RESTORE, tr("Restore")) } else { (g::MAXIMISE, tr("Maximise")) };
     for (i, (glyph, label, act)) in [(g::MINIMISE, tr("Minimise"), FilesAct::Min), (max.0, max.1, FilesAct::Max), (g::LEAVE, tr("Close"), FilesAct::Close)].into_iter().enumerate() {
@@ -59,14 +61,18 @@ pub fn draw(ui: &mut Ui) {
         let s = ui.spot(r, label, 9.0, Act::Files(FilesAct::Look(look)));
         (s.role, s.tip) = (Role::Radio(on), Some(format!("{label}\n{}", tr("Ctrl and the wheel change the view"))));
     }
-    ui.text(&status(f.count, f.selected), rect(foot.x, foot.y, (foot.w - 88.0).max(0.0), foot.h), 12.0, 400, c.dim);
+    let mut words = status(f.count, f.selected);
+    if f.busy {
+        words = format!("{} {words}", tr("Searching…"));
+    }
+    ui.text(&words, rect(foot.x, foot.y, (foot.w - 88.0).max(0.0), foot.h), 12.0, 400, c.dim);
     tools(ui, p.tools);
 }
 
 /// New things, what can be done with the selected ones, and how all of them are seen: the row that File Explorer has too.
 fn tools(ui: &mut Ui, row: Rect) {
     let (f, c) = (&ui.st.files, ui.c);
-    let (real, some) = (on_disk(&f.here), f.selected > 0);
+    let (real, some) = (on_disk(&f.here) && !f.finding, f.selected > 0);
     // Words only where there is room for them.
     let words = row.w >= 700.0;
     let mut x = row.x;
@@ -170,16 +176,25 @@ pub fn menu(p: &Painter, pal: &Palette, all: &[Line], hot: Option<usize>) {
     }
 }
 
-/// In the middle of an empty folder. `hint`: whether files can be put there.
-pub fn nothing(p: &Painter, pal: &Palette, hint: bool) {
+/// Why the list is empty.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Nothing {
+    /// Files can be put there.
+    Folder,
+    /// They cannot.
+    Place,
+    Search,
+}
+/// In the middle of an empty list.
+pub fn nothing(p: &Painter, pal: &Palette, why: Nothing) {
     let a = p.area();
     let y = (a.h / 2.0 - 78.0).max(28.0);
     let r = rect(a.cx() - 38.0, y, 76.0, 76.0);
     p.fill(r, 38.0, pal.accent.alpha(0.14));
-    p.icon(g::FOLDER, r, 30.0, pal.accent);
+    p.icon(if why == Nothing::Search { g::SEARCH } else { g::FOLDER }, r, 30.0, pal.accent);
     let line = |s, y, h, size, weight, c| p.text(s, rect(8.0, y, (a.w - 16.0).max(0.0), h), Ui::style(size, weight, c, Align::Center));
-    line(tr("Nothing here yet"), y + 90.0, 24.0, 16.0, 600, pal.text);
-    if hint {
+    line(if why == Nothing::Search { tr("Nothing was found") } else { tr("Nothing here yet") }, y + 90.0, 24.0, 16.0, 600, pal.text);
+    if why == Nothing::Folder {
         line(tr("Drop files here, or paste them with Ctrl+V"), y + 115.0, 20.0, 12.5, 400, pal.dim);
     }
 }
@@ -215,19 +230,46 @@ pub fn list_color(dark: bool) -> Color {
     }
 }
 
-fn path(ui: &mut Ui, x: &mut f32, end: f32) {
+/// The path, or a field to write one.
+fn path(ui: &mut Ui, bar: Rect) {
+    if ui.st.field == Some(Field::Path) {
+        ui.field(bar, Field::Path, tr("Write the path"), None, 13.5);
+        return;
+    }
     let (f, c) = (&ui.st.files, ui.c);
+    ui.p.fill(bar, 14.0, c.well);
+    let (mut at, end) = (bar.x + 4.0, bar.right() - 4.0);
+    let x = &mut at;
     let widths: Vec<f32> = f.trail.iter().map(|s| ui.p.measure(s, 14.0, 600).ceil() + 20.0).collect();
-    for i in first_shown(&widths, GAP, end - *x)..widths.len() {
+    // Some room is always left to click beside it.
+    for i in first_shown(&widths, GAP, end - *x - 30.0)..widths.len() {
         let last = i + 1 == widths.len();
-        let r = rect(*x, 12.0, widths[i].min(end - *x).max(24.0), 32.0);
+        let r = rect(*x, bar.y + 3.0, widths[i].min(end - *x - 30.0).max(24.0), bar.h - 6.0);
         ui.center(&f.trail[i], r.inset(8.0, 0.0), 14.0, if last { 600 } else { 400 }, if last { c.text } else { c.dim });
         ui.spot(r, &f.trail[i], 10.0, Act::Files(FilesAct::Crumb(i)));
         *x = r.right();
         if !last {
-            ui.p.icon(g::RIGHT, rect(*x, 12.0, GAP, 32.0), 9.0, c.faint);
+            ui.p.icon(g::RIGHT, rect(*x, bar.y, GAP, bar.h), 9.0, c.faint);
             *x += GAP;
         }
+    }
+    let label = tr("Write the path");
+    let s = ui.spot(rect(*x, bar.y, bar.right() - *x, bar.h), label, 0.0, Act::Files(FilesAct::Write));
+    (s.glow, s.tip) = (None, Some(format!("{label}\nCtrl+L")));
+}
+
+fn search(ui: &mut Ui, mut r: Rect) {
+    let on = !ui.st.draft(Field::Find).is_empty();
+    ui.field(r, Field::Find, tr("Search here"), Some(g::SEARCH), 13.0);
+    let label = tr("End the search");
+    let s = ui.out.spots.last_mut().unwrap();
+    s.tip = (!on).then(|| format!("{}\nCtrl+F", tr("Search here")));
+    if on {
+        let x = r.cut_right(30.0);
+        s.r = r;
+        ui.p.fill(x.inset(3.0, 4.0), 9.0, ui.c.raised);
+        ui.p.icon(g::LEAVE, x, 9.0, ui.c.dim);
+        ui.spot(x.inset(3.0, 4.0), label, 9.0, Act::Files(FilesAct::Clear)).tip = Some(format!("{label}\nEsc"));
     }
 }
 
@@ -324,6 +366,8 @@ mod tests {
         let count = |t: fn(&FilesAct) -> bool| spots.iter().filter(|s| matches!(&s.act, Act::Files(a) if t(a))).count();
         for one in [
             count(|a| matches!(a, FilesAct::Back)),
+            count(|a| matches!(a, FilesAct::Write)),
+            spots.iter().filter(|s| matches!(s.act, Act::Field(Field::Find))).count(),
             count(|a| matches!(a, FilesAct::Forward)),
             count(|a| matches!(a, FilesAct::Up)),
             count(|a| matches!(a, FilesAct::Look(Look::Details))),

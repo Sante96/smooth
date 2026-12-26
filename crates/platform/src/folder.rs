@@ -4,7 +4,7 @@ use crate::slide::{Shot, Slide, Still, Way};
 use crate::util::{hwnd, id, take};
 use crate::wheel::Beat;
 use smooth_core::color::{rgb, Color};
-use smooth_core::files::{on_disk, unused, By, Deed, Look, Order, Target};
+use smooth_core::files::{on_disk, typed, unused, By, Deed, Look, Order, Target};
 use smooth_core::i18n::tr;
 use std::cell::{Cell, RefCell};
 use std::ffi::c_void;
@@ -15,13 +15,15 @@ use std::time::{Duration, Instant};
 use windows::core::*;
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Gdi::*;
-use windows::Win32::Storage::EnhancedStorage::{PKEY_DateModified, PKEY_ItemNameDisplay, PKEY_ItemTypeText, PKEY_Size};
+use windows::Win32::Storage::EnhancedStorage::{PKEY_DateModified, PKEY_ItemFolderPathDisplayNarrow, PKEY_ItemNameDisplay, PKEY_ItemTypeText, PKEY_Size};
 use windows::Win32::Storage::FileSystem::{FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_NORMAL};
 use windows::Win32::Storage::Xps::{PrintWindow, PW_CLIENTONLY};
 use windows::Win32::System::Com::*;
 use windows::Win32::System::DataExchange::{IsClipboardFormatAvailable, RegisterClipboardFormatW};
+use windows::Win32::System::Environment::ExpandEnvironmentStringsW;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Ole::{IOleWindow, OleFlushClipboard, OleGetClipboard};
+use windows::Win32::System::SystemServices::SFGAO_FOLDER;
 use windows::Win32::System::Variant::VARIANT;
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
@@ -65,6 +67,12 @@ pub struct Folder {
     s: Rc<Shared>,
     events: u32,
 }
+/// The list of what is found, the folder it was looked for in, and the words.
+struct Search {
+    all: IShellItem,
+    base: IShellItem,
+    words: String,
+}
 type Looks = dyn Fn(&str) -> (Look, Option<Order>);
 /// Windows calls back in the middle of our calls, so nothing here stays borrowed during one.
 struct Shared {
@@ -99,6 +107,10 @@ struct Shared {
     /// Goes up with every file the pointer rests on.
     tip: Cell<u32>,
     here: RefCell<Option<IShellItem>>,
+    /// All that was searched for: one can go back to it, and an older one may still come after the next was begun.
+    searches: RefCell<Vec<Rc<Search>>>,
+    /// The one that is shown, or about to be. `here` is the folder it was made in.
+    finding: RefCell<Option<Rc<Search>>>,
     /// Where we were sent, until we are there, and what to select then.
     aim: RefCell<Option<(IShellItem, Option<IShellItem>)>>,
     /// Goes up with every new place. What was looked up for an earlier one comes too late.
@@ -355,6 +367,9 @@ impl Shared {
     /// Go there, or to the first folder above that opens. Every try is further up, so it comes to an end.
     fn open(&self, i: IShellItem, pick: Option<IShellItem>) {
         self.forget();
+        // One does not go back to a search, but to where it was made.
+        let here = self.here.borrow().clone();
+        self.log(self.finds(&i).is_none() && !here.is_some_and(|h| same(&h, &i)));
         self.aim.replace(Some((i.clone(), pick)));
         // An empty list fails here, one that shows something says so later.
         match unsafe { self.eb.BrowseToObject(&i, SBSP_ABSOLUTE) } {
@@ -372,8 +387,29 @@ impl Shared {
             Err(_) => self.climb(&i),
         }
     }
+    fn searching(&self) -> bool {
+        self.finding.borrow().is_some()
+    }
+    /// The search that these are the results of.
+    fn finds(&self, i: &IShellItem) -> Option<Rc<Search>> {
+        let all = self.searches.borrow().clone();
+        all.into_iter().rev().find(|s| same(&s.all, i))
+    }
+    /// Whether the places one goes to are remembered from now on.
+    fn log(&self, on: bool) {
+        let _ = unsafe { self.eb.SetOptions(OPTIONS | if on { EBO_NONE } else { EBO_NOTRAVELLOG }) };
+    }
+    /// Back to the folder that was searched. `false` if none was.
+    fn found_enough(&self) -> bool {
+        let here = self.here.borrow().clone().filter(|_| self.searching());
+        here.map(|h| self.open(h, None)).is_some() && self.finding.take().is_some()
+    }
     /// There is nothing above "This PC".
     fn climb(&self, i: &IShellItem) {
+        if self.finds(i).is_some() {
+            self.finding.take();
+            return self.say(News::Changed);
+        }
         if this_pc().is_some_and(|pc| !same(&pc, i)) {
             self.seek(way(i).into_iter().skip(1).collect(), Seek::Open);
         }
@@ -433,15 +469,27 @@ impl Shared {
     }
     fn arrived(&self, i: IShellItem) {
         let pick = if self.aims_at(&i) { self.aim.take().and_then(|a| a.1) } else { None };
-        if self.here.replace(Some(i.clone())).is_none() {
+        let found = self.finds(&i);
+        let was = self.here.replace(Some(found.as_ref().map_or(&i, |s| &s.base).clone()));
+        if was.is_none() {
             self.later(WAIT);
+        }
+        // What was typed since is on its way.
+        if found.is_none() || self.aim.borrow().is_none() {
+            self.finding.replace(found.clone());
         }
         if !self.sought.get() {
             // Whether the last folder is still there does not matter any more.
             self.turn();
         }
         // Windows has a view of its own for every folder.
-        self.show();
+        if found.is_some() {
+            self.dress_up(Look::Details);
+            self.widen();
+            self.order.set(self.order());
+        } else {
+            self.show();
+        }
         if let Some(v) = self.view::<IFolderView2>() {
             // We have words of our own for that.
             let _ = unsafe { v.SetText(FVST_EMPTYTEXT, w!(" ")) };
@@ -449,7 +497,8 @@ impl Shared {
         if let Some(p) = pick {
             self.select(&p);
         }
-        self.say(News::Moved);
+        let stayed = found.zip(was).is_some_and(|(s, w)| same(&s.base, &w));
+        self.say(if stayed { News::Changed } else { News::Moved });
     }
     fn failed(&self, i: IShellItem) {
         // Without a view `open` is still trying. And a folder that was opened in the list itself leaves things as they are.
@@ -495,6 +544,15 @@ impl Shared {
             self.dressing.set(false);
         }
     }
+    /// Where something was found is long.
+    fn widen(&self) {
+        let (Some(c), Some(h)) = (self.view::<IFolderView2>().and_then(|v| v.cast::<IColumnManager>().ok()), self.window()) else { return };
+        let k = unsafe { GetDpiForWindow(h) };
+        for (what, w) in [(PKEY_ItemNameDisplay, 260), (PKEY_ItemFolderPathDisplayNarrow, 360)] {
+            let info = CM_COLUMNINFO { cbSize: size_of::<CM_COLUMNINFO>() as u32, dwMask: CM_MASK_WIDTH.0 as u32, uWidth: w * k / 96, ..Default::default() };
+            let _ = unsafe { c.SetColumnInfo(&what, &info) };
+        }
+    }
     fn sort(&self, o: Order) {
         let column = SORTCOLUMN { propkey: key(o.by), direction: if o.down { SORT_DESCENDING } else { SORT_ASCENDING } };
         if let Some(v) = self.view::<IFolderView2>() {
@@ -519,7 +577,7 @@ impl Shared {
     }
     /// Make something new here, which is then to be named.
     fn create(&self, folder: bool) -> Result<()> {
-        let Some(here) = self.here.borrow().clone() else { return Ok(()) };
+        let Some(here) = self.here.borrow().clone().filter(|_| !self.searching()) else { return Ok(()) };
         let dir = path(&here);
         if !on_disk(&dir) {
             return Ok(());
@@ -600,6 +658,10 @@ impl Shared {
         });
     }
     fn say(&self, n: News) {
+        // How results look and are sorted is not for the folder.
+        if matches!(n, News::Look(_) | News::Order(_)) && self.searching() {
+            return;
+        }
         // A panic cannot cross Windows: the program would end, and a copy with it.
         let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| (self.tell)(n)));
     }
@@ -663,7 +725,7 @@ impl Folder {
         unsafe {
             let eb: IExplorerBrowser = CoCreateInstance(&ExplorerBrowser, None, CLSCTX_INPROC_SERVER)?;
             // How a folder looks here is not to change how it looks in Explorer.
-            eb.SetOptions(EBO_NOBORDER | EBO_NOPERSISTVIEWSTATE)?;
+            eb.SetOptions(OPTIONS)?;
             let look = FOLDERSETTINGS { ViewMode: FVM_ICON.0 as u32, fFlags: (FWF_NOCLIENTEDGE.0 | FWF_NOHEADERINALLVIEWS.0) as u32 };
             eb.Initialize(hwnd(parent), &rect(r), Some(&look))?;
             let s = Shared {
@@ -686,6 +748,8 @@ impl Folder {
                 fresh: Default::default(),
                 tip: Default::default(),
                 here: Default::default(),
+                searches: Default::default(),
+                finding: Default::default(),
                 aim: Default::default(),
                 turn: Default::default(),
                 sought: Default::default(),
@@ -725,15 +789,41 @@ impl Folder {
     pub fn go_to(&self, path: &str) {
         self.go(&Target::Folder(path.into()));
     }
+    /// Show what fits these words, here and in the folders below. From there, back and up lead here again, and back from further on
+    /// leads there.
+    pub fn find(&self, words: &str) -> Result<()> {
+        let Some(here) = self.s.here.borrow().clone() else { return Ok(()) };
+        let all = crate::find::results(&here, words)?;
+        let s = Rc::new(Search { all: all.clone(), base: here, words: words.into() });
+        self.s.searches.borrow_mut().push(s.clone());
+        self.s.finding.replace(Some(s));
+        self.s.open(all, None);
+        Ok(())
+    }
+    /// The words whose results are shown, or about to be.
+    pub fn finding(&self) -> Option<String> {
+        self.s.finding.borrow().as_ref().map(|s| s.words.clone())
+    }
+    pub fn found_enough(&self) {
+        self.s.found_enough();
+    }
+    /// Whether all that is in the list has been found.
+    pub fn whole(&self) -> bool {
+        self.s.whole.get()
+    }
     pub fn back(&self) {
-        self.step(SBSP_NAVIGATEBACK);
+        if !self.s.found_enough() {
+            self.step(SBSP_NAVIGATEBACK);
+        }
     }
     pub fn forward(&self) {
         self.step(SBSP_NAVIGATEFORWARD);
     }
     /// The folder that was left is selected.
     pub fn up(&self) {
-        self.step(SBSP_PARENT);
+        if !self.s.found_enough() {
+            self.step(SBSP_PARENT);
+        }
     }
     fn step(&self, how: u32) {
         // Fails where there is nothing in that direction.
@@ -792,6 +882,9 @@ impl Folder {
     pub fn order(&self) -> Option<Order> {
         self.s.order()
     }
+    pub fn look(&self) -> Option<Look> {
+        self.s.look()
+    }
     /// This folder, from now on.
     pub fn sort(&self, o: Order) {
         self.s.sort(o);
@@ -799,6 +892,9 @@ impl Folder {
     }
     /// Do this to what is selected, or here. What goes wrong is said by Windows.
     pub fn act(&self, d: Deed) {
+        if d == Deed::Paste && self.s.searching() {
+            return;
+        }
         let Some((view, list)) = self.s.view::<IShellView>().zip(self.s.view::<IFolderView2>()) else { return };
         let menu = |on, verb| unsafe { order(&view.GetItemObject(on)?, view.GetWindow()?, verb) };
         let _ = match d {
@@ -830,9 +926,16 @@ impl Folder {
         }
         let down = |k: VIRTUAL_KEY| unsafe { GetKeyState(k.0 as i32) } < 0;
         let paste = m.message == WM_KEYDOWN && m.wParam.0 == VK_V.0 as usize && down(VK_CONTROL) && !down(VK_SHIFT) && !down(VK_MENU);
-        // While a name is typed, it is text that is pasted.
-        if paste && crate::wins::class(m.hwnd) != "Edit" && self.paste_aside(view) {
-            return true;
+        if crate::wins::class(m.hwnd) != "Edit" {
+            // Windows would go to where a search has its place, which is the desktop.
+            let (k, alt) = (VIRTUAL_KEY(m.wParam.0 as u16), m.message == WM_SYSKEYDOWN);
+            if self.s.searching() && (m.message == WM_KEYDOWN && matches!(k, VK_BACK | VK_ESCAPE) || alt && matches!(k, VK_LEFT | VK_UP)) {
+                return self.s.found_enough();
+            }
+            // While a name is typed, it is text that is pasted.
+            if paste && !self.s.searching() && self.paste_aside(view) {
+                return true;
+            }
         }
         let Ok(list) = self.s.eb.cast::<IInputObject>() else { return false };
         // Not through the wrapper, which takes the `S_FALSE` of a key that was not used for a success.
@@ -880,6 +983,21 @@ fn key(by: By) -> PROPERTYKEY {
         By::Kind => PKEY_ItemTypeText,
     }
 }
+/// Where a path leads that somebody typed, or why nowhere, in the words of Windows. That can take seconds.
+pub fn way_to(text: &str) -> std::result::Result<Target, String> {
+    let mut full = vec![0; 0x8000];
+    let n = unsafe { ExpandEnvironmentStringsW(&HSTRING::from(text), Some(&mut full)) };
+    let to = typed(&if n == 0 { text.into() } else { crate::util::text(&full) });
+    let Target::Folder(p) = &to else { return Ok(to) };
+    let folder = unsafe { SHCreateItemFromParsingName::<_, _, IShellItem>(&HSTRING::from(p), None).and_then(|i| i.GetAttributes(SFGAO_FOLDER)) };
+    match folder {
+        Ok(a) if a.contains(SFGAO_FOLDER) => Ok(to),
+        Ok(_) if on_disk(p) => Ok(Target::Select(p.clone())),
+        // An address of a page, for one.
+        Ok(_) => Err(Error::from_hresult(HRESULT::from_win32(ERROR_PATH_NOT_FOUND.0)).message()),
+        Err(e) => Err(e.message()),
+    }
+}
 /// Whether there are files to paste.
 pub fn can_paste() -> bool {
     const HDROP: u32 = 15;
@@ -912,6 +1030,8 @@ fn order(menu: &IContextMenu, h: HWND, verb: PCSTR) -> Result<()> {
     }
 }
 
+/// How a folder looks here is not to change how it looks in Explorer.
+const OPTIONS: EXPLORER_BROWSER_OPTIONS = EXPLORER_BROWSER_OPTIONS(EBO_NOBORDER.0 | EBO_NOPERSISTVIEWSTATE.0);
 const CURTAIN: PCWSTR = w!("Smooth.Curtain");
 unsafe extern "system" fn curtain(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     unsafe {
@@ -1012,14 +1132,23 @@ impl IExplorerBrowserEvents_Impl for Events_Impl {
     fn OnNavigationPending(&self, p: *const ITEMIDLIST) -> Result<()> {
         let i: IShellItem = unsafe { SHCreateItemFromIDList(p) }?;
         let Some(s) = self.0.upgrade() else { return Ok(()) };
-        // Back, up, or a folder opened in the list.
-        if !s.aims_at(&i) {
+        // To Windows a folder opened from the results lies in the search, and nothing above it could be told. So we go there ourselves.
+        let real = path(&i);
+        if s.searching() && !s.aims_at(&i) && s.finds(&i).is_none() && on_disk(&real) {
             s.forget();
+            s.seek(vec![real], Seek::Open);
+            return Err(E_ABORT.into());
+        }
+        // Back, up, or a folder opened in the list. A search may set out only after it was left again.
+        if !s.aims_at(&i) && s.finds(&i).is_none() {
+            s.forget();
+            s.log(true);
         }
         let here = s.here.borrow().clone();
         if let Some(h) = here {
             let above = |a: &IShellItem, b: &IShellItem| upwards(b).skip(1).any(|u| same(&u, a));
             s.leave(match () {
+                _ if s.finds(&i).is_some() => Way::Elsewhere,
                 _ if above(&h, &i) => Way::In,
                 _ if above(&i, &h) => Way::Out,
                 _ => Way::Elsewhere,
@@ -1040,7 +1169,7 @@ impl IExplorerBrowserEvents_Impl for Events_Impl {
     fn OnNavigationComplete(&self, p: *const ITEMIDLIST) -> Result<()> {
         let i: IShellItem = unsafe { SHCreateItemFromIDList(p) }?;
         if let Some(s) = self.0.upgrade() {
-            s.listen(&i);
+            s.listen(s.finds(&i).as_ref().map_or(&i, |s| &s.base));
             s.arrived(i);
         }
         Ok(())
@@ -1538,6 +1667,76 @@ mod tests {
                 std::fs::remove_file(temp.0.join("sub").join("one.txt")).unwrap();
             }
         }
+    }
+
+    #[test]
+    fn a_typed_path_leads_somewhere() {
+        let _ = unsafe { OleInitialize(None) };
+        let win = std::env::var("windir").unwrap();
+        assert_eq!(way_to("%windir%"), Ok(Target::Folder(win.clone())));
+        assert_eq!(way_to(r#""%WINDIR%/explorer.exe""#), Ok(Target::Select(format!(r"{win}\explorer.exe"))));
+        assert!(matches!(way_to(THIS_PC), Ok(Target::Folder(_))));
+        for no in [r"C:\nobody\has\this", "https://example.com", "nobody has this"] {
+            assert!(way_to(no).is_err_and(|e| !e.is_empty()), "{no}");
+        }
+    }
+    #[test]
+    #[ignore = "needs a desktop"]
+    fn what_is_below_is_found() {
+        let (host, temp) = (Host::new(), Temp::new("find"));
+        let (a, b) = (temp.0.join("a"), temp.0.join("a").join("stall"));
+        std::fs::create_dir_all(&b).unwrap();
+        for f in ["zebra one.txt", "horse.txt"] {
+            std::fs::write(a.join(f), "1").unwrap();
+        }
+        std::fs::write(b.join("zebra two.txt"), "1").unwrap();
+        let said = Rc::new(RefCell::new(vec![]));
+        let to = said.clone();
+        let f = Folder::new(host.0, [0, 0, 800, 500], false, move |n| {
+            if matches!(n, News::Look(_) | News::Order(_) | News::Moved) {
+                to.borrow_mut().push(n);
+            }
+        })
+        .unwrap();
+        for p in [&temp.0, &a] {
+            f.go_to(&text(p));
+            until("opens", || at(&f) == text(p) && f.whole());
+        }
+        said.borrow_mut().clear();
+        // As fast as one types.
+        for w in ["z", "ze", "zebra"] {
+            f.find(w).unwrap();
+        }
+        until("finds both", || f.counts().0 == 2 && f.whole() && f.s.aim.borrow().is_none());
+        assert_eq!((f.finding(), at(&f), f.look()), (Some("zebra".into()), text(&a), Some(Look::Details)));
+        f.sort(Order { by: By::Size, down: true });
+        f.act(Deed::NewFolder);
+        f.act(Deed::Paste);
+        f.find("nobody-has-this").unwrap();
+        until("finds nothing", || f.empty());
+        assert!(said.borrow().is_empty(), "{:?}", said.borrow());
+        f.up();
+        until("is where it was", || f.finding().is_none() && at(&f) == text(&a) && f.counts().0 == 3);
+
+        // From the results into a folder, and all the way back.
+        for (words, n) in [("*.txt", 3), ("ebra tw", 1), ("size:>1mb", 0)] {
+            f.find(words).unwrap();
+            until(words, || f.whole() && f.counts().0 == n && f.s.aim.borrow().is_none());
+        }
+        // Not the files in it.
+        f.find("stall").unwrap();
+        until("finds the folder", || f.whole() && f.counts().0 == 1 && f.s.aim.borrow().is_none());
+        // As a double click does it.
+        let _ = unsafe { f.s.eb.BrowseToObject(&f.s.view::<IFolderView2>().unwrap().GetItem::<IShellItem>(0).unwrap(), SBSP_ABSOLUTE) };
+        until("goes in", || f.finding().is_none() && at(&f) == text(&b));
+        assert!(f.trail().len() > 3, "{:?}", f.trail());
+        f.back();
+        until("goes back to what was found", || f.finding().is_some() && at(&f) == text(&a) && f.counts().0 == 1);
+        f.back();
+        until("goes back to where it was searched", || f.finding().is_none() && at(&f) == text(&a) && f.counts().0 == 3);
+        f.back();
+        until("goes back further", || at(&f) == text(&temp.0));
+        assert!(!a.join("New folder").exists());
     }
 
     /// Windows gives a copy its full size at once, so the end has to be told from nothing.

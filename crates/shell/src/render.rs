@@ -207,6 +207,8 @@ pub fn folders(st: &mut State, solid: bool) {
         count: 16,
         selected: 2,
         empty: false,
+        finding: false,
+        busy: false,
         look: Look::default(),
         order: Some(Order { by: By::Name, down: false }),
         paste: true,

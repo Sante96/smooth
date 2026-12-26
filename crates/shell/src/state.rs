@@ -116,6 +116,9 @@ pub enum Field {
     Filter,
     /// The search in what was copied.
     Clips,
+    /// The path in the window for folders, and the search there.
+    Path,
+    Find,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -233,6 +236,10 @@ pub enum FilesAct {
     Crumb(usize),
     /// A folder from the column on the left.
     Place(String),
+    /// The path becomes text.
+    Write,
+    /// No search any more.
+    Clear,
     Look(Look),
     Sort(Order),
     /// Something with the files.
@@ -261,6 +268,9 @@ pub struct FilesView {
     pub selected: u32,
     /// There is nothing in it, for certain.
     pub empty: bool,
+    /// These are the results of a search in it, and whether there may be more.
+    pub finding: bool,
+    pub busy: bool,
     pub look: Look,
     pub order: Option<Order>,
     /// There are files on the clipboard.

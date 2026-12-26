@@ -243,6 +243,17 @@ about a file is ours as well: the text is fetched on a thread, since the file ma
 Every folder keeps its own look (`core/files.rs`, `Look`), whether it was chosen with the buttons, in the menu of the list or with Ctrl and the wheel. A folder
 that was never changed shows icons. They are kept in `files.json`, the 500 that were changed last.
 
+How it is sorted is kept in the same way. The commands go through the menu of the list (`folder.rs`, `order`), so they do what a click there would; what
+is new is made by `IFileOperation`, so that Ctrl+Z takes it away, and named in the list as soon as the list has it.
+
+A search is a folder that is nowhere (`platform/find.rs`): Windows makes it out of the words, and the same list shows it. `here` stays the folder that is
+searched. While the results are gone to, the list of visited places is off, or every letter would be a step on the way back. What is opened from the
+results lies inside the search for Windows, without a real path above it, so we stop that and go to the real folder. Without an index Windows would
+read all it can know about every file, which takes ten times as long, so there only names are compared, unless somebody asks for more (`size:>10mb`).
+
+The path and the search are drawn and written by us: the window has the keyboard while one of them is in use, otherwise the list has it. Where a written
+path leads is found out on a thread, since a server that is not there takes its time.
+
 The acrylic and the dark lists are not documented. If a function is missing, the second way is used.
 
 ## Notification-area icons

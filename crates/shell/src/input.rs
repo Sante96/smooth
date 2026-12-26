@@ -669,30 +669,8 @@ impl App {
         let host = self.link_host();
         let t = self.st.drafts.entry(f).or_default();
         let before = t.text.clone();
-        match k {
-            VK_LEFT => t.go(if ctrl { Move::WordLeft } else { Move::Left }, shift),
-            VK_RIGHT => t.go(if ctrl { Move::WordRight } else { Move::Right }, shift),
-            VK_HOME => t.go(Move::Start, shift),
-            VK_END => t.go(Move::End, shift),
-            VK_BACK => t.delete(if ctrl { Move::WordLeft } else { Move::Left }),
-            VK_DELETE => t.delete(if ctrl { Move::WordRight } else { Move::Right }),
-            VK_A if ctrl => t.select_all(),
-            VK_C | VK_X | VK_INSERT if ctrl => {
-                let s = t.selected();
-                // A password is never copied out.
-                if !s.is_empty() && f != Field::WifiPassword {
-                    clipboard::write(host, &clipboard::Clip::Text(s));
-                    if k == VK_X {
-                        t.insert("");
-                    }
-                }
-            }
-            VK_V if ctrl => {
-                if let Some(clipboard::Clip::Text(s)) = clipboard::read(host) {
-                    t.insert(&s);
-                }
-            }
-            _ => return false,
+        if !field_key(t, host, f == Field::WifiPassword, k, ctrl, shift) {
+            return false;
         }
         self.dirty |= topic::EDIT;
         self.st.drafts[&f].text != before
@@ -1204,6 +1182,36 @@ fn leave_out(list: &mut Vec<isize>, h: isize, chosen: usize) -> usize {
     let before = list.iter().take(chosen).filter(|x| **x == h).count();
     list.retain(|x| *x != h);
     (chosen - before).min(list.len().saturating_sub(1))
+}
+
+/// What a key does in a text field; `false` if nothing. `host` is the window that asks for the clipboard.
+pub fn field_key(t: &mut TextBox, host: isize, secret: bool, k: VIRTUAL_KEY, ctrl: bool, shift: bool) -> bool {
+    match k {
+        VK_LEFT => t.go(if ctrl { Move::WordLeft } else { Move::Left }, shift),
+        VK_RIGHT => t.go(if ctrl { Move::WordRight } else { Move::Right }, shift),
+        VK_HOME => t.go(Move::Start, shift),
+        VK_END => t.go(Move::End, shift),
+        VK_BACK => t.delete(if ctrl { Move::WordLeft } else { Move::Left }),
+        VK_DELETE => t.delete(if ctrl { Move::WordRight } else { Move::Right }),
+        VK_A if ctrl => t.select_all(),
+        VK_C | VK_X | VK_INSERT if ctrl => {
+            let s = t.selected();
+            // A password is never copied out.
+            if !s.is_empty() && !secret {
+                clipboard::write(host, &clipboard::Clip::Text(s));
+                if k == VK_X {
+                    t.insert("");
+                }
+            }
+        }
+        VK_V if ctrl => {
+            if let Some(clipboard::Clip::Text(s)) = clipboard::read(host) {
+                t.insert(&s);
+            }
+        }
+        _ => return false,
+    }
+    true
 }
 
 #[cfg(test)]

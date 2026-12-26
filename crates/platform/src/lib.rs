@@ -8,6 +8,7 @@ pub mod audio;
 pub mod backdrop;
 pub mod clipboard;
 pub mod files;
+mod find;
 pub mod folder;
 pub mod image;
 pub mod keys;

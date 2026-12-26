@@ -1,21 +1,24 @@
 //! The window for folders. Every one is a process of its own: what is copied there goes on whatever becomes of the bar, and what
 //! breaks there breaks alone. The other half of this file is how the bar speaks to these windows.
 use crate::app::file;
+use crate::input::field_key;
 use crate::stage::{self, Stage};
-use crate::state::{Act, FilesAct, FilesMenu, State, What};
+use crate::state::{Act, Field, FilesAct, FilesMenu, State, What};
 use crate::surface::{Cx, Place, Surface};
 use crate::ui::{g, Ctx};
-use crate::views::files::{self as view, HEAD};
+use crate::views::files::{self as view, Nothing, HEAD};
 use crate::views::topic;
+use crate::win;
 use smooth_compose::parts::Lens;
 use smooth_compose::{Backdrop, Gfx, GlassStyle, Shape};
 use smooth_core::color::{rgb, Color, Palette};
 use smooth_core::config::{Config, Glass};
+use smooth_core::edit::TextBox;
 use smooth_core::files::{parts, placed, target, Deed, Look, Order, Prefs, Target, LIST_ROUND};
 use smooth_core::i18n::tr;
 use smooth_core::{rect, store, Rect};
 use smooth_motion::Motion;
-use smooth_platform::folder::{can_paste, Folder, News, Step, Work};
+use smooth_platform::folder::{can_paste, way_to, Folder, News, Step, Work};
 use smooth_platform::util::{self, hwnd, id};
 use smooth_platform::{backdrop, clipboard, places, stats, wallpaper, wins};
 use std::cell::{Cell, RefCell};
@@ -50,6 +53,8 @@ const LATE: u32 = WM_APP + 2;
 const TICK: usize = 1;
 const LOOK: usize = 2;
 const HINT: usize = 3;
+/// Nothing was typed for a while: search.
+const FIND: usize = 4;
 /// What Windows calls "This PC".
 const THIS_PC: &str = "::{20D04FE0-3AEA-1069-A2D8-08002B30309D}";
 
@@ -58,6 +63,8 @@ enum Late {
     Places(Vec<Option<(String, String)>>),
     Drives(Vec<stats::Disk>, Vec<char>),
     Accent(Color),
+    /// Where a path leads that was typed, or why nowhere.
+    Way(String, std::result::Result<Target, String>),
 }
 #[derive(Clone)]
 struct Mail {
@@ -99,6 +106,9 @@ struct Face {
     at: Option<(f32, f32)>,
     on: Option<Place>,
     down: Option<(Place, FilesAct)>,
+    /// Where the button went down, and the field whose text is being marked since.
+    from: (f32, f32),
+    marking: Option<Field>,
     /// What is above the list.
     stage: Stage,
     /// The open menu, where it is, and the line that is lit.
@@ -163,7 +173,7 @@ impl Face {
         root.Children()?.InsertAtTop(&surface.glass.root)?;
         surface.glass.show()?;
         let stage = Stage::new(h, &gfx, st.pal.accent)?;
-        Ok(Face { menu: None, stage, gfx, st, motion, lens, style, surface, scale, size, flat: false, at: None, on: None, down: None, _target: target })
+        Ok(Face { menu: None, stage, gfx, st, motion, lens, style, surface, scale, size, flat: false, at: None, on: None, down: None, from: (0.0, 0.0), marking: None, _target: target })
     }
     /// Move the mark there, in pixels of the window.
     fn mark(&mut self, r: Option<[i32; 4]>, goal: bool) -> Result<()> {
@@ -243,7 +253,11 @@ impl Face {
         let list = crate::surface::px(parts(w, h).list, self.scale);
         let f = &self.st.files;
         // What is no real folder, the bin for one, takes no new files.
-        let empty = f.empty.then(|| !f.here.starts_with("::"));
+        let empty = f.empty.then_some(match () {
+            _ if f.finding => Nothing::Search,
+            _ if f.here.starts_with("::") => Nothing::Place,
+            _ => Nothing::Folder,
+        });
         if done.is_err() || self.stage.place(list, self.scale, &self.st.pal, empty, &self.motion).is_err() {
             self.recover();
         }
@@ -280,7 +294,26 @@ impl Face {
             _ => None,
         }
     }
+    /// Something about what is written there.
+    fn complain(&mut self, fd: Field, why: &str) {
+        if let Some((r, _)) = self.surface.page.edit(fd) {
+            self.tip(Some((why, [r.x, r.y - 6.0, r.bottom() + 6.0])));
+        }
+    }
+    /// Put the caret under the pointer, or mark as far as there.
+    fn aim(&mut self, fd: Field, mark: bool) {
+        let Some(((r, size), (x, _))) = self.surface.page.edit(fd).zip(self.at) else { return };
+        let sh = self.gfx.shared.clone();
+        if let Some(t) = self.st.drafts.get_mut(&fd) {
+            let was = t.clone();
+            t.place(sh.char_at(&t.text, size, 400, x - r.x), mark);
+            if *t != was {
+                self.paint();
+            }
+        }
+    }
     fn press(&mut self) {
+        self.from = self.at.unwrap_or_default();
         self.down = self.on.and_then(|p| Some((p, self.act(p)?)));
         if let Some((p, _)) = self.down {
             let at = self.at;
@@ -315,6 +348,8 @@ struct Win {
     /// The same of the open folder, from now on.
     looked: Cell<Option<Look>>,
     sorted: Cell<Option<Order>>,
+    /// The words that were last searched for.
+    sought: RefCell<String>,
 }
 thread_local!(static WIN: RefCell<Option<Rc<Win>>> = const { RefCell::new(None) });
 fn win() -> Option<Rc<Win>> {
@@ -421,15 +456,25 @@ impl Win {
             }
             let _ = store::save(&path, &p);
         }
-        let look = self.prefs.borrow().looks.of(&trail.as_ref().and_then(|t| t.last()).map_or_else(|| self.here(), |s| s.path.clone()));
+        let found = folder.finding();
+        let (finding, busy) = (found.is_some(), found.is_some() && !folder.whole());
+        let words = found.unwrap_or_default();
+        let was = self.sought.replace(words.clone());
+        let kept = self.prefs.borrow().looks.of(&trail.as_ref().and_then(|t| t.last()).map_or_else(|| self.here(), |s| s.path.clone()));
+        let look = if finding { folder.look().unwrap_or(kept) } else { kept };
         let mut title = None;
         {
             let mut f = self.face.borrow_mut();
+            // One went back to a search, or away from one; unless something else is being typed already.
+            let other = was != words && f.st.draft(Field::Find).trim() == was;
+            if other {
+                f.st.drafts.insert(Field::Find, TextBox::new(&words));
+            }
             let v = &mut f.st.files;
-            if !moved && (v.count, v.selected, v.empty, v.look, v.order) == (count, selected, empty, look, order) {
+            if !moved && !other && (v.count, v.selected, v.empty, v.look, v.order, v.finding, v.busy) == (count, selected, empty, look, order, finding, busy) {
                 return;
             }
-            (v.count, v.selected, v.empty, v.look, v.order) = (count, selected, empty, look, order);
+            (v.count, v.selected, v.empty, v.look, v.order, v.finding, v.busy) = (count, selected, empty, look, order, finding, busy);
             if let Some(t) = trail {
                 v.trail = t.iter().map(|s| s.name.clone()).collect();
                 v.here = t.last().map(|s| s.path.clone()).unwrap_or_default();
@@ -445,6 +490,115 @@ impl Win {
         }
         self.tick();
     }
+    /// Give a field the keyboard.
+    fn write(&self, fd: Field) {
+        let here = self.here();
+        {
+            let mut f = self.face.borrow_mut();
+            let t = f.st.drafts.entry(fd).or_default();
+            if fd == Field::Path {
+                // What has no path that one could read is left out.
+                *t = TextBox::new(if here.starts_with("::") { "" } else { &here });
+            }
+            t.select_all();
+            f.st.field = Some(fd);
+            f.tip(None);
+        }
+        self.ink();
+        // This would bring a window to the front that is not there.
+        if unsafe { GetForegroundWindow() } == hwnd(self.h) {
+            let _ = unsafe { SetFocus(Some(hwnd(self.h))) };
+        }
+    }
+    /// Draw what is written.
+    fn ink(&self) {
+        let at = {
+            let mut f = self.face.borrow_mut();
+            f.paint();
+            f.surface.page.caret().map(|r| crate::surface::px(r, f.scale))
+        };
+        if let Some(r) = at {
+            win::caret(self.h, r.x as i32, r.y as i32, r.h as i32);
+        }
+        self.tick();
+    }
+    /// Nothing is written any more.
+    fn unwrite(&self) {
+        let Ok(mut f) = self.face.try_borrow_mut() else { return };
+        if let Some(fd) = f.st.field.take() {
+            if fd == Field::Path {
+                f.st.drafts.remove(&fd);
+            }
+            f.marking = None;
+            f.tip(None);
+            f.paint();
+            drop(f);
+            self.tick();
+        }
+    }
+    /// From a field to the list.
+    fn leave(&self) {
+        self.unwrite();
+        self.focus();
+    }
+    /// Change what is written, and what follows from it. `false` if `how` does nothing.
+    fn edit(&self, fd: Field, how: impl FnOnce(&mut TextBox) -> bool) -> bool {
+        // On a copy: the clipboard may call back.
+        let mut t = self.face.borrow().st.drafts.get(&fd).cloned().unwrap_or_default();
+        if !how(&mut t) {
+            return false;
+        }
+        let new = {
+            let mut f = self.face.borrow_mut();
+            f.tip(None);
+            let text = t.text.clone();
+            f.st.drafts.insert(fd, t).is_none_or(|o| o.text != text)
+        };
+        self.ink();
+        if new && fd == Field::Find {
+            unsafe { SetTimer(Some(hwnd(self.h)), FIND, 300, None) };
+        }
+        true
+    }
+    /// Search for what is written, if that is not what is shown.
+    fn search(&self) {
+        let _ = unsafe { KillTimer(Some(hwnd(self.h)), FIND) };
+        let Some(folder) = self.folder() else { return };
+        let words = self.face.borrow().st.draft(Field::Find).trim().to_string();
+        if self.sought.replace(words.clone()) == words {
+            return;
+        }
+        if words.is_empty() {
+            folder.found_enough();
+        } else if folder.find(&words).is_err() {
+            self.sought.replace(folder.finding().unwrap_or_default());
+            self.face.borrow_mut().complain(Field::Find, tr("Windows cannot search here"));
+        }
+    }
+    /// Go where the written path leads.
+    fn walk(&self) {
+        let (text, mail) = (self.face.borrow().st.draft(Field::Path).to_string(), self.mail.clone());
+        util::thread("way", move || {
+            let to = way_to(&text);
+            mail.send(Late::Way(text, to));
+        });
+    }
+    /// It is known where that is.
+    fn known(&self, text: &str, to: std::result::Result<Target, String>) {
+        {
+            let mut f = self.face.borrow_mut();
+            if f.st.field != Some(Field::Path) || f.st.draft(Field::Path) != text {
+                return;
+            }
+            if let Err(why) = &to {
+                f.complain(Field::Path, why);
+            }
+        }
+        if let (Ok(to), Some(f)) = (to, self.folder()) {
+            f.go(&to);
+            self.leave();
+        }
+    }
     fn focus(&self) {
         if unsafe { GetForegroundWindow() } == hwnd(self.h) {
             if let Some(f) = self.folder() {
@@ -456,7 +610,7 @@ impl Win {
     fn learn(&self, first: Option<Late>) -> bool {
         let mut had = false;
         let mut f = self.face.borrow_mut();
-        let mut again = false;
+        let (mut again, mut way) = (false, None);
         for l in first.into_iter().chain(self.late.try_iter()) {
             let st = &mut f.st;
             match l {
@@ -467,6 +621,10 @@ impl Win {
                 }
                 Late::Drives(d, r) if d == st.stats.disks && r == st.files.remote && !d.is_empty() => continue,
                 Late::Drives(d, r) => (st.stats.disks, st.files.remote) = (d, r),
+                Late::Way(text, to) => {
+                    way = Some((text, to));
+                    continue;
+                }
                 Late::Accent(a) => {
                     st.accent = a;
                     let (motion, b) = dress(self.h, st);
@@ -481,6 +639,9 @@ impl Win {
         }
         drop(f);
         self.tint();
+        if let Some((text, to)) = way {
+            self.known(&text, to);
+        }
         had
     }
     /// Follow the size of the window.
@@ -548,7 +709,20 @@ impl Win {
             _ => {}
         }
         let Some(f) = self.folder() else { return };
+        if matches!(a, FilesAct::Back | FilesAct::Forward | FilesAct::Up | FilesAct::Crumb(_) | FilesAct::Place(_)) {
+            // What was typed last is not searched for any more, least of all somewhere else.
+            let _ = unsafe { KillTimer(Some(h), FIND) };
+            let was = TextBox::new(&self.sought.borrow());
+            self.face.borrow_mut().st.drafts.insert(Field::Find, was);
+        }
         match a {
+            FilesAct::Write => return self.write(Field::Path),
+            FilesAct::Clear => {
+                self.face.borrow_mut().st.drafts.remove(&Field::Find);
+                self.search();
+                self.unwrite();
+                self.ink();
+            }
             FilesAct::Back => f.back(),
             FilesAct::Forward => f.forward(),
             FilesAct::Up => f.up(),
@@ -597,17 +771,46 @@ impl Win {
             }
             return true;
         }
+        let h = hwnd(self.h);
+        let held = |k: VIRTUAL_KEY| unsafe { GetKeyState(k.0 as i32) } < 0;
+        let k = VIRTUAL_KEY(m.wParam.0 as u16);
+        let (ctrl, alt) = (held(VK_CONTROL), held(VK_MENU));
+        let field = match (m.message, k) {
+            (WM_KEYDOWN, VK_L) if ctrl && !alt => Some(Field::Path),
+            (WM_KEYDOWN, VK_F4) if !ctrl => Some(Field::Path),
+            (WM_SYSKEYDOWN, VK_D) if !ctrl => Some(Field::Path),
+            (WM_KEYDOWN, VK_F | VK_E) if ctrl && !alt => Some(Field::Find),
+            (WM_KEYDOWN, VK_F3) if !ctrl => Some(Field::Find),
+            _ => None,
+        };
+        // Not while a name is typed, nor in a window that asks something.
+        if let Some(fd) = field.filter(|_| (m.hwnd == h || unsafe { IsChild(h, m.hwnd) }.as_bool()) && wins::class(m.hwnd) != "Edit") {
+            self.write(fd);
+            return true;
+        }
+        let written = self.face.borrow().st.field;
+        if let Some(fd) = written.filter(|_| m.hwnd == h && m.message == WM_KEYDOWN) {
+            match k {
+                VK_ESCAPE if fd == Field::Find => self.act(FilesAct::Clear),
+                VK_RETURN if fd == Field::Path => self.walk(),
+                VK_RETURN | VK_DOWN if fd == Field::Find => {
+                    self.search();
+                    self.leave();
+                }
+                VK_ESCAPE | VK_TAB => self.leave(),
+                _ if alt => return false,
+                _ => return self.edit(fd, |t| field_key(t, self.h, false, k, ctrl, held(VK_SHIFT))),
+            }
+            return true;
+        }
         let Some(f) = self.folder() else { return false };
         if f.key(m) {
             return true;
         }
-        let h = hwnd(self.h);
         // Not while a name is typed, nor in a window that asks something.
         if m.hwnd != h && !unsafe { IsChild(h, m.hwnd) }.as_bool() || wins::class(m.hwnd) == "Edit" {
             return false;
         }
-        let held = |k: VIRTUAL_KEY| unsafe { GetKeyState(k.0 as i32) } < 0;
-        let k = VIRTUAL_KEY(m.wParam.0 as u16);
         match m.message {
             WM_SYSKEYDOWN if m.lParam.0 >> 29 & 1 == 1 => match k {
                 VK_LEFT => f.back(),
@@ -718,6 +921,20 @@ impl Win {
                 let mut f = self.face.borrow_mut();
                 let was = f.on;
                 f.point(Some((x, y)));
+                if let Some(fd) = f.marking {
+                    f.aim(fd, true);
+                }
+                let far = f.at.is_some_and(|(x, y)| (x - f.from.0).abs().max((y - f.from.1).abs()) > 4.0);
+                if far && matches!(f.down, Some((_, FilesAct::Write))) {
+                    // Beside the path the window can be taken too, like by any other title.
+                    f.release();
+                    drop(f);
+                    let _ = unsafe { ReleaseCapture() };
+                    let mut p = POINT { x, y };
+                    let _ = unsafe { ClientToScreen(h, &mut p) };
+                    unsafe { SendMessageW(h, WM_NCLBUTTONDOWN, Some(WPARAM(HTCAPTION as usize)), Some(LPARAM((p.y << 16 | p.x & 0xffff) as isize))) };
+                    return Some(0);
+                }
                 if f.on != was {
                     f.tip(None);
                     unsafe { SetTimer(Some(h), HINT, 550, None) };
@@ -731,11 +948,23 @@ impl Win {
                 f.tip(None);
             }
             WM_LBUTTONDOWN => {
-                {
+                let field = {
                     let mut f = self.face.borrow_mut();
                     f.point(Some((x, y)));
                     f.press();
                     f.tip(None);
+                    match f.on.and_then(|p| f.surface.page.spot(p)).map(|s| &s.act) {
+                        Some(Act::Field(fd)) => Some(*fd),
+                        _ => None,
+                    }
+                };
+                if let Some(fd) = field {
+                    if self.face.borrow().st.field != Some(fd) {
+                        self.write(fd);
+                    }
+                    let mut f = self.face.borrow_mut();
+                    f.aim(fd, w.0 & 4 != 0);
+                    f.marking = Some(fd);
                 }
                 unsafe { SetCapture(h) };
                 self.tick();
@@ -744,6 +973,7 @@ impl Win {
                 let a = {
                     let mut f = self.face.borrow_mut();
                     f.point(Some((x, y)));
+                    f.marking = None;
                     f.release()
                 };
                 let _ = unsafe { ReleaseCapture() };
@@ -756,6 +986,7 @@ impl Win {
                 // Closing the menu gives the mouse back too.
                 if let Ok(mut f) = self.face.try_borrow_mut() {
                     drop(f.release());
+                    f.marking = None;
                     f.choose();
                 }
             }
@@ -776,7 +1007,26 @@ impl Win {
                 }
                 return Some(1);
             }
+            WM_SETFOCUS if self.face.try_borrow().is_ok_and(|f| f.st.field.is_some()) => {}
             WM_SETFOCUS => self.folder()?.focus(),
+            // To the list, not to another program.
+            WM_KILLFOCUS if unsafe { IsChild(h, HWND(w.0 as _)) }.as_bool() => self.unwrite(),
+            WM_CHAR => {
+                let fd = self.face.borrow().st.field?;
+                if let Some(c) = win::typed(w.0 as u16).filter(|c| !c.is_control()) {
+                    self.edit(fd, |t| {
+                        t.insert(c.encode_utf8(&mut [0; 4]));
+                        true
+                    });
+                }
+            }
+            // The low half of `l` is the part of the window, and the message comes from the list too.
+            WM_SETCURSOR if w.0 as isize == self.h && l.0 as u32 & 0xffff == HTCLIENT => {
+                let f = self.face.try_borrow().ok()?;
+                f.on.and_then(|p| f.surface.page.spot(p)).filter(|s| matches!(s.act, Act::Field(_)))?;
+                unsafe { SetCursor(LoadCursorW(None, IDC_IBEAM).ok()) };
+                return Some(1);
+            }
             WM_ACTIVATE => {
                 if w.0 & 0xffff != WA_INACTIVE as usize {
                     self.mail.drives();
@@ -798,6 +1048,7 @@ impl Win {
                 match w.0 {
                     TICK => self.tick(),
                     HINT => self.face.borrow_mut().hint(),
+                    FIND => self.search(),
                     LOOK if sys != util::system_look() || self.face.borrow().st.files.solid != self.face.borrow().solid() => self.look(None),
                     _ => {}
                 }
@@ -1012,6 +1263,7 @@ fn open_window(to: &Target, accent: Option<Color>) -> Result<()> {
                 prefs: Rc::new(RefCell::new(p.clone())),
                 looked: Default::default(),
                 sorted: Default::default(),
+                sought: Default::default(),
             });
             WIN.set(Some(me.clone()));
             me.mail.to.store(me.h, SeqCst);

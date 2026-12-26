@@ -29,6 +29,22 @@ pub fn target(args: &[String]) -> Target {
     }
 }
 
+/// What somebody typed as a path, the way Windows wants it: copied with its quotes, or with the wrong slashes.
+pub fn typed(text: &str) -> Target {
+    let t = text.trim().trim_matches('"').trim();
+    target(&[if t.contains("://") { t.into() } else { t.replace('/', "\\") }])
+}
+
+/// The same search in names only, in the words of Windows. `None` if somebody already asks for something particular, such as `size:>10mb`.
+pub fn by_name(words: &str) -> Option<String> {
+    if words.contains([':', '"', '(', '<', '>', '=']) || words.split(' ').any(|w| matches!(w, "AND" | "OR" | "NOT")) {
+        return None;
+    }
+    // `~` compares with `*` and `?`, `~~` looks for it anywhere.
+    let one = |w: &str| format!("System.FileName:{}\"{w}\"", if w.contains(['*', '?']) { "~" } else { "~~" });
+    Some(words.split_whitespace().map(one).collect::<Vec<_>>().join(" "))
+}
+
 /// The corners of the list are less round than those of its card, since it starts further in.
 pub const LIST_ROUND: f32 = 7.0;
 
@@ -197,6 +213,23 @@ pub fn placed(p: &Prefs, screens: &[[i32; 4]], here: usize) -> [i32; 4] {
 mod tests {
     use super::*;
     use crate::i18n::{set, Tongue};
+    #[test]
+    fn a_search_by_name() {
+        assert_eq!(by_name("two  words").as_deref(), Some(r#"System.FileName:~~"two" System.FileName:~~"words""#));
+        assert_eq!(by_name("*.pdf").as_deref(), Some(r#"System.FileName:~"*.pdf""#));
+        for w in ["size:>10mb", "\"a b\"", "this OR that"] {
+            assert_eq!(by_name(w), None);
+        }
+    }
+    #[test]
+    fn a_typed_path() {
+        let is = |t, p: &str| assert_eq!(typed(t), Target::Folder(p.into()));
+        is(" \"C:\\Program Files\" ", r"C:\Program Files");
+        is("d:", r"d:\");
+        is("C:/Users/ada", r"C:\Users\ada");
+        is(r"\\server\share", r"\\server\share");
+        assert_eq!(typed(" "), Target::ThisPc);
+    }
     #[test]
     fn where_to_go() {
         let t = |a: &[&str]| target(&a.iter().map(|s| s.to_string()).collect::<Vec<_>>());

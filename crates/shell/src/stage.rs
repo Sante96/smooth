@@ -1,5 +1,5 @@
 //! What lies above the list of files: the mark that glides, and the words for an empty folder.
-use crate::views::files::{bubble, bubble_size, nothing};
+use crate::views::files::{bubble, bubble_size, nothing, Nothing};
 use smooth_compose::glass::fade;
 use smooth_compose::parts::Frame;
 use smooth_compose::{Gfx, Layer, Painter};
@@ -27,7 +27,7 @@ pub struct Stage {
     goal: bool,
     words: Layer,
     /// Whether the words are seen, and whether they tell what to do.
-    said: Option<bool>,
+    said: Option<Nothing>,
     /// What there is to say about the thing under the pointer. It may stick out of the list.
     tip: Layer,
     tipped: bool,
@@ -73,7 +73,7 @@ impl Stage {
         self.mark.color(&self.gfx, shade(accent, self.goal))
     }
     /// Where the list is, in pixels of the window, and whether it is empty; the words say what to do if files can be put there.
-    pub fn place(&mut self, at: Rect, k: f32, pal: &Palette, empty: Option<bool>, m: &Motion) -> Result<()> {
+    pub fn place(&mut self, at: Rect, k: f32, pal: &Palette, empty: Option<Nothing>, m: &Motion) -> Result<()> {
         if self.at != at {
             self.at = at;
             self.room.SetOffset(Vector3 { X: at.x, Y: at.y, Z: 0.0 })?;
@@ -81,8 +81,8 @@ impl Stage {
             self.shape.SetSize(Vector2 { X: at.w, Y: at.h })?;
             self.shape.SetCornerRadius(Vector2 { X: LIST_ROUND * k, Y: LIST_ROUND * k })?;
         }
-        if let Some(hint) = empty {
-            self.words.paint(at.w / k, at.h / k, k, |p| nothing(p, pal, hint))?;
+        if let Some(why) = empty {
+            self.words.paint(at.w / k, at.h / k, k, |p| nothing(p, pal, why))?;
         }
         if self.said != empty {
             fade(&self.words.visual, None, empty.is_some() as u8 as f32, if empty.is_some() { m.content_in() } else { m.content_out() }, Duration::ZERO)?;

@@ -87,7 +87,8 @@ Non sono stati provati: tasto destro, trascinamento, scorciatoie, ridimensioname
   percorsi con variabili come `%TEMP%`, percorsi di rete e il percorso di un file, che apre la sua cartella con il file selezionato.
   Un percorso che non esiste lascia il testo dov'è e mostra perché.
 - Ctrl+F va alla ricerca. Cerca nella cartella attuale e in quelle sotto, con la ricerca di Windows, mentre si scrive. I risultati
-  prendono il posto dell'elenco; Esc o il campo vuoto tornano alla cartella com'era.
+  prendono il posto dell'elenco; Esc o il campo vuoto tornano alla cartella com'era. Dove Windows non ha un indice si cerca nei nomi,
+  se non si chiede altro (`size:>10mb`): leggere tutto di ogni file richiede dieci volte tanto.
 
 ### Colonna a sinistra
 
@@ -103,15 +104,14 @@ Non sono stati provati: tasto destro, trascinamento, scorciatoie, ridimensioname
 ### Elenco e comandi
 
 - L'elenco è quello di Windows. Doppio clic su una cartella la apre nella stessa scheda, su un file lo apre col suo programma.
-- Con almeno un elemento selezionato compare una barretta: copia, taglia, incolla, rinomina, elimina. Sparisce quando la selezione è
-  vuota e non copre mai l'ultima riga: l'elenco si accorcia per farle posto. "Incolla" si vede solo se c'è qualcosa da incollare.
-- "Nuovo" crea una cartella o un file di testo e ne fa subito scrivere il nome. "Incolla" sta anche qui, per quando non c'è una selezione.
+- I comandi stanno in una riga in alto, sotto il percorso, come in Esplora file (deciso il 26/12/2026, prima dovevano stare in una barretta in
+  basso): Nuovo, taglia, copia, incolla, rinomina, elimina, Ordina, Visualizza. Quelli che non servono in quel momento sono spenti.
+- "Nuovo" crea una cartella o un file di testo e ne fa subito scrivere il nome.
 - "Ordina" per nome, data, dimensione o tipo, crescente o decrescente.
 - Due viste: icone ed elenco con dettagli. Ctrl+rotella cambia la grandezza delle icone. Vista, grandezza e ordine scelti per ultimi
   valgono per tutte le cartelle e vengono ricordati.
 - Le scorciatoie di Windows funzionano nell'elenco: Ctrl+C, X, V, A, Z, F2, F5, Canc, Maiusc+Canc, Invio, Backspace o Alt+Su.
-- Il tasto destro mostra il menu di Windows. Un pulsante in basso, "Apri in Esplora file", apre la stessa cartella
-  in quella di Windows: è la via d'uscita se qualcosa manca, e c'è fin dal primo pezzo.
+- Il tasto destro mostra il menu di Windows. Il pulsante "Apri in Esplora file" è stato tolto il 26/12/2026.
 
 ### Finestra
 

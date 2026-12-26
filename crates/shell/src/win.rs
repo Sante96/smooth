@@ -98,6 +98,16 @@ pub fn next() -> Option<Ev> {
     }
     e
 }
+/// The character of a `WM_CHAR`, unless its other half is still to come.
+pub fn typed(u: u16) -> Option<char> {
+    if (0xD800..0xDC00).contains(&u) {
+        HIGH.set(u);
+        return None;
+    }
+    let pair = [HIGH.take(), u];
+    let s = if (0xDC00..0xE000).contains(&u) { &pair[..] } else { &pair[1..] };
+    char::decode_utf16(s.iter().copied()).next()?.ok()
+}
 /// The pointer over text: a text cursor.
 pub fn text_cursor(on: bool) {
     if TEXT_CURSOR.replace(on) != on {
@@ -159,15 +169,8 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
             }
             WM_SYSCOMMAND | WM_CLOSE => return LRESULT(0),
             WM_CHAR => {
-                let u = w.0 as u16;
-                if (0xD800..0xDC00).contains(&u) {
-                    HIGH.set(u);
-                } else {
-                    let pair = [HIGH.take(), u];
-                    let s = if (0xDC00..0xE000).contains(&u) { &pair[..] } else { &pair[1..] };
-                    if let Some(Ok(c)) = char::decode_utf16(s.iter().copied()).next() {
-                        push(Ev::Char(c));
-                    }
+                if let Some(c) = typed(w.0 as u16) {
+                    push(Ev::Char(c));
                 }
             }
             WM_ACTIVATE => {
