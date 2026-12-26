@@ -26,6 +26,22 @@ fn known(exe: &str) -> Option<&'static (&'static str, &'static str, &'static str
     let stem = file.strip_suffix(".exe")?;
     KNOWN.iter().find(|k| k.0 == stem)
 }
+/// A name without the ending of music and films.
+fn bare(name: &str) -> &str {
+    match name.rsplit_once('.') {
+        Some((n, end)) if ENDINGS.contains(&end.to_lowercase().as_str()) => n,
+        _ => name,
+    }
+}
+/// Whether a file is music or a film.
+pub fn is_media(path: &str) -> bool {
+    bare(path) != path
+}
+/// Whether a file, with this title inside it, is what a player calls `shown`.
+pub fn same(shown: &str, path: &str, title: &str) -> bool {
+    let file = path.rsplit(['\\', '/']).next().unwrap_or_default();
+    shown == bare(file).trim() || shown == bare(title.trim())
+}
 /// The name of a program that may play something without saying so.
 pub fn name(exe: &str) -> Option<&'static str> {
     known(exe).map(|k| k.1)
@@ -43,11 +59,7 @@ pub fn playing(exe: &str, title: &str) -> Option<String> {
         _ if t.to_lowercase().starts_with(mark) => "",
         _ => t,
     };
-    let t = t.trim();
-    let t = match t.rsplit_once('.') {
-        Some((name, end)) if ENDINGS.contains(&end.to_lowercase().as_str()) => name,
-        _ => t,
-    };
+    let t = bare(t.trim());
     (!t.is_empty() && t != "No file").then(|| t.to_string())
 }
 
@@ -85,6 +97,13 @@ mod tests {
             assert_eq!(song(exe, title), None, "{title}");
         }
         assert_eq!((name(r"C:\VLC\vlc.exe"), name("chrome.exe"), name("")), (Some("VLC"), None, None));
+    }
+
+    #[test]
+    fn the_file_must_be_the_one_that_plays() {
+        assert!(same("Dawn", r"D:\Music\Dawn.flac", "") && same("Dawn (Live)", r"D:\Music\03.flac", "Dawn (Live) "));
+        assert!(!same("Dusk", r"D:\Music\Dawn.flac", "Dawn") && !same("Dusk", r"D:\Music\Dawn.flac", ""));
+        assert!(is_media(r"D:\a.MP3") && !is_media("--fullscreen") && !is_media(r"D:\list.m3u"));
     }
 
     #[test]

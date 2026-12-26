@@ -1098,6 +1098,16 @@ impl App {
             Msg::Pins(v) => {
                 st.taskbar_pins = v.iter().map(|p| p.id.clone()).collect();
                 st.shortcuts = v;
+                // As Windows writes them: here they change their names once the apps are known.
+                let now = st.taskbar_pins.clone();
+                if !now.is_empty() {
+                    self.set(|c| {
+                        if let (Some(own), Some(seen)) = (&mut c.bar.pins, &c.bar.seen_pins) {
+                            *own = smooth_core::tasks::join_pins(own, seen, &now);
+                        }
+                        c.bar.seen_pins = Some(now);
+                    });
+                }
                 self.mend_pins();
                 self.windows();
             }

@@ -14,6 +14,11 @@ use smooth_core::{rect, Rect};
 pub const H: f32 = 40.0;
 pub const PILL_H: f32 = 46.0;
 pub const SLOT: f32 = 42.0;
+/// Between the ends of the bar and its first and last button: as much as above and below them, so that both are round
+/// about the same point.
+pub const END: f32 = 3.0;
+/// How high a button in the bar is, and how round.
+const BUTTON: (f32, f32) = (34.0, 17.0);
 /// The sprite of the mark, among those of the apps.
 const START: &str = "start:";
 /// The picture of a screenshot in the pill.
@@ -274,7 +279,7 @@ fn tray(f: &mut Flow, st: &State, ctx: Ctx) {
         f.add(36.0, |ui, r| {
             let q = r.center(36.0, 32.0);
             ui.center(&format!("+{}", pins.len() - visible), q, 12.0, 600, ui.c.dim);
-            ui.spot(q, tr("In the background"), 11.0, Act::Open(What::Quick(Quick::Main)));
+            ui.spot(q, tr("In the background"), 16.0, Act::Open(What::Quick(Quick::Main)));
         });
     }
     f.gap(5.0);
@@ -482,11 +487,12 @@ pub fn level_color(c: &Palette, level: u8) -> Color {
 fn apps(f: &mut Flow, st: &State, ctx: Ctx) {
     let c = f.c;
     let icon = st.cfg.bar.icon_size;
-    f.gap(5.0);
+    f.gap(END);
+    // The buttons touch, so the light glides from one to the next instead of going out in between.
     f.add(SLOT, |ui, r| {
-        let a = r.center(36.0, 32.0);
+        let a = r.center(SLOT, BUTTON.0);
         ui.out.sprites.push(Sprite { key: START.into(), r: a.center(icon, icon), draw: Drawn::Mark, magnify: true });
-        let s = ui.spot(a, tr("Start"), 11.0, Act::Toggle(What::Start));
+        let s = ui.spot(a, tr("Start"), BUTTON.1, Act::Toggle(What::Start));
         s.alt = Act::Open(What::Menu(Menu::Power));
         s.pic = Some(START.into());
     });
@@ -498,7 +504,7 @@ fn apps(f: &mut Flow, st: &State, ctx: Ctx) {
             let on = t.windows.contains(&st.active);
             let alert = st.alert(t);
             let open = if t.windows.is_empty() { String::new() } else { format!(", {}", plural(t.windows.len() as u64, "window", "windows", ["okno", "okna", "okien"], ["finestra", "finestre"])) };
-            let s = ui.spot(r.center(38.0, 34.0), &format!("{name}{open}"), 11.0, Act::App(t.id.clone()));
+            let s = ui.spot(r.center(SLOT, BUTTON.0), &format!("{name}{open}"), BUTTON.1, Act::App(t.id.clone()));
             s.alt = Act::Open(What::Menu(Menu::App(t.id.clone())));
             s.tip = Some(name.clone());
             s.drag = Some(t.id.clone());
@@ -533,10 +539,10 @@ fn apps(f: &mut Flow, st: &State, ctx: Ctx) {
         f.add(SLOT, |ui, r| {
             let alert = tasks[n..].iter().any(|t| st.alert(t));
             ui.p.icon(g::MORE, r, 16.0, if alert { c.warn } else { c.dim });
-            ui.spot(r.center(36.0, 32.0), tr("More apps"), 11.0, Act::Toggle(What::Widget(Island::Apps)));
+            ui.spot(r.center(SLOT, BUTTON.0), tr("More apps"), BUTTON.1, Act::Toggle(What::Widget(Island::Apps)));
         });
     }
-    f.gap(5.0);
+    f.gap(END);
 }
 
 /// What an agent is up to.

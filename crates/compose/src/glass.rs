@@ -117,6 +117,9 @@ pub struct Glass {
     lifted: Cell<f32>,
     fade_until: Cell<Option<Instant>>,
     tinted: Cell<Option<(Color, Color)>>,
+    /// The live blur around the glass, too faint to be seen. Windows blurs only what lies under glass, so without
+    /// this the bar would see its surroundings, and change its colour, only while a card is open above it.
+    around: SpriteVisual,
     /// Blurs what other glass of the same window shows underneath.
     frost: RefCell<Option<SpriteVisual>>,
 }
@@ -171,7 +174,15 @@ impl Glass {
         shape.SetStrokeThickness(1.0)?;
         rim.Shapes()?.Append(&shape)?;
 
+        /// As far as the blur of Windows can see.
+        const SIGHT: f32 = 100.0;
+        let around = c.CreateSpriteVisual()?;
+        around.StartAnimation(h!("Offset"), &expr(&HSTRING::from(format!("Vector3(g.px - g.w * g.ax - {SIGHT}, g.py - g.h * g.ay - {SIGHT}, 0)")))?)?;
+        around.StartAnimation(h!("Size"), &expr(&HSTRING::from(format!("Vector2(g.w + {0}, g.h + {0})", SIGHT * 2.0)))?)?;
+        around.SetOpacity(0.004)?;
+
         let kids = root.Children()?;
+        kids.InsertAtTop(&around)?;
         kids.InsertAtTop(&shadow)?;
         kids.InsertAtTop(&body)?;
         kids.InsertAtTop(&rim)?;
@@ -194,6 +205,7 @@ impl Glass {
             lifted: Cell::new(0.0),
             fade_until: Cell::new(None),
             tinted: Cell::new(None),
+            around,
             frost: RefCell::new(None),
         })
     }
@@ -227,6 +239,7 @@ impl Glass {
                     let brush = c.CreateEffectFactory(&fx)?.CreateBrush()?;
                     brush.SetSourceParameter(h!("behind"), &behind)?;
                     self.backdrop.SetBrush(&brush)?;
+                    self.around.SetBrush(&behind)?;
                 } else {
                     self.backdrop.SetBrush(&c.CreateColorBrushWithColor(ui_color(p.solid))?)?;
                 }
@@ -239,8 +252,9 @@ impl Glass {
         for v in [&self.backdrop, &self.tint, &self.shadow] {
             v.SetIsVisible(own)?;
         }
+        let live = matches!(s.backdrop, Backdrop::Live);
+        self.around.SetIsVisible(live)?;
         if let Some(f) = &*self.frost.borrow() {
-            let live = matches!(s.backdrop, Backdrop::Live);
             if live {
                 let src = CompositionEffectSourceParameter::Create(h!("below"))?;
                 let brush = c.CreateEffectFactory(&Effect::blur(src.cast::<IGraphicsEffectSource>()?, s.frost))?.CreateBrush()?;

@@ -205,6 +205,8 @@ pub struct Bar {
     pub disk: DiskShows,
     /// App ids. `None` until the first change: then the taskbar's own pins are used.
     pub pins: Option<Vec<String>>,
+    /// What was on the taskbar of Windows when it was last read, to notice what is new there.
+    pub seen_pins: Option<Vec<String>>,
     pub hidden_apps: Vec<String>,
     pub icons: BTreeMap<String, String>,
     pub start_pins: Option<Vec<String>>,
@@ -365,6 +367,7 @@ impl Default for Bar {
             labels: true,
             disk: DiskShows::Free,
             pins: None,
+            seen_pins: None,
             hidden_apps: vec![],
             icons: BTreeMap::new(),
             start_pins: None,

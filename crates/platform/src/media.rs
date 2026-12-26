@@ -4,6 +4,7 @@ use crate::image::{self, Pixels};
 use crate::wins::Lister;
 use crate::Post;
 use smooth_core::{players, tasks};
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, RecvTimeoutError, Sender};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -176,6 +177,8 @@ struct Quiet {
     exe: String,
     title: String,
     playing: bool,
+    /// From the file: who plays it, and its picture.
+    about: (String, Option<Arc<Pixels>>),
     /// When this title was first seen. Where in it they are, they do not say.
     at: Instant,
 }
@@ -197,8 +200,8 @@ impl Quiet {
         Track {
             app: self.app.clone(),
             title: self.title.clone(),
-            artist: players::name(&self.exe).unwrap_or_default().into(),
-            cover: None,
+            artist: if self.about.0.is_empty() { players::name(&self.exe).unwrap_or_default().into() } else { self.about.0.clone() },
+            cover: self.about.1.clone(),
             playing: self.playing,
             position: 0.0,
             duration: 0.0,
@@ -209,6 +212,25 @@ impl Quiet {
             sources,
         }
     }
+}
+/// The artist and the picture of what a player shows as `title`, from the file it was started with, or one beside that.
+/// shortcut: a file opened later in a player that already runs is not found, then it shows the icon of the player.
+fn about(window: isize, title: &str) -> (String, Option<Arc<Pixels>>) {
+    let mut pid = 0;
+    unsafe { GetWindowThreadProcessId(crate::util::hwnd(window), Some(&mut pid)) };
+    let given: Vec<PathBuf> = crate::util::arguments(pid).into_iter().map(PathBuf::from).filter(|p| p.is_absolute()).take(50).collect();
+    let name = |p: &Path| p.to_string_lossy().into_owned();
+    // What a player goes on to is most often in the same folder.
+    let dir = given.first().map(|p| if p.is_dir() { p.clone() } else { p.parent().unwrap_or(p).to_path_buf() });
+    let beside = dir.iter().flat_map(std::fs::read_dir).flatten().flatten().map(|f| f.path()).filter(|p| players::same(title, &name(p), "")).take(1);
+    for p in given.iter().cloned().chain(beside).filter(|p| players::is_media(&name(p)) && p.is_file()) {
+        let (inside, artist, pic) = crate::apps::about(&name(&p));
+        if players::same(title, &name(&p), &inside) {
+            let near = || ["cover", "folder", "front"].iter().flat_map(|n| ["jpg", "png"].map(|e| p.with_file_name(format!("{n}.{e}")))).find_map(|f| image::load(&name(&f), 400).ok());
+            return (artist, pic.or_else(near).map(Arc::new));
+        }
+    }
+    Default::default()
 }
 /// Look at them again. `loud`: the programs that make a sound now; `told`: who tells Windows by itself. The one that
 /// started last comes first, and one that stopped stays as long as something is open in it.
@@ -227,8 +249,9 @@ fn quiet(was: &[Quiet], loud: &[String], told: &[String], list: &Lister) -> Vec<
         // From one song to the next it may have no title for a moment.
         let old = || was.iter().find(|q| playing && q.hwnd == w.hwnd).map(|q| q.title.clone());
         let Some(title) = players::playing(&w.exe, &w.title).or_else(old) else { continue };
-        let at = was.iter().find(|q| q.hwnd == w.hwnd && q.title == title).map_or_else(Instant::now, |q| q.at);
-        out.push(Quiet { at, hwnd: w.hwnd, app: if w.aumid.is_empty() { w.exe.clone() } else { w.aumid }, exe: w.exe, title, playing });
+        let same = was.iter().find(|q| q.hwnd == w.hwnd && q.title == title);
+        let (at, about) = same.map_or_else(|| (Instant::now(), about(w.hwnd, &title)), |q| (q.at, q.about.clone()));
+        out.push(Quiet { at, about, hwnd: w.hwnd, app: if w.aumid.is_empty() { w.exe.clone() } else { w.aumid }, exe: w.exe, title, playing });
     }
     let place = |q: &Quiet| was.iter().position(|o| o.hwnd == q.hwnd && (o.playing || !q.playing)).map_or(0, |i| i + 1);
     out.sort_by_key(|q| (!q.playing, place(q)));

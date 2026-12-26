@@ -51,7 +51,9 @@ A live wallpaper does not announce that it is another one. While there is one an
 second; only when that has changed is all of it read, and at most twice a minute if it keeps changing like a film (`wallpaper::Watch`).
 
 The live backdrop shows what is behind the *window*, never the glass below in the same window. So a menu, which opens over panels, has a second
-blur between backdrop and tint that takes care of those (`Glass::over`).
+blur between backdrop and tint that takes care of those (`Glass::over`). Windows blurs only the box around everything that shows it, and what is
+outside does not bleed in. With the bar alone that box is as low as the bar, with a card above it is not, and the colour of the bar would jump. So
+each glass has a sheet of the same blur around it, too faint to be seen (`Glass::around`).
 
 ## Movement
 

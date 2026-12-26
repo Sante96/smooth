@@ -54,6 +54,12 @@ pub fn pins_first(order: &mut [String], pins: &[String]) {
     order.sort_by_key(|id| pins.iter().position(|p| p == id).unwrap_or(pins.len()));
 }
 
+/// The pins of one's own with what has since been pinned to the taskbar of Windows, which now has `now` and had `seen`.
+pub fn join_pins(own: &[String], seen: &[String], now: &[String]) -> Vec<String> {
+    let new = now.iter().filter(|p| !seen.contains(p) && !own.contains(p));
+    own.iter().chain(new).cloned().collect()
+}
+
 /// The button our windows for folders share: the one one is used to, unless they were pinned by themselves.
 pub fn folder_button(pins: &[String]) -> &'static str {
     pins.iter().find(|p| p.as_str() == crate::files::ID).map_or(EXPLORER, |_| crate::files::ID)
@@ -277,6 +283,12 @@ mod tests {
         let pins = s(&["a", "b", "c"]);
         pins_first(&mut o, &pins);
         assert_eq!(ids(&arrange(&mut o, &pins, &w, &[])), "abcx");
+    }
+    #[test]
+    fn what_is_pinned_in_windows_joins_once() {
+        let own = s(&["a", "b"]);
+        assert_eq!(join_pins(&own, &s(&["a", "c"]), &s(&["a", "c", "d", "b"])), s(&["a", "b", "d"]), "c was taken off here");
+        assert_eq!(join_pins(&own, &s(&["a"]), &[]), own, "taking one off there changes nothing here");
     }
     #[test]
     fn media_owner_needs_one_task_even_with_several_windows() {

@@ -14,7 +14,7 @@ use windows::Win32::Storage::Packaging::Appx::{GetStagedPackageOrigin, PackageOr
 use windows::Win32::System::Com::StructuredStorage::PROPVARIANT;
 use windows::Win32::System::Com::*;
 use windows::Win32::System::Environment::ExpandEnvironmentStringsW;
-use windows::Win32::System::Registry::{RegCloseKey, RegNotifyChangeKeyValue, RegOpenKeyExW, HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_NOTIFY, KEY_READ, REG_NOTIFY_CHANGE_NAME};
+use windows::Win32::System::Registry::{RegCloseKey, RegNotifyChangeKeyValue, RegOpenKeyExW, HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_NOTIFY, KEY_READ, REG_NOTIFY_CHANGE_LAST_SET, REG_NOTIFY_CHANGE_NAME};
 use windows::Win32::System::Threading::{CreateEventW, WaitForMultipleObjects, INFINITE};
 use windows::Win32::UI::Shell::PropertiesSystem::IPropertyStore;
 use windows::Win32::UI::Shell::*;
@@ -280,6 +280,20 @@ pub fn preview(path: &str, px: i32) -> Option<Pixels> {
         p
     }
 }
+/// What a file of music or film says about itself: title, artist and picture.
+pub fn about(path: &str) -> (String, String, Option<Pixels>) {
+    unsafe {
+        let Ok(i) = item(path).and_then(|i| i.cast::<IShellItem2>()) else { return Default::default() };
+        let pic = || {
+            let f: IShellItemImageFactory = i.cast().ok()?;
+            let b = f.GetImage(SIZE { cx: 400, cy: 400 }, SIIGBF_RESIZETOFIT | SIIGBF_THUMBNAILONLY).ok()?;
+            let p = image::from_hbitmap(b);
+            let _ = DeleteObject(b.into());
+            p
+        };
+        (prop(&i, &PKEY_Title), prop(&i, &PKEY_Music_Artist), pic())
+    }
+}
 /// Open a file the way "Open with" does, in the program whose name has `part` in it. Newer versions of the Snipping
 /// Tool take files in no other way.
 fn open_with(path: &str, part: &str) -> bool {
@@ -366,9 +380,10 @@ pub fn launch(id: &str, admin: bool) -> bool {
     crate::util::run(&if direct { id.to_string() } else { format!("shell:AppsFolder\\{id}") }, "", admin)
 }
 
+const TASKBAND: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\Taskband";
 /// What is pinned to the Windows taskbar, in its order.
 pub fn taskbar_pins() -> Vec<Shortcut> {
-    let blob = reg_bytes(HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\Explorer\Taskband", "Favorites").unwrap_or_default();
+    let blob = reg_bytes(HKEY_CURRENT_USER, TASKBAND, "Favorites").unwrap_or_default();
     let mut out: Vec<Shortcut> = vec![];
     let mut at = 0;
     // Records of: one byte, a length, an item id list. 0xFF ends them.
@@ -495,7 +510,7 @@ impl Source {
         unsafe {
             match *self {
                 Source::Dir(h) => FindNextChangeNotification(h).is_ok(),
-                Source::Reg(key, event) => RegNotifyChangeKeyValue(key, false, REG_NOTIFY_CHANGE_NAME, Some(event), true).is_ok(),
+                Source::Reg(key, event) => RegNotifyChangeKeyValue(key, false, REG_NOTIFY_CHANGE_NAME | REG_NOTIFY_CHANGE_LAST_SET, Some(event), true).is_ok(),
             }
         }
     }
@@ -542,7 +557,7 @@ fn wait_loop(mut sources: Vec<Source>, stop: Option<HANDLE>, post: Post<()>) {
     }
 }
 
-/// Reports whenever apps are installed or removed; sleeps in between.
+/// Reports whenever apps are installed, removed or pinned to the taskbar of Windows; sleeps in between.
 pub fn watch(post: Post<()>) {
     crate::util::thread("apps-watch", move || {
         let mut sources = vec![];
@@ -555,7 +570,7 @@ pub fn watch(post: Post<()>) {
             sources.extend(Source::dir(&dir, false));
         }
         const PACKAGES: &str = r"Software\Classes\Local Settings\Software\Microsoft\Windows\CurrentVersion\AppModel\Repository\Packages";
-        for (root, path) in [(HKEY_CURRENT_USER, PACKAGES)].into_iter().chain(LISTS) {
+        for (root, path) in [(HKEY_CURRENT_USER, PACKAGES), (HKEY_CURRENT_USER, TASKBAND)].into_iter().chain(LISTS) {
             sources.extend(Source::reg(root, path));
         }
         wait_loop(sources, None, post);

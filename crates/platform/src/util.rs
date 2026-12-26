@@ -286,6 +286,32 @@ pub fn process_path(pid: u32) -> Option<String> {
         Some(String::from_utf16_lossy(&b[..n as usize]))
     }
 }
+/// What a program was started with, itself left out. Not in the documentation; empty if Windows does not say.
+pub fn arguments(pid: u32) -> Vec<String> {
+    use windows::Wdk::System::Threading::{NtQueryInformationProcess, PROCESSINFOCLASS};
+    use windows::Win32::UI::Shell::CommandLineToArgvW;
+    const COMMAND_LINE: PROCESSINFOCLASS = PROCESSINFOCLASS(60);
+    unsafe {
+        let Ok(p) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else { return vec![] };
+        // A UNICODE_STRING and its text, 64 KB at most.
+        let mut b = vec![0u64; 8 * 1024 + 8];
+        let r = NtQueryInformationProcess(p, COMMAND_LINE, b.as_mut_ptr() as _, (b.len() * 8) as u32, std::ptr::null_mut());
+        let _ = CloseHandle(p);
+        let line = &*(b.as_ptr() as *const UNICODE_STRING);
+        if r.is_err() || line.Buffer.is_null() || line.Length == 0 {
+            return vec![];
+        }
+        let line = HSTRING::from_wide(std::slice::from_raw_parts(line.Buffer.0, line.Length as usize / 2));
+        let mut n = 0;
+        let list = CommandLineToArgvW(&line, &mut n);
+        if list.is_null() {
+            return vec![];
+        }
+        let out = std::slice::from_raw_parts(list, n as usize).iter().skip(1).map(|a| a.to_string().unwrap_or_default()).collect();
+        let _ = LocalFree(Some(HLOCAL(list as _)));
+        out
+    }
+}
 /// SHA-256 in small hexadecimal letters; empty if Windows cannot say.
 pub fn sha256(b: &[u8]) -> String {
     use windows::Win32::Security::Cryptography::*;
