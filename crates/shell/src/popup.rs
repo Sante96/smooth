@@ -169,6 +169,12 @@ impl Plan {
     }
 }
 
+/// For pictures of a menu: its size, and what paints it.
+pub fn picture(sh: &Shared, page: Page) -> ((f32, f32), impl Fn(&Painter, &Palette)) {
+    let plan = Plan::new(sh, page);
+    ((plan.w, plan.h), move |p: &Painter, pal: &Palette| plan.draw(p, pal))
+}
+
 /// Where a menu of this size goes, in pixels: below `by`, or beside it; on the other side if there is no room. All of it lies in `free`.
 fn put(by: [i32; 4], (w, h): (i32, i32), free: [i32; 4], beside: bool, gap: i32) -> (i32, i32) {
     let [l, t, r, b] = by;

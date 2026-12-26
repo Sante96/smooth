@@ -3,9 +3,9 @@
 <p align="center">A shell for Windows 11: a floating bar of glass islands, and one pill that grows into whatever you need.</p>
 <p align="center"><a href="https://github.com/Sante96/smooth/releases/latest">Download</a> · <a href="https://discord.gg/ypYdthMUR6">Discord</a> · <a href="CHANGELOG.md">What is new</a></p>
 
-![Dark theme: quick settings, home panel and Start above the bar](docs/images/dark.jpg)
+![Dark theme: Start, home panel and quick settings above the bar](docs/images/dark.jpg)
 
-Smooth takes the place of the taskbar, the Start menu, Alt+Tab and the quick settings. It is one native program
+Smooth takes the place of the taskbar, the Start menu, Alt+Tab and the quick settings, and of the windows of File Explorer if you like. It is one native program
 written in Rust, drawn by the compositor that Windows itself uses. No browser engine, no background service, no account.
 
 > **State: 0.5, early.** It runs, and it is careful with your taskbar, but it is young, so expect
@@ -24,7 +24,7 @@ sides.
 
 Hover over a player on the bar to play, pause or skip tracks from its window preview. Smooth shows the controls the
 player offers to Windows when it can match the app to a single media session. Turn off *Settings → Home panel → Music*
-to hide these controls.
+to hide these controls. Players that tell Windows nothing, such as mpv, VLC, MPC-HC and foobar2000, are in the pill too, with title, cover and buttons.
 
 **It answers to the touch.** Icons give way when pressed and hop when they open something, until its window is there. Buttons
 light up from the point of the click, islands rise to meet the pointer. There is a calm style without the bounces, and
@@ -49,7 +49,19 @@ closer look and draw on it. If you do nothing, it goes away by itself, and is in
 of their own (`timer 10`, `yt lo-fi`, `gh rust`), and the web. A right click on an app pins it, runs it as administrator, shows where
 its file is, or uninstalls it.
 
-**Folders** can open in a window of the same glass, with the list of Windows inside: *Settings → General → Open folders with Smooth*.
+**Folders** can open in a window of the same glass, with the list of Windows inside, so files behave as they always did. Switch it on at the first
+start or under *Settings → General → Open folders with Smooth*; File Explorer stays where it is.
+
+![A folder with tabs, the menu of the right button, and two jobs under way](docs/images/folders.jpg)
+
+- Tabs that can be dragged into another order or out of the window, and a first page with your folders, your disks and the files used last.
+- A column of places that opens into a tree. Drag folders in to keep them there.
+- <kbd>Space</kbd> shows a file in large: pictures, texts, PDF documents, films and music, one after the other with the arrow keys.
+- Search while you type, narrowed down by kind, time and size.
+- Copying, moving and deleting have one window with speed and time left. It can wait and go on, and it asks there when a file is there already.
+- A right button menu with the everyday things on top. It can open on the desktop and in File Explorer as well: *Smooth menu on the right button*.
+
+![The first page of the folders, the question about a file that is there already, and the first start](docs/images/folders-light.jpg)
 
 **Alt+Tab** shows live windows. Type to filter, press a number to jump, Delete to close.
 
@@ -77,6 +89,7 @@ and values for screen readers, and no movement when Windows is told to show no a
 | <kbd>Win</kbd>+<kbd>B</kbd> | focus the first notification-area icon in quick settings. Use the arrows to choose one and <kbd>Shift</kbd>+<kbd>F10</kbd> or the Menu key to open its menu |
 | <kbd>Win</kbd>+<kbd>V</kbd> | what you copied; <kbd>Ctrl</kbd>+<kbd>Enter</kbd> copies it without pasting, <kbd>Ctrl</kbd>+<kbd>P</kbd> keeps it, <kbd>Ctrl</kbd>+<kbd>Tab</kbd> shows only pictures, texts or files |
 | <kbd>Alt</kbd>+<kbd>Tab</kbd> | windows |
+| <kbd>Win</kbd>+<kbd>E</kbd> | folders, when Smooth opens them; there <kbd>Ctrl</kbd>+<kbd>T</kbd> is a new tab, <kbd>Ctrl</kbd>+<kbd>L</kbd> the path, <kbd>Ctrl</kbd>+<kbd>F</kbd> search, <kbd>Space</kbd> a look at the file |
 | middle click on an app | new window by default. Turn on *Settings → Bar → Apps → Middle-click to close an app* to close all its windows instead |
 | drag a window's preview | move the window there, also to another screen; <kbd>Esc</kbd> puts it back |
 | right click | menu; <kbd>Shift</kbd>+right click on a notification-area icon to pin it, unpin it or end its program |
@@ -127,11 +140,12 @@ again. Nothing is installed without that click, and *Settings → About* has a s
 
 ## What it costs
 
-Release build, Ryzen 7 9800X3D, Radeon RX 7900 XTX, Windows 11 build 26300, December 2026:
+Release build, Ryzen 7 9800X3D, Radeon RX 7900 XTX, Windows 11 build 26300, December 2026. All but the size of the file was measured by the
+original project, before there were folder windows:
 
 | | |
 |---|---|
-| Program file | 3.6 MB, nothing beside it |
+| Program file | 5.3 MB, nothing beside it |
 | From starting it to seeing the bar | 120–150 ms |
 | Private memory, one 1080p screen | 25 MB; 36 MB after Start has shown its apps |
 | Private memory, three screens | 37 MB |
@@ -178,6 +192,7 @@ may be left out. For several accounts, give a list of these, or `{"accounts": [.
 ## Known limits
 
 - Virtual desktops and Win+Tab stay with Windows.
+- A program that starts File Explorer itself still gets File Explorer, and *Properties* is the window of Windows.
 - Night light and casting have no public interface, so those tiles open the page Windows has for them.
 - While a program that runs as administrator is in front, Windows keeps its keys from normal programs, so the Windows key and
   Alt+Tab behave as usual there.

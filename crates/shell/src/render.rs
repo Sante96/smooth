@@ -67,6 +67,17 @@ pub fn run(args: &[String]) -> Result<()> {
         };
         return layers(&gfx, staged, icons, &dir, &names, scale);
     }
+    if name == "context" {
+        let ((w, h), draw) = crate::popup::picture(&gfx.shared, context());
+        let (pw, ph) = (((w + 80.0) * scale) as u32, ((h + 80.0) * scale) as u32);
+        let bgra = gfx.offscreen(pw, ph, scale, |p| {
+            behind(p, &st);
+            let r = rect(40.0, 40.0, w, h);
+            glass(p, &st, r, 12.0);
+            p.inner(r, |p| draw(p, &st.pal));
+        })?;
+        return os::image::save_png(std::path::Path::new(args.get(1).map_or("out.png", |s| s.as_str())), &Pixels { w: pw, h: ph, bgra });
+    }
     let Some(list) = pick(&mut st, name) else {
         eprintln!("unknown view: {name}");
         std::process::exit(2);
@@ -573,16 +584,63 @@ pub fn view(p: &mut Painter, st: &State, ctx: Ctx, w: &What, r: Rect) -> Out {
     });
     out
 }
-/// Where Windows would draw its files.
+/// Where Windows would draw its files. The pictures are the ones it comes with.
 fn listed(p: &Painter, st: &State) {
+    const FOLDER: &str = r"C:\Windows";
+    let all = [
+        ("Boats", FOLDER),
+        ("Holiday", FOLDER),
+        ("Screenshots", FOLDER),
+        ("Pier at dusk.jpg", r"ThemeB\img25"),
+        ("Second pier.jpg", r"ThemeC\img30"),
+        ("Morning.jpg", r"ThemeD\img33"),
+        ("Way home.jpg", r"ThemeA\img21"),
+        ("Coast.jpg", r"ThemeB\img24"),
+        ("After the rain.jpg", r"ThemeC\img28"),
+        ("Lake.jpg", r"ThemeD\img32"),
+        ("North.jpg", r"ThemeA\img20"),
+        ("Harbour.jpg", r"ThemeB\img27"),
+        ("Sand.jpg", r"ThemeC\img31"),
+        ("Night.jpg", r"ThemeD\img35"),
+        ("Hills.jpg", r"ThemeA\img23"),
+        ("Last day.jpg", r"ThemeB\img26"),
+    ];
     let r = smooth_core::files::parts(p.area().w, p.area().h).list;
-    for i in 0..st.files.count as usize {
-        let a = rect(r.x + 16.0 + (i % 9) as f32 * 96.0, r.y + 8.0 + (i / 9) as f32 * 110.0, 88.0, 100.0);
-        if i < st.files.selected as usize {
-            p.fill(a, 4.0, st.pal.glow);
+    for (i, (name, from)) in all.into_iter().enumerate() {
+        let a = rect(r.x + 18.0 + (i % 6) as f32 * 150.0, r.y + 14.0 + (i / 6) as f32 * 136.0, 142.0, 128.0);
+        if (3..3 + st.files.selected as usize).contains(&i) {
+            p.fill(a, 8.0, st.pal.glow);
         }
-        p.icon(if i % 3 == 2 { g::FILE } else { g::FOLDER }, rect(a.x, a.y, a.w, 70.0), 46.0, st.pal.warn);
-        p.text(&format!("img {i}"), rect(a.x, a.y + 72.0, a.w, 20.0), Ui::style(12.0, 400, st.pal.text, smooth_compose::Align::Center));
+        let key = if from == FOLDER { from.to_string() } else { format!(r"wall:C:\Windows\Web\Wallpaper\{from}.jpg") };
+        if let Some(b) = st.icon(&key) {
+            p.image_fit(&b, if from == FOLDER { rect(a.cx() - 40.0, a.y + 12.0, 80.0, 80.0) } else { rect(a.x + 8.0, a.y + 8.0, a.w - 16.0, 88.0) }, 1.0);
+        }
+        p.text(name, rect(a.x, a.y + 102.0, a.w, 20.0), Ui::style(12.0, 400, st.pal.text, smooth_compose::Align::Center));
+    }
+}
+/// The menu of the right button, as it is for a picture.
+fn context() -> crate::popup::Page {
+    use os::menus::Entry;
+    let one = |id, verb: &str, text: &str, more: bool| Some(Entry { id, verb: verb.into(), text: text.into(), sub: more.then_some(0), main: id == 1, ..Default::default() });
+    let all = [
+        ("open", "Open", false),
+        ("openas", "Open with", true),
+        ("cut", "Cut", false),
+        ("copy", "Copy", false),
+        ("rename", "Rename", false),
+        ("windows.modernshare", "Share", false),
+        ("delete", "Delete", false),
+        ("copyaspath", "Copy path", false),
+        ("sendto", "", true),
+        ("link", "", false),
+        ("properties", "Properties", false),
+    ];
+    views::context::arrange(all.into_iter().zip(1..).map(|((v, t, m), id)| one(id, v, t, m)).collect()).0
+}
+fn behind(p: &Painter, st: &State) {
+    match &st.wallpaper {
+        Some(b) => p.image(b, p.area(), 0.0, 1.0),
+        None => p.fill_gradient(p.area(), 0.0, &[(0.0, rgb(0x3a4a7a)), (1.0, rgb(0xb0688c))], true),
     }
 }
 fn paint(gfx: &Rc<Gfx>, st: &State, list: &[What], scale: f32) -> Result<(u32, u32, Vec<u8>)> {
@@ -600,10 +658,7 @@ fn paint(gfx: &Rc<Gfx>, st: &State, list: &[What], scale: f32) -> Result<(u32, u
     };
     let (pw, ph) = ((w * scale) as u32, (h * scale) as u32);
     let px = gfx.offscreen(pw, ph, scale, |p| {
-        match &st.wallpaper {
-            Some(b) => p.image(b, p.area(), 0.0, 1.0),
-            None => p.fill_gradient(p.area(), 0.0, &[(0.0, rgb(0x3a4a7a)), (1.0, rgb(0xb0688c))], true),
-        }
+        behind(p, st);
         match list.first() {
             None => {
                 let all = layout::islands(st, sh, &mut ctx, None);
