@@ -655,10 +655,6 @@ impl Win {
     }
     fn put(&self, f: &Folder) {
         let size = self.face.borrow().size;
-        self.put_in(f, size);
-    }
-    /// The same in a window of this size.
-    fn put_in(&self, f: &Folder, size: (f32, f32)) {
         let k = self.face.borrow().scale;
         f.place(room(size, k), (LIST_ROUND * k).ceil() as i32);
     }
@@ -1296,6 +1292,9 @@ impl Win {
         if w == 0 || h == 0 {
             return;
         }
+        if let (true, Some(f)) = (self.leap.get(), self.folder()) {
+            f.wide();
+        }
         let full = unsafe { IsZoomed(hwnd(self.h)) }.as_bool();
         let flat = full || unsafe { IsWindowArranged(hwnd(self.h)) }.as_bool() || !util::win11();
         {
@@ -1311,7 +1310,14 @@ impl Win {
             self.put(&f);
         }
         if self.leap.take() {
-            let _ = unsafe { RedrawWindow(Some(hwnd(self.h)), None, None, RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN | RDW_UPDATENOW) };
+            let now = |how| unsafe {
+                let _ = RedrawWindow(Some(hwnd(self.h)), None, None, RDW_INVALIDATE | RDW_ERASE | RDW_UPDATENOW | how);
+            };
+            now(RDW_NOCHILDREN);
+            match self.folder() {
+                Some(f) => f.stand(),
+                None => now(RDW_ALLCHILDREN),
+            }
         }
         self.tick();
     }
@@ -1689,7 +1695,7 @@ impl Win {
                     // It takes long to fill a larger place. Until it has, the window stays as it is.
                     if let (true, Some(f)) = (cx * cy > w * high, self.folder().filter(|_| !self.tab().home())) {
                         let k = self.face.borrow().scale;
-                        self.put_in(&f, (cx as f32 / k, cy as f32 / k));
+                        f.brace(room((cx as f32 / k, cy as f32 / k), k), (LIST_ROUND * k).ceil() as i32);
                     }
                 }
                 return None;
@@ -1903,7 +1909,13 @@ impl Win {
                 let sys = self.face.borrow().st.look;
                 match w.0 {
                     TICK => self.tick(),
-                    CAME => sudden(self.h, false),
+                    CAME => {
+                        sudden(self.h, false);
+                        // It has not changed after all.
+                        if self.leap.get() {
+                            self.fit();
+                        }
+                    }
                     HINT => self.face.borrow_mut().hint(),
                     FIND => self.search(),
                     LOOK if sys != util::system_look() || self.face.borrow().st.files.solid != self.face.borrow().solid() => self.look(None),

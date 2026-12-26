@@ -9,7 +9,7 @@ those who use Smooth: what they will notice, in plain words.
 
 - Folders can open in a window that looks like the rest of Smooth, with your places and disks on the left. Files, menus and copying work as in File
   Explorer, because the list is the same one. Switch it on under *Settings → General → Open folders with Smooth*; Win+E and File Explorer on the bar
-  use it too, and so do folders and the recycle bin on the desktop. Folders that other programs open still come up in File Explorer. Every folder remembers how you look at it: Ctrl and the wheel go through
+  use it too, and so do folders and the recycle bin on the desktop, with a double click or Enter. Folders that other programs open still come up in File Explorer. Every folder remembers how you look at it: Ctrl and the wheel go through
   all views, from a list to large pictures. The wheel alone glides instead of jumping by rows, and files fade out
   at the edges of the list instead of being cut off. Where files stand in groups, such as in Downloads, the groups follow the order: by date, size,
   kind or name.

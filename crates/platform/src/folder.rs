@@ -97,6 +97,8 @@ struct Shared {
     slide: RefCell<Option<Slide>>,
     /// The window before the list that shows them.
     curtain: Cell<HWND>,
+    /// It is there because the window becomes larger.
+    braced: Cell<bool>,
     way: Cell<Way>,
     step: Cell<Move>,
     /// How long pictures of a new list move before it is seen.
@@ -289,6 +291,26 @@ impl Shared {
             done.then_some(Still { shot, edge })
         }
     }
+    /// Put a picture of the list before it. It is not painted yet.
+    fn hang(&self) -> bool {
+        let Some(h) = self.window() else { return false };
+        let k = unsafe { GetDpiForWindow(h) } as f32 / 96.0;
+        let Some(s) = self.shot().and_then(|old| Slide::new(old, self.dark, k)) else { return false };
+        unsafe {
+            let mut r = RECT::default();
+            let _ = GetWindowRect(h, &mut r);
+            let mut at = [POINT { x: r.left, y: r.top }];
+            let up = GetParent(h).unwrap_or_default();
+            MapWindowPoints(None, Some(up), &mut at);
+            let c = self.curtain.get();
+            let _ = SetWindowPos(c, Some(HWND_TOP), at[0].x, at[0].y, r.right - r.left, r.bottom - r.top, SWP_NOACTIVATE | SWP_NOREDRAW);
+            self.trim(c, false);
+            let _ = SetWindowPos(c, None, 0, 0, 0, 0, SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOREDRAW | SWP_SHOWWINDOW);
+            SetWindowLongPtrW(c, GWLP_USERDATA, s.board.pic.0 as isize);
+        }
+        self.slide.replace(Some(s));
+        true
+    }
     /// The list is about to go elsewhere. A picture of it stands before it until the new one is ready.
     fn leave(&self, way: Way) {
         if self.hidden.get() {
@@ -305,23 +327,10 @@ impl Shared {
         }
         self.way.set(way);
         if self.step.get() == Move::Still {
-            let Some(h) = self.window() else { return };
-            let k = unsafe { GetDpiForWindow(h) } as f32 / 96.0;
-            let Some(s) = self.shot().and_then(|old| Slide::new(old, self.dark, k)) else { return };
-            unsafe {
-                let mut r = RECT::default();
-                let _ = GetWindowRect(h, &mut r);
-                let mut at = [POINT { x: r.left, y: r.top }];
-                let up = GetParent(h).unwrap_or_default();
-                MapWindowPoints(None, Some(up), &mut at);
-                let c = self.curtain.get();
-                let _ = SetWindowPos(c, Some(HWND_TOP), at[0].x, at[0].y, r.right - r.left, r.bottom - r.top, SWP_NOACTIVATE | SWP_NOREDRAW);
-                self.trim(c, false);
-                let _ = SetWindowPos(c, None, 0, 0, 0, 0, SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOREDRAW | SWP_SHOWWINDOW);
-                SetWindowLongPtrW(c, GWLP_USERDATA, s.board.pic.0 as isize);
-                let _ = RedrawWindow(Some(c), None, None, RDW_INVALIDATE | RDW_UPDATENOW);
+            if !self.hang() {
+                return;
             }
-            self.slide.replace(Some(s));
+            let _ = unsafe { RedrawWindow(Some(self.curtain.get()), None, None, RDW_INVALIDATE | RDW_UPDATENOW) };
             self.step.set(Move::Leaving);
         }
         // A slow folder says that it is at work.
@@ -781,6 +790,7 @@ impl Folder {
                 whole: Default::default(),
                 slide: Default::default(),
                 curtain: Default::default(),
+                braced: Default::default(),
                 way: Default::default(),
                 step: Default::default(),
                 rest: Default::default(),
@@ -910,6 +920,31 @@ impl Folder {
         }
         self.s.round.set(round);
         self.s.shape();
+    }
+    /// The window will have room for this in a moment. The list needs longer to be painted than one picture on the screen lasts, so there is
+    /// one of it already.
+    pub fn brace(&self, r: [i32; 4], round: i32) {
+        self.place(r, round);
+        self.s.braced.set(!self.s.hidden.get() && !self.s.covered.get() && self.s.hang());
+    }
+    /// It has. Before anything else: the part of the picture that had no room.
+    pub fn wide(&self) {
+        if self.s.braced.get() {
+            let _ = unsafe { RedrawWindow(Some(self.s.curtain.get()), None, None, RDW_INVALIDATE | RDW_UPDATENOW) };
+        }
+    }
+    /// And in the end the list itself.
+    pub fn stand(&self) {
+        self.wide();
+        if self.s.braced.take() && self.s.step.get() == Move::Still {
+            unsafe {
+                let c = self.s.curtain.get();
+                // What it has painted stays until the list has painted over it.
+                let _ = ShowWindow(c, SW_HIDE);
+                let _ = RedrawWindow(self.s.window(), None, None, RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN | RDW_UPDATENOW);
+            }
+            self.s.slide.take();
+        }
     }
     pub fn accent(&self, c: Color) {
         if self.s.accent.replace(c) != c {

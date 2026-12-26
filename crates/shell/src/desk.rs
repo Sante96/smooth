@@ -33,6 +33,8 @@ const LOOK: u32 = WM_APP + 2;
 /// Something on the desktop was clicked, there and then: is it a folder? And, if so: open it.
 const CLICK: u32 = WM_APP + 3;
 const TWICE: u32 = WM_APP + 4;
+/// The Enter key was pressed in this list, the desktop.
+const ENTER: u32 = WM_APP + 5;
 
 fn number(c: Color) -> u32 {
     u32::from_str_radix(&c.hex()[1..], 16).unwrap_or_default()
@@ -102,19 +104,21 @@ fn dressed(accent: Color) -> (State, smooth_motion::Motion) {
 }
 
 impl Desk {
-    /// Find out before the second click comes. If that is not possible, the window of Windows opens.
+    /// Find out, if possible before the second click comes. What is not said here is kept waiting by it.
     fn click(&self, x: i32, y: i32, at: u32) {
-        if self.open.get() || !desktop_at(x, y) {
-            return;
-        }
-        let way = list_at(x, y).and_then(Theirs::of).and_then(|l| l.way());
-        let yes = way.is_some();
+        let sure = !self.open.get() && desktop_at(x, y);
+        let way = sure.then(|| Theirs::of(list_at(x, y)?)?.way()).flatten();
+        if way.is_some() { &right::FOLDER } else { &right::OTHER }.store(at, Relaxed);
         self.folder.replace(way);
-        right::FOLDER.store(if yes { at } else { 0 }, Relaxed);
     }
     fn twice(&self) {
-        right::FOLDER.store(0, Relaxed);
-        let Some(p) = self.folder.take() else { return };
+        let p = self.folder.take();
+        self.enter(p, right::click_back);
+    }
+    /// Go there, or let Explorer do what it would have done.
+    fn enter(&self, p: Option<String>, back: fn()) {
+        right::ASKED.store(0, Relaxed);
+        let Some(p) = p else { return back() };
         if std::env::var_os("SMOOTH_TEST").is_none() {
             // Without the keyboard the desktop does not take the one click it has seen for the wish to rename.
             util::earn_foreground();
@@ -219,6 +223,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
         (LOOK, Some(d)) => drop(d.look.replace(dressed(smooth_core::color::rgb(w.0 as u32)))),
         (CLICK, Some(d)) => d.click(l.0 as i16 as i32, (l.0 >> 16) as i16 as i32, w.0 as u32),
         (TWICE, Some(d)) => d.twice(),
+        (ENTER, Some(d)) => d.enter(Theirs::of(w.0 as isize).and_then(|l| l.way()), right::enter_back),
         // The size of the screens is asked for every time.
         (WM_DISPLAYCHANGE, Some(d)) => drop(d.gfx.recover()),
         (WM_CLOSE, _) => {
@@ -260,6 +265,7 @@ pub fn run(args: &[String]) {
                 Want::Menu(x, y) => (OPEN, x as usize, y as isize),
                 Want::Look(x, y, at) => (CLICK, at as usize, (y as isize) << 16 | (x & 0xffff) as isize),
                 Want::Open => (TWICE, 0, 0),
+                Want::Enter(list) => (ENTER, list as usize, 0),
             };
             let _ = unsafe { PostMessageW(Some(hwnd(h)), m, WPARAM(w), LPARAM(l)) };
         }));
