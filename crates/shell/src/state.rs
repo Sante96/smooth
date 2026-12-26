@@ -249,6 +249,8 @@ pub struct FilesView {
     pub here: String,
     pub count: u32,
     pub selected: u32,
+    /// There is nothing in it, for certain.
+    pub empty: bool,
     pub details: bool,
     /// Name, glyph and path.
     pub places: Vec<(String, char, String)>,

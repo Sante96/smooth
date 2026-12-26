@@ -1,4 +1,5 @@
 //! The file list of Windows, inside a window of ours. Only Windows touches the files.
+use crate::image::Pixels;
 use crate::util::{hwnd, id, take};
 use smooth_core::color::{rgb, Color};
 use smooth_core::files::Target;
@@ -10,7 +11,8 @@ use std::sync::atomic::{AtomicI32, Ordering::Acquire};
 use std::time::{Duration, Instant};
 use windows::core::*;
 use windows::Win32::Foundation::*;
-use windows::Win32::Graphics::Gdi::{CreateRectRgn, RedrawWindow, SetWindowRgn, RDW_ALLCHILDREN, RDW_ERASE, RDW_INVALIDATE, RDW_UPDATENOW};
+use windows::Win32::Graphics::Gdi::*;
+use windows::Win32::Storage::Xps::{PrintWindow, PW_CLIENTONLY};
 use windows::Win32::System::Com::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Ole::{IOleWindow, OleFlushClipboard, OleGetClipboard};
@@ -20,14 +22,43 @@ use windows::Win32::UI::Shell::Common::*;
 use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+enum Move {
+    #[default]
+    Still,
+    /// The old list, or a picture of it, is still on the screen: the new one is not ready.
+    Leaving,
+    /// Pictures of the new one move, then it is seen.
+    Coming,
+}
+/// Where the next folder is, seen from the one before.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Way {
+    /// In it.
+    In,
+    /// Above it.
+    Out,
+    #[default]
+    Elsewhere,
+    /// The same one, but a group in it was opened or closed: where its files begin, and by how much all below them moves.
+    /// Nothing if the list had to scroll as well.
+    Fold(i32, i32),
+}
+#[derive(Debug, PartialEq)]
 pub enum News {
     /// Another folder.
     Moved,
     /// Other contents, or another selection.
     Changed,
-    /// The file under the pointer: left, top, right, bottom, in pixels of our window.
-    Over(Option<[i32; 4]>),
+    /// What is under the pointer: left, top, right, bottom, in pixels of our window. And whether files would be dropped into it.
+    Over(Option<[i32; 4]>, bool),
+    /// The list went to another folder and is hidden: what it looked like there, and what it will look like when it is seen again,
+    /// after the time asked for with `rest`. A still picture of the old one stays for `PAUSE`.
+    Came(Pixels, Pixels, Way),
+    /// After `Came` with a `Fold`, where only the names in the new picture were in place: now all is. With the same two numbers.
+    Settled(Pixels, i32, i32),
+    /// The list is seen again.
+    Shown,
 }
 /// A place on the way to a folder. `path` is what Windows can open again: `C:\Users`, but also `::{…}`.
 #[derive(Clone, Debug, PartialEq)]
@@ -49,6 +80,18 @@ struct Shared {
     tell: Box<dyn Fn(News)>,
     dark: bool,
     covered: Cell<bool>,
+    /// Of the corners, in pixels.
+    round: Cell<i32>,
+    /// Whether all that is in the folder has been found.
+    whole: Cell<bool>,
+    /// The list as it was before we left, and where we go from there.
+    last: RefCell<Option<Shot>>,
+    /// A window before the list with that picture.
+    curtain: Cell<HWND>,
+    way: Cell<Way>,
+    step: Cell<Move>,
+    /// How long a new list stays hidden, for pictures of it to move.
+    rest: Cell<Duration>,
     /// Of the marks in the list.
     accent: Rc<Cell<Color>>,
     look: Cell<(bool, u32)>,
@@ -119,6 +162,47 @@ fn rect([x, y, w, h]: [i32; 4]) -> RECT {
     RECT { left: x, top: y, right: x + w, bottom: y + h }
 }
 
+/// A picture as Windows keeps it.
+struct Shot {
+    pic: HBITMAP,
+    bits: *mut u8,
+    w: i32,
+    h: i32,
+}
+impl Shot {
+    fn new(w: i32, h: i32) -> Option<Shot> {
+        if w <= 0 || h <= 0 {
+            return None;
+        }
+        let head = BITMAPINFOHEADER { biSize: size_of::<BITMAPINFOHEADER>() as u32, biWidth: w, biHeight: -h, biPlanes: 1, biBitCount: 32, ..Default::default() };
+        let mut bits = std::ptr::null_mut();
+        let pic = unsafe { CreateDIBSection(None, &BITMAPINFO { bmiHeader: head, ..Default::default() }, DIB_RGB_COLORS, &mut bits, None, 0) }.ok()?;
+        Some(Shot { pic, bits: bits as _, w, h })
+    }
+    fn fill(&self, one: u32) {
+        unsafe { std::slice::from_raw_parts_mut(self.bits as *mut u32, (self.w * self.h) as usize) }.fill(one);
+    }
+    fn pixels(&self, dark: bool) -> Pixels {
+        let mut bgra = unsafe { std::slice::from_raw_parts(self.bits, (self.w * self.h * 4) as usize) }.to_vec();
+        for p in bgra.as_chunks_mut::<4>().0 {
+            // Between the files a dark list has no alpha, but it has a colour, and would shine. A light one is a white sheet and does
+            // not say so.
+            if dark {
+                let extra = 25 * (255 - p[3] as u32) / 255;
+                p[..3].iter_mut().for_each(|c| *c = c.saturating_sub(extra as u8));
+            } else {
+                p[3] = 255;
+            }
+        }
+        Pixels { w: self.w as u32, h: self.h as u32, bgra }
+    }
+}
+impl Drop for Shot {
+    fn drop(&mut self) {
+        let _ = unsafe { DeleteObject(self.pic.into()) };
+    }
+}
+
 impl Shared {
     /// Scroll bars and marks that look like ours.
     fn dress(self: &Rc<Self>, v: &IShellView) {
@@ -142,14 +226,20 @@ impl Shared {
             match crate::wins::class(h).as_str() {
                 "ScrollBar" => crate::scrollbar::dress(h, self.dark),
                 "DirectUIHWND" => {
-                    let me = Rc::downgrade(self);
+                    let (me, us) = (Rc::downgrade(self), Rc::downgrade(self));
                     crate::marks::watch(
                         h,
                         self.dark,
                         self.accent.clone(),
-                        Rc::new(move |r| {
+                        v.cast().ok(),
+                        Box::new(move |r, goal| {
                             if let Some(s) = me.upgrade() {
-                                s.say(News::Over(r));
+                                s.say(News::Over(r, goal));
+                            }
+                        }),
+                        Box::new(move |done| {
+                            if let Some(s) = us.upgrade() {
+                                s.fold(done);
                             }
                         }),
                     );
@@ -163,14 +253,159 @@ impl Shared {
         if self.covered.replace(on) == on {
             return;
         }
-        let Ok(h) = self.eb.cast::<IOleWindow>().and_then(|w| unsafe { w.GetWindow() }) else { return };
-        unsafe {
-            SetWindowRgn(h, on.then(|| CreateRectRgn(0, 0, 0, 0)), true);
-            if !on {
+        self.shape();
+        if let (false, Some(h)) = (on, self.window()) {
+            unsafe {
                 // At once, or a light list is black for a moment.
                 let _ = RedrawWindow(Some(h), None, None, RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN | RDW_UPDATENOW);
             }
         }
+        if !on {
+            let _ = unsafe { KillTimer(Some(self.ears.get()), SHOW) };
+        }
+    }
+    /// The window around the list. It stays the same in every folder.
+    fn window(&self) -> Option<HWND> {
+        unsafe { self.eb.cast::<IOleWindow>().ok()?.GetWindow().ok() }
+    }
+    /// Cut off what is not to be seen: the corners, or everything.
+    fn trim(&self, h: HWND, all: bool) {
+        unsafe {
+            let (mut r, d) = (RECT::default(), 2 * self.round.get());
+            let _ = GetClientRect(h, &mut r);
+            let part = match d {
+                _ if all => Some(CreateRectRgn(0, 0, 0, 0)),
+                0 => None,
+                _ => Some(CreateRoundRectRgn(0, 0, r.right + 1, r.bottom + 1, d, d)),
+            };
+            SetWindowRgn(h, part, true);
+        }
+    }
+    fn shape(&self) {
+        if let Some(h) = self.window() {
+            self.trim(h, self.covered.get());
+        }
+    }
+    fn later(&self, t: Duration) {
+        unsafe { SetTimer(Some(self.ears.get()), SHOW, t.as_millis() as u32, None) };
+    }
+    /// What the list looks like, also when it is hidden.
+    fn shot(&self) -> Option<Shot> {
+        unsafe {
+            let h = self.view::<IShellView>()?.GetWindow().ok()?;
+            let mut r = RECT::default();
+            GetClientRect(h, &mut r).ok()?;
+            let shot = Shot::new(r.right, r.bottom)?;
+            let mem = CreateCompatibleDC(None);
+            let old = SelectObject(mem, shot.pic.into());
+            let done = PrintWindow(h, mem, PW_CLIENTONLY).as_bool();
+            let _ = GdiFlush();
+            SelectObject(mem, old);
+            let _ = DeleteDC(mem);
+            done.then_some(shot)
+        }
+    }
+    /// The list is about to go elsewhere. A picture of it stands before it until the new one is ready.
+    fn leave(&self, way: Way) {
+        if self.rest.get().is_zero() || self.step.get() == Move::Still && self.covered.get() {
+            return;
+        }
+        if self.step.get() == Move::Coming {
+            // The last one had hardly come.
+            self.seen();
+        }
+        self.way.set(way);
+        if self.step.get() == Move::Still {
+            let (Some(h), Some(shot)) = (self.window(), self.shot()) else { return };
+            unsafe {
+                let mut r = RECT::default();
+                let _ = GetWindowRect(h, &mut r);
+                let mut at = [POINT { x: r.left, y: r.top }];
+                let up = GetParent(h).unwrap_or_default();
+                MapWindowPoints(None, Some(up), &mut at);
+                let c = self.curtain.get();
+                let _ = SetWindowPos(c, Some(HWND_TOP), at[0].x, at[0].y, r.right - r.left, r.bottom - r.top, SWP_NOACTIVATE | SWP_NOREDRAW);
+                self.trim(c, false);
+                let _ = SetWindowPos(c, None, 0, 0, 0, 0, SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOREDRAW | SWP_SHOWWINDOW);
+                self.hang(shot);
+            }
+            self.step.set(Move::Leaving);
+        }
+        // A slow folder says that it is at work.
+        self.later(WAIT);
+    }
+    /// The list stays, but a group in it is about to be opened or closed; then with what became of it.
+    fn fold(&self, done: Option<(i32, i32)>) {
+        match done {
+            None => self.leave(Way::Elsewhere),
+            Some((y, by)) => {
+                self.way.set(Way::Fold(y, by));
+                self.enter(true);
+            }
+        }
+    }
+    /// Windows is done with moving the files on its own.
+    fn settled(&self) {
+        if let (Move::Coming, Way::Fold(y, by), Some(new)) = (self.step.get(), self.way.get(), self.shot()) {
+            self.say(News::Settled(new.pixels(self.dark), y, by));
+        }
+    }
+    /// The new one has something to show, or even all.
+    fn enter(&self, whole: bool) {
+        match self.step.get() {
+            Move::Still => self.cover(false),
+            Move::Leaving if whole => {
+                let last = self.last.borrow().as_ref().map(|s| s.pixels(self.dark));
+                match last.zip(self.shot()) {
+                    Some((old, new)) => {
+                        self.step.set(Move::Coming);
+                        let more = if matches!(self.way.get(), Way::Fold(..)) { SETTLED } else { PAUSE };
+                        self.later(self.rest.get() + more);
+                        self.say(News::Came(old, new.pixels(self.dark), self.way.get()));
+                        unsafe {
+                            SetTimer(Some(self.ears.get()), CLEAR, PAUSE.as_millis() as u32, None);
+                            if more == SETTLED {
+                                SetTimer(Some(self.ears.get()), SETTLE, SETTLED.as_millis() as u32, None);
+                            }
+                        }
+                    }
+                    None => self.seen(),
+                }
+            }
+            _ => {}
+        }
+    }
+    /// The pictures that move are on the screen, so the still one is emptied. It stays before the list: where a window comes or goes,
+    /// the glass is brighter or darker for a moment.
+    fn clear(&self) {
+        if self.step.get() == Move::Coming {
+            let empty = self.last.borrow().as_ref().and_then(|s| Shot::new(s.w, s.h));
+            if let Some(s) = empty {
+                s.fill(if self.dark { 0x0019_1919 } else { 0xffff_ffff });
+                self.hang(s);
+            }
+        }
+    }
+    /// Show this picture before the list.
+    fn hang(&self, s: Shot) {
+        let c = self.curtain.get();
+        unsafe {
+            SetWindowLongPtrW(c, GWLP_USERDATA, s.pic.0 as isize);
+            let _ = RedrawWindow(Some(c), None, None, RDW_INVALIDATE | RDW_UPDATENOW);
+        }
+        self.last.replace(Some(s));
+    }
+    /// From here on the list is on the screen, as it is.
+    fn seen(&self) {
+        if self.step.replace(Move::Still) != Move::Still {
+            unsafe {
+                let _ = ShowWindow(self.curtain.get(), SW_HIDE);
+                let _ = RedrawWindow(self.window(), None, None, RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN | RDW_UPDATENOW);
+            }
+            self.last.take();
+            self.say(News::Shown);
+        }
+        self.cover(false);
     }
     fn view<T: Interface>(&self) -> Option<T> {
         unsafe { self.eb.GetCurrentView() }.ok()
@@ -256,8 +491,7 @@ impl Shared {
     fn arrived(&self, i: IShellItem) {
         let pick = if self.aims_at(&i) { self.aim.take().and_then(|a| a.1) } else { None };
         if self.here.replace(Some(i.clone())).is_none() {
-            // A slow folder says that it is at work.
-            unsafe { SetTimer(Some(self.ears.get()), SHOW, 300, None) };
+            self.later(WAIT);
         }
         if !self.sought.get() {
             // Whether the last folder is still there does not matter any more.
@@ -265,6 +499,10 @@ impl Shared {
         }
         // Windows has a view of its own for every folder.
         self.show();
+        if let Some(v) = self.view::<IFolderView2>() {
+            // We have words of our own for that.
+            let _ = unsafe { v.SetText(FVST_EMPTYTEXT, w!(" ")) };
+        }
         if let Some(p) = pick {
             self.select(&p);
         }
@@ -367,6 +605,13 @@ impl Folder {
                 tell: Box::new(tell),
                 dark,
                 covered: Default::default(),
+                round: Default::default(),
+                whole: Default::default(),
+                last: Default::default(),
+                curtain: Default::default(),
+                way: Default::default(),
+                step: Default::default(),
+                rest: Default::default(),
                 accent: Rc::new(Cell::new(rgb(0x808080))),
                 look: Cell::new((false, 80)),
                 here: Default::default(),
@@ -384,6 +629,12 @@ impl Folder {
             let h = CreateWindowExW(Default::default(), EARS, None, Default::default(), 0, 0, 0, 0, Some(HWND_MESSAGE), None, Some(hi.into()), None)?;
             f.s.ears.set(h);
             SetWindowLongPtrW(h, GWLP_USERDATA, Rc::as_ptr(&f.s) as isize);
+            RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(curtain), hInstance: hi.into(), lpszClassName: CURTAIN, ..Default::default() });
+            f.s.curtain.set(CreateWindowExW(Default::default(), CURTAIN, None, WS_CHILD | WS_CLIPSIBLINGS, 0, 0, 0, 0, Some(hwnd(parent)), None, Some(hi.into()), None)?);
+            if let Some(h) = f.s.window() {
+                // What stands before the list is not painted over.
+                SetWindowLongPtrW(h, GWL_STYLE, GetWindowLongPtrW(h, GWL_STYLE) | WS_CLIPSIBLINGS.0 as isize);
+            }
             let on: IExplorerBrowserEvents = Events(Rc::downgrade(&f.s)).into();
             f.events = f.s.eb.Advise(&on)?;
             f.s.cover(true);
@@ -433,8 +684,23 @@ impl Folder {
         let n = |which| unsafe { v.ItemCount(which) }.unwrap_or(0) as u32;
         (n(SVGIO_ALLVIEW), n(SVGIO_SELECTION))
     }
-    pub fn place(&self, r: [i32; 4]) {
+    /// Whether it is certain that there is nothing in the folder.
+    pub fn empty(&self) -> bool {
+        self.s.whole.get() && self.counts().0 == 0
+    }
+    /// Say what the list looks like before and after it goes to another folder, and keep it hidden for this long.
+    pub fn rest(&self, t: Duration) {
+        self.s.rest.set(t);
+    }
+    /// `round` is the radius of the corners.
+    pub fn place(&self, r: [i32; 4], round: i32) {
         let _ = unsafe { self.s.eb.SetRect(None, rect(r)) };
+        // A picture of the list has the old size.
+        if self.s.step.get() != Move::Still {
+            self.s.seen();
+        }
+        self.s.round.set(round);
+        self.s.shape();
     }
     /// With details, or as icons of this size.
     pub fn accent(&self, c: Color) {
@@ -502,6 +768,7 @@ impl Drop for Folder {
             // Nothing can be done about any of these any more.
             let _ = self.s.eb.Unadvise(self.events);
             let _ = self.s.eb.Destroy();
+            let _ = DestroyWindow(self.s.curtain.get());
             let _ = DestroyWindow(self.s.ears.get());
         }
     }
@@ -531,6 +798,32 @@ fn order(menu: &IContextMenu, h: HWND, verb: PCSTR) -> Result<()> {
     }
 }
 
+const CURTAIN: PCWSTR = w!("Smooth.Curtain");
+/// How long the still picture stays: the ones that move are drawn elsewhere, and only once we have nothing else to do.
+pub const PAUSE: Duration = Duration::from_millis(30);
+unsafe extern "system" fn curtain(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+    unsafe {
+        match m {
+            // Whoever clicks means the list behind it.
+            WM_NCHITTEST => LRESULT(HTTRANSPARENT as isize),
+            WM_ERASEBKGND => LRESULT(1),
+            WM_PAINT => {
+                let mut p = PAINTSTRUCT::default();
+                let dc = BeginPaint(h, &mut p);
+                let mem = CreateCompatibleDC(Some(dc));
+                let old = SelectObject(mem, HGDIOBJ(GetWindowLongPtrW(h, GWLP_USERDATA) as _));
+                let r = p.rcPaint;
+                let _ = BitBlt(dc, r.left, r.top, r.right - r.left, r.bottom - r.top, Some(mem), r.left, r.top, SRCCOPY);
+                SelectObject(mem, old);
+                let _ = DeleteDC(mem);
+                let _ = EndPaint(h, &p);
+                LRESULT(0)
+            }
+            _ => DefWindowProcW(h, m, w, l),
+        }
+    }
+}
+
 const EARS: PCWSTR = w!("Smooth.Folder");
 const HEARD: u32 = WM_APP;
 /// The answer to `seek`.
@@ -538,6 +831,12 @@ const FOUND: u32 = WM_APP + 1;
 const RETRY: usize = 1;
 const LOOK: usize = 2;
 const SHOW: usize = 3;
+const CLEAR: usize = 4;
+const SETTLE: usize = 5;
+/// Files slide for 170 ms when a group is opened or closed, though they say at once that they are there.
+const SETTLED: Duration = Duration::from_millis(230);
+/// How long an empty place may be seen before the list says why.
+const WAIT: Duration = Duration::from_millis(300);
 /// Windows can say what happens to folders only to a window.
 unsafe extern "system" fn ears(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     unsafe {
@@ -553,7 +852,9 @@ unsafe extern "system" fn ears(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
             let _ = KillTimer(Some(h), w.0);
             match w.0 {
                 RETRY => s.retry(),
-                SHOW => s.cover(false),
+                SHOW => s.seen(),
+                CLEAR => s.clear(),
+                SETTLE => s.settled(),
                 _ => s.look_around(),
             }
             return LRESULT(0);
@@ -580,14 +881,25 @@ struct Events(Weak<Shared>);
 impl IExplorerBrowserEvents_Impl for Events_Impl {
     fn OnNavigationPending(&self, p: *const ITEMIDLIST) -> Result<()> {
         let i: IShellItem = unsafe { SHCreateItemFromIDList(p) }?;
+        let Some(s) = self.0.upgrade() else { return Ok(()) };
         // Back, up, or a folder opened in the list.
-        if let Some(s) = self.0.upgrade().filter(|s| !s.aims_at(&i)) {
+        if !s.aims_at(&i) {
             s.forget();
+        }
+        let here = s.here.borrow().clone();
+        if let Some(h) = here {
+            let above = |a: &IShellItem, b: &IShellItem| upwards(b).skip(1).any(|u| same(&u, a));
+            s.leave(match () {
+                _ if above(&h, &i) => Way::In,
+                _ if above(&i, &h) => Way::Out,
+                _ => Way::Elsewhere,
+            });
         }
         Ok(())
     }
     fn OnViewCreated(&self, v: Ref<IShellView>) -> Result<()> {
         let Some((s, v)) = self.0.upgrade().zip(v.as_ref()) else { return Ok(()) };
+        s.whole.set(false);
         if !crate::places::high_contrast() {
             s.dress(v);
         }
@@ -606,6 +918,9 @@ impl IExplorerBrowserEvents_Impl for Events_Impl {
     fn OnNavigationFailed(&self, p: *const ITEMIDLIST) -> Result<()> {
         let i: IShellItem = unsafe { SHCreateItemFromIDList(p) }?;
         if let Some(s) = self.0.upgrade() {
+            if s.step.get() == Move::Leaving {
+                s.seen();
+            }
             s.failed(i);
         }
         Ok(())
@@ -626,8 +941,12 @@ impl IDispatch_Impl for Changes_Impl {
     }
     fn Invoke(&self, id: i32, _: *const GUID, _: u32, _: DISPATCH_FLAGS, _: *const DISPPARAMS, _: *mut VARIANT, _: *mut EXCEPINFO, _: *mut u32) -> Result<()> {
         if let (DISPID_SELECTIONCHANGED | DISPID_FILELISTENUMDONE | DISPID_CONTENTSCHANGED, Some(s)) = (id as u32, self.0.upgrade()) {
+            let whole = id as u32 == DISPID_FILELISTENUMDONE;
+            if whole {
+                s.whole.set(true);
+            }
             s.say(News::Changed);
-            s.cover(false);
+            s.enter(whole);
         }
         Ok(())
     }
@@ -919,6 +1238,51 @@ mod tests {
         let f = Folder::new(host.0, [0, 0, 800, 500], false, |_| ()).unwrap();
         f.go(&Target::Folder(r"Z:\non-esiste".into()));
         until("falls back", || at(&f) == THIS_PC && f.counts().0 > 0);
+    }
+
+    #[test]
+    #[ignore = "needs a desktop"]
+    fn a_folder_that_files_are_dragged_over_is_marked() {
+        use windows::Win32::System::Ole::{IDropTarget, DROPEFFECT, DROPEFFECT_COPY, DROPEFFECT_MOVE};
+        use windows::Win32::System::SystemServices::MK_LBUTTON;
+        let (host, temp) = (Host::new(), Temp::new("drag"));
+        let (here, other) = (temp.0.join("here"), temp.0.join("other.txt"));
+        std::fs::create_dir_all(here.join("goal")).unwrap();
+        std::fs::write(here.join("file.txt"), "1").unwrap();
+        std::fs::write(&other, "2").unwrap();
+        let _ = unsafe { ShowWindow(hwnd(host.0), SW_SHOWNOACTIVATE) };
+        let goals: Rc<RefCell<Vec<Option<[i32; 4]>>>> = Default::default();
+        let g = goals.clone();
+        let f = Folder::new(host.0, [0, 0, 800, 500], false, move |n| {
+            if let News::Over(r, goal) = n {
+                assert!(r.is_none() || goal, "only what takes files is marked");
+                g.borrow_mut().push(r);
+            }
+        })
+        .unwrap();
+        f.go_to(&text(&here));
+        until("opens", || f.counts().0 == 2 && !f.s.covered.get());
+        let t = Instant::now();
+        until("is drawn", || t.elapsed() > Duration::from_millis(500));
+        unsafe {
+            let view = f.s.view::<IShellView>().unwrap().GetWindow().unwrap();
+            let list = FindWindowExW(Some(view), None, w!("DirectUIHWND"), None).unwrap();
+            let p = GetPropW(list, w!("OleDropTargetInterface")).0;
+            let to = IDropTarget::from_raw_borrowed(&p).unwrap().clone();
+            let data: IDataObject = parse(&other).unwrap().BindToHandler(None, &BHID_DataObject).unwrap();
+            let mut r = RECT::default();
+            GetWindowRect(list, &mut r).unwrap();
+            let all = || DROPEFFECT(DROPEFFECT_COPY.0 | DROPEFFECT_MOVE.0);
+            to.DragEnter(&data, MK_LBUTTON, POINTL { x: r.left + 700, y: r.top + 400 }, &mut all()).unwrap();
+            for x in (r.left + 10..r.left + 400).step_by(10) {
+                to.DragOver(MK_LBUTTON, POINTL { x, y: r.top + 50 }, &mut all()).unwrap();
+            }
+            to.DragLeave().unwrap();
+        }
+        // The folder, and nothing before or after it.
+        let g = goals.borrow();
+        assert!(matches!(g[..], [Some([a, _, b, _]), None] if b > a), "{g:?}");
+        assert!(other.exists() && !here.join("goal").join("other.txt").exists());
     }
 
     #[test]

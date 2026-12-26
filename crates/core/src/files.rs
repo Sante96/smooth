@@ -29,6 +29,9 @@ pub fn target(args: &[String]) -> Target {
     }
 }
 
+/// The corners of the list are less round than those of its card, since it starts further in.
+pub const LIST_ROUND: f32 = 7.0;
+
 pub struct Parts {
     pub side: Option<Rect>,
     pub card: Rect,
@@ -41,7 +44,8 @@ pub fn parts(w: f32, h: f32) -> Parts {
     let x = if side.is_some() { 238.0 } else { 12.0 };
     // Below the card is the line that counts.
     let card = rect(x, 56.0, (w - x - 12.0).max(0.0), (h - 94.0).max(0.0));
-    let list = rect(card.x + 8.0, card.y + 8.0, (card.w - 16.0).max(0.0), (card.h - 16.0).max(0.0));
+    // Files leave it at the edge of the card, not before.
+    let list = rect(card.x + 8.0, card.y, (card.w - 16.0).max(0.0), card.h);
     Parts { side, card, list }
 }
 
@@ -124,7 +128,7 @@ mod tests {
         let p = parts(1180.0, 740.0);
         assert_eq!(p.side, Some(rect(12.0, 56.0, 214.0, 672.0)));
         assert_eq!(p.card, rect(238.0, 56.0, 930.0, 646.0));
-        assert_eq!(p.list, rect(246.0, 64.0, 914.0, 630.0));
+        assert_eq!(p.list, rect(246.0, 56.0, 914.0, 646.0));
         let small = parts(640.0, 420.0); // under 720 the column hides
         assert_eq!((small.side, small.card.x), (None, 12.0));
         let none = parts(0.0, 0.0);

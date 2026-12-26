@@ -1,15 +1,16 @@
 //! The window for folders. Every one is a process of its own: what is copied there goes on whatever becomes of the bar, and what
 //! breaks there breaks alone. The other half of this file is how the bar speaks to these windows.
 use crate::app::file;
+use crate::stage::{self, Stage};
 use crate::state::{Act, FilesAct, State, What};
 use crate::surface::{Cx, Place, Surface};
 use crate::ui::{g, Ctx};
 use crate::views::{files::HEAD, topic};
-use smooth_compose::parts::{Frame, Lens};
+use smooth_compose::parts::Lens;
 use smooth_compose::{Backdrop, Gfx, GlassStyle, Shape};
 use smooth_core::color::{rgb, Color, Palette};
 use smooth_core::config::{Config, Glass};
-use smooth_core::files::{parts, placed, target, Prefs, Target};
+use smooth_core::files::{parts, placed, target, Prefs, Target, LIST_ROUND};
 use smooth_core::i18n::tr;
 use smooth_core::{rect, store};
 use smooth_motion::Motion;
@@ -36,7 +37,6 @@ use windows::Win32::UI::HiDpi::*;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::UI::Composition::Desktop::DesktopWindowTarget;
-use windows_numerics::{Vector2, Vector3};
 
 const CLASS: PCWSTR = w!("SmoothFiles");
 /// Whose window it is: a copy with other data is another program.
@@ -97,8 +97,8 @@ struct Face {
     at: Option<(f32, f32)>,
     on: Option<Place>,
     down: Option<(Place, FilesAct)>,
-    /// The mark on the file under the pointer, above the list.
-    over: (DesktopWindowTarget, Frame),
+    /// What is above the list.
+    stage: Stage,
     _target: DesktopWindowTarget,
 }
 
@@ -158,35 +158,12 @@ impl Face {
         let surface = Surface::new(&cx, &style, (pw as f32, ph as f32), &What::Files, rect(0.0, 0.0, size.0, size.1), (0.0, 0.0))?;
         root.Children()?.InsertAtTop(&surface.glass.root)?;
         surface.glass.show()?;
-        let over = Face::over(h, &gfx, &st)?;
-        Ok(Face { over, gfx, st, motion, lens, style, surface, scale, size, flat: false, at: None, on: None, down: None, _target: target })
-    }
-    fn over(h: isize, gfx: &Gfx, st: &State) -> Result<(DesktopWindowTarget, Frame)> {
-        let target = unsafe { gfx.compositor.cast::<ICompositorDesktopInterop>()?.CreateDesktopWindowTarget(hwnd(h), true)? };
-        let root = gfx.compositor.CreateContainerVisual()?;
-        target.SetRoot(&root)?;
-        let f = Frame::new(gfx, (0.0, 0.0), 0.0, Face::shade(st))?;
-        root.Children()?.InsertAtTop(&f.visual)?;
-        Ok((target, f))
-    }
-    /// One sees the file through it.
-    fn shade(st: &State) -> Color {
-        st.pal.accent.alpha(0.18)
+        let stage = Stage::new(h, &gfx, st.pal.accent)?;
+        Ok(Face { stage, gfx, st, motion, lens, style, surface, scale, size, flat: false, at: None, on: None, down: None, _target: target })
     }
     /// Move the mark there, in pixels of the window.
-    fn mark(&self, r: Option<[i32; 4]>) -> Result<()> {
-        let k = self.scale;
-        let list = crate::surface::px(parts(self.size.0, self.size.1).list, k);
-        let r = r.map(|r| r.map(|v| v as f32)).map(|[a, b, c, d]| rect(a - list.x, b - list.y, c - a, d - b));
-        let (time, spring) = (self.motion.content_in().mul_f32(0.6), self.motion.feedback());
-        let f = &self.over.1;
-        // What sticks out of the list is cut off.
-        f.visual.SetOffset(Vector3 { X: list.x, Y: list.y, Z: 0.0 })?;
-        f.visual.SetSize(Vector2 { X: list.w, Y: list.h })?;
-        match r {
-            Some(r) => f.go(r, 6.0 * k, spring, time),
-            None => f.hide(time),
-        }
+    fn mark(&mut self, r: Option<[i32; 4]>, goal: bool) -> Result<()> {
+        self.stage.mark(r, goal, self.scale, self.st.pal.accent, &self.motion)
     }
     fn with<R>(&mut self, f: impl FnOnce(&Cx, &mut Surface, &GlassStyle) -> R) -> R {
         let cx = Cx { gfx: &self.gfx, st: &self.st, motion: self.motion, ctx: Ctx { apps: 0, monitor: 0, w: self.size.0, h: self.size.1 }, scale: self.scale, lens: &self.lens };
@@ -200,7 +177,11 @@ impl Face {
             let to = s.glass.target();
             s.glass.move_to(Shape { radius: if flat { 0.0 } else { to.radius }, ..to }, None)
         });
-        if done.is_err() {
+        let list = crate::surface::px(parts(w, h).list, self.scale);
+        let f = &self.st.files;
+        // What is no real folder, the bin for one, takes no new files.
+        let empty = f.empty.then(|| !f.here.starts_with("::"));
+        if done.is_err() || self.stage.place(list, self.scale, &self.st.pal, empty, &self.motion).is_err() {
             self.recover();
         }
         self.hover(true);
@@ -216,7 +197,7 @@ impl Face {
             self.style = s;
         }
         let _ = self.with(|cx, s, style| s.redo(cx, style));
-        let _ = self.over.1.color(&self.gfx, Face::shade(&self.st));
+        let _ = self.stage.color(self.st.pal.accent);
     }
     /// The pointer is there, in pixels of the window.
     fn point(&mut self, at: Option<(i32, i32)>) {
@@ -287,6 +268,10 @@ impl Win {
         let r = crate::surface::px(parts(f.size.0, f.size.1).list, f.scale);
         [r.x, r.y, r.w, r.h].map(|v| v as i32)
     }
+    fn put(&self, f: &Folder) {
+        let k = self.face.borrow().scale;
+        f.place(self.room(), (LIST_ROUND * k).ceil() as i32);
+    }
     /// Make the list, and send it there.
     fn fill(self: &Rc<Self>, to: &Target) -> Result<()> {
         drop(self.folder.take());
@@ -301,8 +286,10 @@ impl Win {
             }
         })?);
         self.folder.replace(Some(f.clone()));
+        self.put(&f);
         f.view(details, self.icon);
         self.tint();
+        f.rest(stage::time(&self.face.borrow().motion));
         f.go(to);
         Ok(())
     }
@@ -315,14 +302,21 @@ impl Win {
     }
     /// Said from inside the list, sometimes hundreds of times in a row.
     fn told(&self, n: News) {
-        if let News::Over(r) = n {
-            if let Ok(f) = self.face.try_borrow() {
-                let _ = f.mark(r);
-            }
+        if let (News::Over(..) | News::Came(..) | News::Settled(..) | News::Shown, Ok(mut f)) = (&n, self.face.try_borrow_mut()) {
+            let (k, m) = (f.scale, f.motion);
+            // Without these the list is only less lively.
+            let _ = match n {
+                News::Over(r, goal) => f.mark(r, goal),
+                News::Came(old, new, way) => f.stage.came(old, new, way, k, &m),
+                News::Settled(new, y, by) => f.stage.settled(new, y, by, k, &m),
+                _ => f.stage.still(),
+            };
             return;
         }
-        if n == News::Moved {
-            self.moved.set(true);
+        match n {
+            News::Moved => self.moved.set(true),
+            News::Changed => {}
+            _ => return,
         }
         if !self.spoke.replace(true) {
             post(self.h, NEWS);
@@ -333,15 +327,15 @@ impl Win {
         let Some(folder) = self.folder() else { return };
         let moved = self.moved.take();
         let trail = moved.then(|| folder.trail());
-        let (count, selected) = folder.counts();
+        let ((count, selected), empty) = (folder.counts(), folder.empty());
         let mut title = None;
         {
             let mut f = self.face.borrow_mut();
             let v = &mut f.st.files;
-            if !moved && (v.count, v.selected) == (count, selected) {
+            if !moved && (v.count, v.selected, v.empty) == (count, selected, empty) {
                 return;
             }
-            (v.count, v.selected) = (count, selected);
+            (v.count, v.selected, v.empty) = (count, selected, empty);
             if let Some(t) = trail {
                 v.trail = t.iter().map(|s| s.name.clone()).collect();
                 v.here = t.last().map(|s| s.path.clone()).unwrap_or_default();
@@ -412,7 +406,7 @@ impl Win {
             f.paint();
         }
         if let Some(f) = self.folder() {
-            f.place(self.room());
+            self.put(&f);
         }
         self.tick();
     }
@@ -432,6 +426,9 @@ impl Win {
             }
         }
         self.tint();
+        if let Some(f) = self.folder() {
+            f.rest(stage::time(&self.face.borrow().motion));
+        }
         self.fit();
     }
     /// When something has to be taken away after its animation.

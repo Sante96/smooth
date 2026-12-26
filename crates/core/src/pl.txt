@@ -496,3 +496,5 @@ Open folders with Smooth = Otwieraj foldery w Smooth
 Win+E and File Explorer on the bar too = Także Win+E i Eksplorator plików na pasku
 Files are still being copied. Try again when that is done. = Trwa jeszcze kopiowanie plików. Spróbuj ponownie, gdy się skończy.
 Your folders, the way Smooth looks = Twoje foldery w stylu Smooth
+Nothing here yet = Jeszcze nic tu nie ma
+Drop files here, or paste them with Ctrl+V = Upuść tu pliki albo wklej je przez Ctrl+V

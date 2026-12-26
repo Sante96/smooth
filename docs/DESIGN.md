@@ -214,8 +214,13 @@ The glass is made in two ways, because a list of Windows can only be drawn on bl
 
 The marks and the scroll bars are ours too (`platform/marks.rs`, `platform/scrollbar.rs`). With a name for its theme the list draws none of its own.
 What is selected is painted into the list right after it has painted itself, so that it scrolls with the files. The mark under the pointer glides,
-so it lies in a layer above the list. Where the files are, the list says through the interface for screen readers. With high contrast all of this
-stays with Windows.
+so it lies in a layer above the list (`shell/stage.rs`). Files that are dragged over a folder light it up: our drop target stands before the one of the
+list and only looks on. The names of groups and columns are painted over those of Windows (`platform/titles.rs`). Where all of this is, the list says
+through the interface for screen readers. With high contrast it stays with Windows.
+
+When the folder changes, or a group opens or closes, pictures of the list move, not the list. A window with a still picture (the “curtain”) hides the
+list meanwhile. It is never taken away before the end, because the glass is brighter or darker where windows of the list come and go. Windows
+moves the files of a group on its own for 170 ms but says at once that they are there, so the first pictures come from before.
 
 The acrylic and the dark lists are not documented. If a function is missing, the second way is used.
 

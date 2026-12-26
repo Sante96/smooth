@@ -205,6 +205,7 @@ pub fn folders(st: &mut State, solid: bool) {
         here: r"C:\Users\ada\Pictures".into(),
         count: 16,
         selected: 2,
+        empty: false,
         details: false,
         places: vec![place("Desktop", g::DESKTOP), place("Downloads", g::DOWNLOAD), place("Documents", g::FILE), place("Pictures", g::PICTURE), place("Music", g::MUSIC), place("Videos", g::VIDEO)],
         remote: vec!['N'],

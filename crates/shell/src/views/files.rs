@@ -1,7 +1,8 @@
 //! The window for folders, except for the list itself: that is a window of Windows, on top of its card.
 use crate::state::*;
 use crate::ui::*;
-use smooth_core::color::{rgb, Color};
+use smooth_compose::{Align, Painter};
+use smooth_core::color::{rgb, Color, Palette};
 use smooth_core::files::{first_shown, parts, status};
 use smooth_core::i18n::tr;
 use smooth_core::rect;
@@ -61,6 +62,20 @@ pub fn draw(ui: &mut Ui) {
     ui.text(label, rect(r.x + 29.0, r.y, w - 34.0, r.h), 12.0, 400, c.dim);
     ui.spot(r, label, 9.0, Act::Files(FilesAct::Explorer));
     ui.text(&status(f.count, f.selected), rect(foot.x, foot.y, (r.x - foot.x - 8.0).max(0.0), foot.h), 12.0, 400, c.dim);
+}
+
+/// In the middle of an empty folder. `hint`: whether files can be put there.
+pub fn nothing(p: &Painter, pal: &Palette, hint: bool) {
+    let a = p.area();
+    let y = (a.h / 2.0 - 78.0).max(28.0);
+    let r = rect(a.cx() - 38.0, y, 76.0, 76.0);
+    p.fill(r, 38.0, pal.accent.alpha(0.14));
+    p.icon(g::FOLDER, r, 30.0, pal.accent);
+    let line = |s, y, h, size, weight, c| p.text(s, rect(8.0, y, (a.w - 16.0).max(0.0), h), Ui::style(size, weight, c, Align::Center));
+    line(tr("Nothing here yet"), y + 90.0, 24.0, 16.0, 600, pal.text);
+    if hint {
+        line(tr("Drop files here, or paste them with Ctrl+V"), y + 115.0, 20.0, 12.5, 400, pal.dim);
+    }
 }
 
 /// What the list lies on where nothing shines through.

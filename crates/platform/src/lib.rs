@@ -23,6 +23,7 @@ pub mod sqlite;
 pub mod stats;
 mod subclass;
 pub mod taskbar;
+mod titles;
 pub mod tray;
 pub mod util;
 pub mod wallpaper;
