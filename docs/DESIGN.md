@@ -226,6 +226,9 @@ its place while the files move. While a
 group opens or closes, the list does not animate on its own (`FVO_NOANIMATIONS`), so its new look is there at once. That is not for always: new files
 sometimes did not come up then.
 
+While somebody pulls at the edge of a column, Windows paints all of the list for every step, longer than a picture on a fast screen lasts. We keep what was
+painted, let the list paint only that column and bring what is right of it to its new place (`platform/pull.rs`). When the button is let go, all is painted.
+
 The wheel moves a list by three rows at a time, however high they are. Here it glides by pixels instead (`platform/wheel.rs`): a list counts a hundred
 for every row and stops anywhere in between, so we lead its scroll bar there, once for every picture on the screen. A thread that waits for the screen
 gives the beat, and ends with the glide.

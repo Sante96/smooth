@@ -68,17 +68,33 @@ fn columns(v: &IFolderView2) -> Result<Vec<Column>> {
     }
 }
 
-/// Draw those that lie in `fresh`, and say where the names of the columns end. `z` is where the list is on the screen, `on` what the pointer is on.
-pub(crate) fn draw(dc: HDC, list: &IAccessible, view: Option<&IFolderView2>, [z, fresh]: [&RECT; 2], (k, dark, accent): (f32, bool, Color), on: Option<(RECT, Mark)>) -> i32 {
-    let (strong, dim) = if dark { (rgb(0xf6f6f6), rgb(0xa9a6a6)) } else { (rgb(0x1b1b1b), rgb(0x6a6a6a)) };
-    let line = if dark { Color::WHITE.alpha(0.10) } else { Color::BLACK.alpha(0.09) };
+/// Strong and dim letters, and lines.
+fn inks(dark: bool) -> (Color, Color, Color) {
+    if dark {
+        (rgb(0xf6f6f6), rgb(0xa9a6a6), Color::WHITE.alpha(0.10))
+    } else {
+        (rgb(0x1b1b1b), rgb(0x6a6a6a), Color::BLACK.alpha(0.09))
+    }
+}
+/// The names of the columns, all together.
+fn head(list: &IAccessible) -> Option<IAccessible> {
+    // The scroll bars may come before them.
+    inside(list, 4).into_iter().find(|a| role(a) == ROLE_SYSTEM_LIST)
+}
+/// From where to where every column goes, in a list that begins at this place on the screen.
+pub(crate) fn columns_at(list: &IAccessible, x: i32) -> Vec<[i32; 2]> {
+    head(list).map_or(vec![], |h| inside(&h, usize::MAX).iter().filter_map(place).map(|r| [r.left - x, r.right - x]).collect())
+}
+
+/// Draw the names of the groups that lie in `fresh`, and say between which heights. `z` is where the list is on the screen.
+pub(crate) fn groups(dc: HDC, list: &IAccessible, [z, fresh]: [&RECT; 2], (k, dark, accent): (f32, bool, Color)) -> Vec<[i32; 2]> {
+    let (strong, dim, line) = inks(dark);
+    let mut lines = vec![];
     let px = |v: f32| (v * k).round() as i32;
     // In pixels of the list.
     let here = |r: RECT| RECT { left: r.left - z.left, top: r.top - z.top, right: r.right - z.left, bottom: r.bottom - z.top };
     let seen = |r: &RECT| r.right > fresh.left && r.left < fresh.right && r.bottom > fresh.top && r.top < fresh.bottom;
-    // The scroll bars may come before them.
-    let first = inside(list, 4);
-    if first.iter().any(|a| role(a) == ROLE_SYSTEM_GROUPING) {
+    if inside(list, 4).iter().any(|a| role(a) == ROLE_SYSTEM_GROUPING) {
         for g in inside(list, usize::MAX).iter().filter(|a| role(a) == ROLE_SYSTEM_GROUPING) {
             if !place(g).is_some_and(|r| seen(&here(r))) {
                 continue;
@@ -95,13 +111,21 @@ pub(crate) fn draw(dc: HDC, list: &IAccessible, view: Option<&IFolderView2>, [z,
                 ink.text(&name(&t), RECT { left: x + px(26.0), top: 0, right: pill.right - all.left, bottom: h }, 13.0 * k, true, false, strong);
             });
             rule(dc, pill.right + px(8.0), all.right - px(18.0), (all.top + all.bottom) / 2, px(1.0).max(1), line);
+            lines.push([all.top, all.bottom]);
         }
     }
-    // Above the files that are scrolled halfway out.
-    let Some(head) = first.iter().find(|a| role(a) == ROLE_SYSTEM_LIST) else { return 0 };
+    lines
+}
+
+/// Draw the names of the columns, above the files that are scrolled halfway out, and say where they end. `on` is what the pointer is on.
+pub(crate) fn columns_of(dc: HDC, list: &IAccessible, view: Option<&IFolderView2>, [z, fresh]: [&RECT; 2], (k, dark, accent): (f32, bool, Color), on: Option<(RECT, Mark)>) -> i32 {
+    let (strong, dim, line) = inks(dark);
+    let px = |v: f32| (v * k).round() as i32;
+    let here = |r: RECT| RECT { left: r.left - z.left, top: r.top - z.top, right: r.right - z.left, bottom: r.bottom - z.top };
+    let Some(head) = head(list) else { return 0 };
     // The scroll bar begins below them.
-    let Some(all) = place(head).map(|r| RECT { right: z.right - z.left, ..here(r) }) else { return 0 };
-    if !seen(&all) {
+    let Some(all) = place(&head).map(|r| RECT { right: z.right - z.left, ..here(r) }) else { return 0 };
+    if all.bottom <= fresh.top || all.top >= fresh.bottom {
         return all.bottom;
     }
     let cols = view.and_then(|v| columns(v).ok()).unwrap_or_default();
@@ -110,8 +134,8 @@ pub(crate) fn draw(dc: HDC, list: &IAccessible, view: Option<&IFolderView2>, [z,
         // under the pointer, here as everywhere.
         let (top, h) = (px(2.0), all.bottom - all.top - px(3.0));
         let sheet = if dark { Color::WHITE.alpha(0.06) } else { Color::BLACK.alpha(0.045) };
-        let names = inside(head, usize::MAX);
-        let left = names.first().and_then(place).map_or(0, |r| here(r).left) + px(2.0);
+        let names = inside(&head, usize::MAX);
+        let left = names.iter().filter_map(place).map(|r| here(r).left).min().unwrap_or(0) + px(2.0);
         unsafe { blend(ink.dc, [left, top, all.right - all.left - px(2.0) - left, h], 7.0 * k, sheet, dark) };
         for (n, b) in names.iter().enumerate() {
             let Some(r) = place(b) else { continue };

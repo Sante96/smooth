@@ -1,12 +1,13 @@
 //! The marks in a list of Windows, drawn by us: what is selected is painted into the list itself, so that it scrolls with the files;
 //! what lies under the pointer, or under files that are dragged, is only told, for a mark that glides. Where the files are, the list says to screen readers, and to us.
+use crate::pull::{pulled, Kept};
 use crate::rubber::{frame, pieces, Band};
-use crate::slide::{paper, soften, Edge};
+use crate::slide::{paper, soften, Edge, Shot};
 use crate::subclass::*;
 use crate::titles;
 use crate::wheel::{self, Wheel};
 use smooth_core::color::Color;
-use std::cell::{Cell, OnceCell};
+use std::cell::{Cell, OnceCell, RefCell};
 use std::rc::{Rc, Weak};
 use windows::core::*;
 use windows::Win32::Foundation::*;
@@ -80,6 +81,11 @@ struct Eye {
     soft: Cell<[i32; 2]>,
     /// It is painted for a picture that will move, and whoever moves that lets it fade out.
     plain: Cell<bool>,
+    /// The left button went down on the names of the columns; then the list as it was painted since.
+    pull: RefCell<Option<Option<Kept>>>,
+    /// Where the names of groups were painted last, and what is selected.
+    lines: RefCell<Vec<[i32; 2]>>,
+    picked: RefCell<Vec<[i32; 4]>>,
 }
 const LOOK: usize = 0x5303;
 const REST: usize = 0x5304;
@@ -111,6 +117,9 @@ pub(crate) fn watch(h: HWND, dark: bool, accent: Rc<Cell<Color>>, view: Option<I
             head: Default::default(),
             soft: Default::default(),
             plain: Default::default(),
+            pull: Default::default(),
+            lines: Default::default(),
+            picked: Default::default(),
         };
         let p = Rc::into_raw(Rc::new(e));
         if !subclass_set(h, Some(proc), 1, p as usize).as_bool() {
@@ -493,6 +502,55 @@ impl Eye {
             retouch(dc, [0, y, w, high], |_, bits| soften(bits, w as usize, w as usize, down, paper(self.dark)));
         }
     }
+    unsafe fn pick(&self, h: HWND, dc: HDC, all: &[[i32; 4]]) {
+        all.iter().for_each(|r| blend(dc, *r, 6.0 * scale(h), self.accent.get().alpha(0.32), self.dark));
+    }
+    /// What the picture of a list that is pulled at depends on, but for its columns.
+    fn same(&self, h: HWND) -> Vec<i32> {
+        let (z, e) = (on_screen(h), self.edge(h));
+        let bars = bars(h).into_iter().map(|b| crate::scrollbar::numbers(b).map_or(0, |s| s.nPos));
+        [z.right - z.left, z.bottom - z.top, e.head, e.end].into_iter().chain(bars).collect()
+    }
+    /// Keep what was painted here.
+    unsafe fn keep(&self, h: HWND, dc: HDC) {
+        let z = on_screen(h);
+        let kept = self.list.get().zip(Shot::new(z.right - z.left, z.bottom - z.top)).map(|(list, shot)| {
+            let mem = Mem::new(&shot);
+            let _ = BitBlt(mem.0, 0, 0, shot.w, shot.h, Some(dc), 0, 0, SRCCOPY);
+            drop(mem);
+            Kept { shot, cols: titles::columns_at(list, z.left), lines: self.lines.borrow().clone(), picked: self.picked.borrow().clone(), same: self.same(h) }
+        });
+        self.pull.replace(Some(kept));
+    }
+    /// Paint a list in which one column has another width. False if it is not as simple as that.
+    unsafe fn pulled(&self, h: HWND, dc: HDC) -> bool {
+        let Some(Some(mut kept)) = self.pull.replace(Some(None)) else { return false };
+        let Some(list) = self.list.get() else { return false };
+        let (z, same) = (on_screen(h), self.same(h));
+        let cols = titles::columns_at(list, z.left);
+        let Some(by) = pulled(&kept.cols, &cols, kept.shot.w).filter(|_| same == kept.same) else { return false };
+        let (left, was, is, [head, end]) = (by[0], by[1], by[2], [same[2], same[3]]);
+        kept.shift(by, [head, end], self.dark);
+        kept.cols = cols;
+        for r in kept.picked.iter_mut().filter(|r| r[0] + r[2] >= was) {
+            r[2] += is - was;
+        }
+        let mem = Mem::new(&kept.shot);
+        SaveDC(mem.0);
+        IntersectClipRect(mem.0, left, head, is, end);
+        for l in &kept.lines {
+            ExcludeClipRect(mem.0, 0, l[0], kept.shot.w, l[1]);
+        }
+        subclass_next(h, WM_PRINTCLIENT, WPARAM(mem.0 .0 as usize), LPARAM(PRF_CLIENT as isize));
+        self.pick(h, mem.0, &kept.picked);
+        let _ = RestoreDC(mem.0, -1);
+        let all = RECT { right: kept.shot.w, bottom: kept.shot.h, ..Default::default() };
+        titles::columns_of(mem.0, list, self.view.as_ref(), [&z, &all], (scale(h), self.dark, self.accent.get()), None);
+        let _ = BitBlt(dc, 0, 0, kept.shot.w, kept.shot.h, Some(mem.0), 0, 0, SRCCOPY);
+        drop(mem);
+        self.pull.replace(Some(Some(kept)));
+        true
+    }
     /// Paint what is selected and the names, where the list has just painted.
     fn paint(&self, h: HWND, dc: HDC, fresh: &RECT, parts: &[RECT]) -> Option<()> {
         unsafe {
@@ -501,10 +559,13 @@ impl Eye {
             GetWindowRect(h, &mut z).ok()?;
             let list = self.list(h, &z)?;
             let k = scale(h);
-            for r in selected(&list.accSelection().unwrap_or_default()).iter().filter_map(place).filter(|r| r.bottom > z.top && r.top < z.bottom) {
-                blend(dc, [r.left - z.left, r.top - z.top, r.right - r.left, r.bottom - r.top], 6.0 * k, self.accent.get().alpha(0.32), self.dark);
-            }
-            let head = titles::draw(dc, list, self.view.as_ref(), [&z, fresh], (k, self.dark, self.accent.get()), self.on.get());
+            let picked = selected(&list.accSelection().unwrap_or_default());
+            let picked = picked.iter().filter_map(place).filter(|r| r.bottom > z.top && r.top < z.bottom);
+            self.picked.replace(picked.map(|r| [r.left - z.left, r.top - z.top, r.right - r.left, r.bottom - r.top]).collect());
+            self.pick(h, dc, &self.picked.borrow());
+            let how = (k, self.dark, self.accent.get());
+            self.lines.replace(titles::groups(dc, list, [&z, fresh], how));
+            let head = titles::columns_of(dc, list, self.view.as_ref(), [&z, fresh], how, self.on.get());
             self.head.set(head);
             bars(h).into_iter().for_each(|b| crate::scrollbar::below(b, head));
             if let Some(r) = band {
@@ -512,6 +573,24 @@ impl Eye {
             }
         }
         Some(())
+    }
+}
+/// Something to paint on a picture with.
+struct Mem(HDC, HGDIOBJ);
+impl Mem {
+    fn new(s: &Shot) -> Mem {
+        unsafe {
+            let dc = CreateCompatibleDC(None);
+            Mem(dc, SelectObject(dc, s.pic.into()))
+        }
+    }
+}
+impl Drop for Mem {
+    fn drop(&mut self) {
+        unsafe {
+            SelectObject(self.0, self.1);
+            let _ = DeleteDC(self.0);
+        }
     }
 }
 /// Whether this is the line with the name of a group.
@@ -610,7 +689,15 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM, _: usize, 
         }
     }
     if matches!(m, WM_LBUTTONDOWN | WM_RBUTTONDOWN) {
-        e.band.begin(h, here());
+        if here().y >= e.head.get() {
+            e.band.begin(h, here());
+        } else if m == WM_LBUTTONDOWN {
+            e.pull.replace(Some(None));
+        }
+    }
+    if matches!(m, WM_LBUTTONUP | WM_CAPTURECHANGED) && e.pull.take().is_some() {
+        // Something else may have changed meanwhile.
+        let _ = InvalidateRect(Some(h), None, false);
     }
     if matches!(m, WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN | WM_KEYDOWN) {
         e.wheel.stop();
@@ -692,7 +779,8 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM, _: usize, 
                 stand_in(h, Rc::downgrade(&e));
             }
             let soft = e.soft(h);
-            if e.soft.replace(soft) != soft || e.band.is_on() {
+            let pulls = e.pull.borrow().is_some() && GetCapture() == h && !e.plain.get();
+            if e.soft.replace(soft) != soft || e.band.is_on() || pulls {
                 // The frame around files is found by its edges, so all of them have to be there.
                 let _ = InvalidateRect(Some(h), None, false);
             }
@@ -707,8 +795,13 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM, _: usize, 
                 let mut mem = HDC::default();
                 let b = BeginBufferedPaint(dc, &p.rcPaint, BPBF_TOPDOWNDIB, None, &mut mem);
                 let to = if b == 0 { dc } else { mem };
-                subclass_next(h, WM_PRINTCLIENT, WPARAM(to.0 as usize), LPARAM(PRF_CLIENT as isize));
-                e.paint(h, to, &p.rcPaint, &parts);
+                if !pulls || !e.pulled(h, to) {
+                    subclass_next(h, WM_PRINTCLIENT, WPARAM(to.0 as usize), LPARAM(PRF_CLIENT as isize));
+                    e.paint(h, to, &p.rcPaint, &parts);
+                    if pulls {
+                        e.keep(h, to);
+                    }
+                }
                 if !e.plain.get() {
                     e.melt(h, to);
                 }
