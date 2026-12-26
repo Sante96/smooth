@@ -61,7 +61,7 @@ pub fn read(json: &str) -> Option<Release> {
     let digest = text(file, "digest").to_lowercase();
     let r = Release {
         version: Version::parse(&text(&v, "tag_name"))?,
-        notes: notes(&text(&v, "body")),
+        notes: notes(&text(&v, "body"), crate::i18n::tongue().code()),
         url: text(file, "browser_download_url"),
         api: text(file, "url"),
         size: file.get("size")?.as_u64()?,
@@ -75,12 +75,29 @@ pub fn read(json: &str) -> Option<Release> {
     (ours && whole).then_some(r)
 }
 
+/// The lines for one language. They follow a line like `<!-- it -->`; what is above the first of these is English, and for everybody else.
+fn part<'a>(md: &'a str, code: &str) -> Vec<&'a str> {
+    let mark = |l: &'a str| l.trim().strip_prefix("<!-- ")?.strip_suffix(" -->").filter(|c| c.len() == 2);
+    let (mut now, mut ours, mut english) = ("en", vec![], vec![]);
+    for l in md.lines() {
+        match mark(l) {
+            Some(c) => now = c,
+            None if now == code => ours.push(l),
+            None if now == "en" => english.push(l),
+            None => {}
+        }
+    }
+    if ours.iter().all(|l| l.trim().is_empty()) {
+        return english;
+    }
+    ours
+}
 /// The Markdown of a release as plain lines.
-fn notes(md: &str) -> Vec<Note> {
+fn notes(md: &str, code: &str) -> Vec<Note> {
     let mut v: Vec<Note> = vec![];
     // Whether the next line still belongs to the last one.
     let mut on = false;
-    for l in md.lines().map(str::trim) {
+    for l in part(md, code).into_iter().map(str::trim) {
         if l.is_empty() || l.starts_with("<!--") {
             on = false;
         } else if l.starts_with('#') {
@@ -183,6 +200,16 @@ mod tests {
         assert_eq!((r.version, r.size), (Version(0, 3, 0), 3_000_000));
         assert!(r.sum.starts_with("ba7816bf"));
         assert_eq!(r.notes, [Note::Head("New".into()), Note::Item("Updates from the program itself, with notes".into()), Note::Item("Second".into()), Note::Text("Thanks!".into())]);
+    }
+    #[test]
+    fn everybody_reads_their_language() {
+        let md = "### New\r\n- One\r\n\r\n<!-- made by hand -->\r\n- Two\r\n<!-- it -->\r\n### Novità\r\n- Uno\r\n<!-- pl -->\r\n\r\n";
+        let (head, item) = (|s: &str| Note::Head(s.into()), |s: &str| Note::Item(s.into()));
+        assert_eq!(notes(md, "en"), [head("New"), item("One"), item("Two")]);
+        assert_eq!(notes(md, "it"), [head("Novità"), item("Uno")]);
+        // Nothing was written in this one.
+        assert_eq!(notes(md, "pl"), notes(md, "en"));
+        assert_eq!(notes("- One", "it"), [item("One")]);
     }
     /// Whatever cannot be checked, or comes from somewhere else, is not offered.
     #[test]

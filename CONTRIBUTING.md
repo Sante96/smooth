@@ -33,12 +33,13 @@ cargo test --workspace
 
 ## Making a release
 
-1. Write a section `## x.y.z` at the top of [CHANGELOG.md](CHANGELOG.md). It is the text of the release and what people read before they update.
+1. Write a section `## x.y.z` at the top of [CHANGELOG.md](CHANGELOG.md), and the same in Italian in [CHANGELOG.it.md](CHANGELOG.it.md). Both are the text
+   of the release, and before they update people read the one in the language of their Smooth; whoever has another one reads English.
    Use headings, lists and plain sentences; the program shows nothing else.
 2. Set the same version in `Cargo.toml`, and run `cargo check` so that `Cargo.lock` follows.
 3. Commit, then `git tag vx.y.z` and `git push origin main vx.y.z`.
 
-[The workflow](.github/workflows/release.yml) compares the three, tests, builds, publishes and tells the Discord server. Every copy of Smooth offers the new version within six hours,
+[The workflow](.github/workflows/release.yml) compares all of it, tests, builds, publishes and tells the Discord server. Every copy of Smooth offers the new version within six hours,
 so try the build before the tag. To take a release back, delete it on GitHub and publish a higher number: nobody goes back to a lower one.
 
 ## Reporting a problem

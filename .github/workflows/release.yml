@@ -21,12 +21,17 @@ jobs:
       TAG: ${{ github.ref_name }}
     steps:
       - uses: actions/checkout@v4
-      - name: The tag, the program and the changelog agree
+      - name: The tag, the program and the changelogs agree
         run: |
           v="${TAG#v}"
           grep -qx "version = \"$v\"" Cargo.toml
-          awk -v v="$v" '/^## /{on = ($2 == v)} on && !/^## /' CHANGELOG.md > notes.md
-          grep -q '[^[:space:]]' notes.md
+          for f in CHANGELOG.md CHANGELOG.it.md; do
+            awk -v v="$v" '/^## /{on = ($2 == v)} on && !/^## /' "$f" > part.md
+            grep -q '[^[:space:]]' part.md
+            # Running copies in Italian show what is below this line, all others what is above it.
+            if [ "$f" = CHANGELOG.it.md ]; then printf '\n<!-- it -->\n'; fi >> notes.md
+            cat part.md >> notes.md
+          done
       - run: rustup update stable --no-self-update && rustup default stable
       - run: cargo test --workspace --locked
       - run: cargo build --release --locked -p smooth-shell

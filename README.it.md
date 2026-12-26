@@ -1,7 +1,7 @@
 <p align="center"><img src="docs/images/banner.webp" width="100%" alt="La barra su tre sfondi: il suo vetro ne prende i colori mentre la pillola mostra la musica, un messaggio e il volume"></p>
 <h1 align="center">Smooth</h1>
 <p align="center">Una shell per Windows 11: una barra fluttuante di isole di vetro, e una pillola che diventa quello che ti serve.</p>
-<p align="center"><a href="https://github.com/Sante96/smooth/releases/latest">Scarica</a> · <a href="CHANGELOG.md">Novità (in inglese)</a></p>
+<p align="center"><a href="https://github.com/Sante96/smooth/releases/latest">Scarica</a> · <a href="CHANGELOG.it.md">Novità</a></p>
 <p align="center"><a href="README.md"><img src="docs/images/lang-en.svg" height="40" alt="English"></a> <a href="README.it.md"><img src="docs/images/lang-it.svg" height="40" alt="Italiano"></a></p>
 
 ![Tema scuro: Start, pannello principale e impostazioni rapide sopra la barra](docs/images/dark.jpg)
