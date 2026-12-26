@@ -3,6 +3,12 @@
 What is under a version here becomes the text of its release, and what the program shows before it updates. So it is written for
 those who use Smooth: what they will notice, in plain words.
 
+## Next
+
+### Fixed
+
+- Below Brave, Chrome and other browsers of their kind there was a grey line at the edge of the screen when they were maximised.
+
 ## 0.5.2
 
 ### New

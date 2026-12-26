@@ -380,7 +380,8 @@ and `another_program_opens_with_our_window` go through all of it.
 Programs send their icons to the window of class `Shell_TrayWnd`. Smooth has one of the same name in front of Explorer's, reads each request, and
 passes it on unchanged, so Explorer stays up to date and takes over without a gap when Smooth ends. The layout of those requests is
 not documented by Microsoft; the notes of the [ManagedShell](https://github.com/cairoshell/ManagedShell) project (Apache-2.0) were the source.
-The parser accepts any bytes without panicking.
+The parser accepts any bytes without panicking. One answer is changed on its way back: whoever asks for a taskbar that hides itself does not hear of
+Windows' own while Smooth keeps it hidden (`without_ours`), because Chromium leaves two empty rows at the edge for it.
 
 ## Limits and faces
 

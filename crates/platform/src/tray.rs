@@ -386,6 +386,26 @@ unsafe fn forward_appbar(w: WPARAM, c: &COPYDATASTRUCT) -> LRESULT {
     LRESULT(out as isize)
 }
 
+/// What others hear of Windows' taskbar while we keep it hidden: it hides itself only because we told it to, and never comes.
+/// Chromium would leave two empty rows at the edge for it. On the first screen it also asks for the state.
+fn without_ours(message: u32, answer: isize, bars: &[isize]) -> isize {
+    match message {
+        // A handle has 32 bits, whatever fills the rest.
+        ABM_GETAUTOHIDEBAR | ABM_GETAUTOHIDEBAREX if bars.iter().any(|b| *b as u32 == answer as u32) => 0,
+        ABM_GETSTATE => answer & !(ABS_AUTOHIDE as isize),
+        _ => answer,
+    }
+}
+unsafe fn appbar(w: WPARAM, c: &COPYDATASTRUCT) -> LRESULT {
+    let out = unsafe { forward_appbar(w, c) };
+    if out.0 == 0 || c.lpData.is_null() || c.cbData as usize != size_of::<AppBarMsg>() || !crate::taskbar::hidden() {
+        return out;
+    }
+    let message = unsafe { std::ptr::read_unaligned(c.lpData as *const AppBarMsg) }.message;
+    let bars: Vec<isize> = crate::taskbar::explorer_bars().into_iter().map(id).collect();
+    LRESULT(without_ours(message, out.0, &bars))
+}
+
 /// Programs look on the first taskbar for the window that keeps the list of tasks. Without it `ITaskbarList` refuses to
 /// work at all, which some programs do not survive. Explorer still has one, and a new one whenever it starts again.
 unsafe fn lend_tasks(h: HWND) -> isize {
@@ -413,7 +433,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
                         return LRESULT(at);
                     }
                 }
-                let through = if c.dwData == 0 { forward_appbar(w, c) } else { forward(m, w, l) };
+                let through = if c.dwData == 0 { appbar(w, c) } else { forward(m, w, l) };
                 if c.dwData != 1 || c.lpData.is_null() {
                     return through;
                 }
@@ -702,6 +722,15 @@ mod tests {
         assert_eq!(parse(&[]), None);
         assert_eq!(parse(&[1; 40]), None);
         assert!(parse(&wire(ADD, 1, 0, "a")[..40]).is_some_and(|r| r.tip.is_empty()));
+    }
+    #[test]
+    fn a_hidden_taskbar_is_not_there_but_other_bars_are() {
+        for m in [ABM_GETAUTOHIDEBAR, ABM_GETAUTOHIDEBAREX] {
+            assert_eq!([5, 7, 8].map(|a| without_ours(m, a, &[5, 7])), [0, 0, 8]);
+            assert_eq!(without_ours(m, 0xffff_fff0u32 as i32 as isize, &[0xffff_fff0u32 as isize]), 0);
+        }
+        assert_eq!([0, 1, 2, 3].map(|a| without_ours(ABM_GETSTATE, a, &[1])), [0, 0, 2, 2]);
+        assert_eq!(without_ours(ABM_SETPOS, 1, &[1]), 1);
     }
     #[test]
     fn appbar_wire_layout_matches_windows() {
