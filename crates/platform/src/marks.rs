@@ -532,7 +532,8 @@ impl Eye {
         let (left, was, is, [head, end]) = (by[0], by[1], by[2], [same[2], same[3]]);
         kept.shift(by, [head, end], self.dark);
         kept.cols = cols;
-        for r in kept.picked.iter_mut().filter(|r| r[0] + r[2] >= was) {
+        // It ends a little before the last column does.
+        for r in kept.picked.iter_mut().filter(|r| r[0] + r[2] > left) {
             r[2] += is - was;
         }
         let mem = Mem::new(&kept.shot);
@@ -795,10 +796,14 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM, _: usize, 
                 let mut mem = HDC::default();
                 let b = BeginBufferedPaint(dc, &p.rcPaint, BPBF_TOPDOWNDIB, None, &mut mem);
                 let to = if b == 0 { dc } else { mem };
+                if pulls && b != 0 {
+                    // What lies below the bar for scrolling is left out otherwise, and comes into sight when it is moved.
+                    SelectClipRgn(mem, None);
+                }
                 if !pulls || !e.pulled(h, to) {
                     subclass_next(h, WM_PRINTCLIENT, WPARAM(to.0 as usize), LPARAM(PRF_CLIENT as isize));
                     e.paint(h, to, &p.rcPaint, &parts);
-                    if pulls {
+                    if pulls && b != 0 {
                         e.keep(h, to);
                     }
                 }
