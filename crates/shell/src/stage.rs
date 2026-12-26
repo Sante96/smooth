@@ -1,5 +1,5 @@
 //! What lies above the list of files: the mark that glides, and the words for an empty folder.
-use crate::views::files::{self as view, bubble, bubble_size, nothing, Glance, Nothing};
+use crate::views::files::{bubble, bubble_size, nothing, Nothing};
 use smooth_compose::glass::fade;
 use smooth_compose::parts::Frame;
 use smooth_compose::{Gfx, Layer};
@@ -31,8 +31,8 @@ pub struct Stage {
     /// What there is to say about the thing under the pointer. It may stick out of the list.
     tip: Layer,
     tipped: bool,
-    /// A file, seen from inside. Over everything.
-    glance: Layer,
+    /// A file, seen from inside, is put into this, over everything.
+    pub root: ContainerVisual,
     _target: DesktopWindowTarget,
 }
 
@@ -64,10 +64,7 @@ impl Stage {
         let tip = gfx.layer()?;
         tip.visual.SetOpacity(0.0)?;
         root.Children()?.InsertAtTop(&tip.visual)?;
-        let glance = gfx.layer()?;
-        glance.visual.SetOpacity(0.0)?;
-        root.Children()?.InsertAtTop(&glance.visual)?;
-        Ok(Stage { glance, tip, tipped: false, gfx: gfx.clone(), room, shape, at: rect(0.0, 0.0, 0.0, 0.0), mark, goal: false, words, said: None, _target: target })
+        Ok(Stage { root, tip, tipped: false, gfx: gfx.clone(), room, shape, at: rect(0.0, 0.0, 0.0, 0.0), mark, goal: false, words, said: None, _target: target })
     }
     pub fn color(&self, accent: Color) -> Result<()> {
         let col = shade(accent, self.goal);
@@ -111,17 +108,6 @@ impl Stage {
     /// The pointer is there, in pixels of the window.
     pub fn shine(&self, x: f32, y: f32, k: f32) -> Result<()> {
         self.mark.shine(x - self.at.x, y - self.at.y, crate::surface::REACH * k)
-    }
-    /// Show what a file looks like inside. `new` if none was shown before.
-    pub fn glance(&self, g: &Glance, new: bool, (w, h): (f32, f32), k: f32, pal: &Palette, m: &Motion) -> Result<()> {
-        self.glance.paint(w, h, k, |p| view::glance(p, pal, g, k))?;
-        if new {
-            fade(&self.glance.visual, Some(0.0), 1.0, m.content_in(), Duration::ZERO)?;
-        }
-        Ok(())
-    }
-    pub fn no_glance(&self, m: &Motion) -> Result<()> {
-        fade(&self.glance.visual, None, 0.0, m.content_out(), Duration::ZERO)
     }
     /// Say this below `[x, top, bottom]`, or above if there is no room, in a window of this size. All in units of the interface. The
     /// first line is the name.

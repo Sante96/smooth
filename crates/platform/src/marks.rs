@@ -135,6 +135,23 @@ pub(crate) fn watch(h: HWND, dark: bool, accent: Rc<Cell<Color>>, view: Option<I
     }
 }
 
+/// Where the first selected file is, in pixels of the list; nothing if it is not seen.
+pub(crate) fn chosen(h: HWND) -> Option<[i32; 4]> {
+    let mut p = 0;
+    if !unsafe { subclass_get(h, Some(proc), 1, &mut p) }.as_bool() {
+        return None;
+    }
+    let p = p as *const Eye;
+    let e = unsafe {
+        Rc::increment_strong_count(p);
+        Rc::from_raw(p)
+    };
+    let z = on_screen(h);
+    let all = selected(&unsafe { e.list(h, &z)?.accSelection() }.ok()?);
+    let r = all.iter().filter_map(place).find(|r| r.bottom > z.top && r.top < z.bottom)?;
+    Some([r.left - z.left, r.top - z.top, r.right - r.left, r.bottom - r.top])
+}
+
 /// Take a picture of this list in which nothing fades out, and say what should.
 pub(crate) fn plain(h: HWND, mut take: impl FnMut()) -> Edge {
     let mut p = 0;

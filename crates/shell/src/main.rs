@@ -5,6 +5,7 @@ mod clips;
 mod desk;
 mod drop;
 mod files;
+mod glance;
 mod guard;
 mod icons;
 mod input;

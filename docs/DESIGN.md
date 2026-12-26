@@ -319,6 +319,12 @@ transparent; `menus.rs` makes up for both. Cutting, copying, deleting and renami
 
 The acrylic and the dark lists are not documented. If a function is missing, the second way is used.
 
+A file that is looked into (`shell/glance.rs`) lies in that layer too, over everything, and all input of the window goes to it first. Everything in it is
+placed in units of the window, so that the card, what cuts its contents off and the contents can move on the same spring and stay together. Texts are broken
+into rows by counting letters that are all equally wide, and both rows and pages are only painted around what is seen. A thread reads the file and ends
+when nobody wants it any more. Films are drawn by Windows straight into the compositor. Reading a PDF or playing a film makes Windows start the driver
+of the graphics card in our process: some 75 MB until the window closes. Nothing of that is loaded for anything else.
+
 ## Notification-area icons
 
 Programs send their icons to the window of class `Shell_TrayWnd`. Smooth has one of the same name in front of Explorer's, reads each request, and

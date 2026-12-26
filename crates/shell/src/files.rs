@@ -21,7 +21,8 @@ use smooth_core::i18n::tr;
 use smooth_core::{rect, store, Rect};
 use smooth_motion::Motion;
 use smooth_platform::folder::{self, can_paste, way_to, Folder, News, Step, Work};
-use smooth_platform::glance::{self, Inside};
+use crate::glance::{Peek, Sight, Wanted};
+use smooth_platform::glance::{self, Film, Inside};
 use smooth_platform::image::Pixels;
 use smooth_platform::menus::{self, Native};
 use smooth_platform::onto::{self, Drag, Onto};
@@ -69,6 +70,8 @@ const CAME: usize = 5;
 const STAND: usize = 6;
 /// What Windows shows in all folders has changed.
 const AGAIN: usize = 7;
+/// Something about the file that is looked into goes on by itself.
+const PEEK: usize = 8;
 
 /// What was found out on other threads.
 enum Late {
@@ -85,7 +88,11 @@ enum Late {
     Drive(Drive),
     Accent(Color),
     /// What a file looks like inside, and what there is to say about it.
-    Glance(String, Option<Inside>, String),
+    Glance(String, Option<Sight>, Option<String>),
+    /// One page of it, all there is to see in the picture, or a film.
+    Page(String, u32, Pixels),
+    Closer(String, Option<Pixels>),
+    Film(String, Film),
     /// Where a path leads that was typed, or why nowhere.
     Way(String, std::result::Result<Target, String>),
 }
@@ -173,16 +180,42 @@ impl Mail {
             me.send(Late::Used(util::user_name(), used.often.into_iter().filter_map(one).collect(), used.files.into_iter().map(file).collect()));
         });
     }
-    /// What is in there. `px`: how large a picture may be.
-    fn glance(&self, path: String, px: i32) {
+    /// What is in there. `px`: how large a picture may be. `first`: none was looked into before.
+    fn glance(&self, path: String, px: i32, first: bool) {
         let me = self.clone();
         util::thread("glance", move || {
             // Whoever holds an arrow key passes by most of them.
-            std::thread::sleep(Duration::from_millis(40));
-            if *me.wanted.lock().unwrap() == path {
-                let (what, about) = glance::look(&path, px);
-                me.send(Late::Glance(path, what, about));
+            if !first {
+                std::thread::sleep(Duration::from_millis(40));
             }
+            let wanted = || *me.wanted.lock().unwrap() == path;
+            if !wanted() {
+                return;
+            }
+            let (what, about) = glance::look(&path, px);
+            let text = matches!(what, Some(Inside::Text(_)));
+            let sight = what.map(|w| match w {
+                Inside::Picture(p) => Sight::Picture(p),
+                Inside::Icon(p) => Sight::Icon(p),
+                Inside::Text(t) => Sight::Text(t),
+            });
+            me.send(Late::Glance(path.clone(), sight, Some(about)));
+            if text || !wanted() {
+                return;
+            }
+            // Until then one sees its first page or a picture out of it.
+            let _ = glance::pages(&path, |all, ask| me.send(Late::Glance(path.clone(), Some(Sight::Pages(all, ask)), None)), |i, p| me.send(Late::Page(path.clone(), i, p)));
+            if let Some(f) = Film::open(&path).filter(|_| wanted()) {
+                me.send(Late::Film(path, f));
+            }
+        });
+    }
+    /// The same picture with all there is to see in it.
+    fn closer(&self, path: String) {
+        let me = self.clone();
+        util::thread("closer", move || {
+            let p = glance::closer(&path);
+            me.send(Late::Closer(path, p));
         });
     }
     /// What these look like. Some take seconds, so that others go on meanwhile.
@@ -241,7 +274,7 @@ struct Face {
     /// What is above the list.
     stage: Stage,
     /// The file that is looked into, over all the rest.
-    glance: Option<view::Glance>,
+    peek: Option<Peek>,
     /// All of it, except for what is above the list.
     root: ContainerVisual,
     _target: DesktopWindowTarget,
@@ -439,7 +472,7 @@ impl Face {
         root.Children()?.InsertAtTop(&row.root)?;
         let stage = Stage::new(h, &gfx, st.pal.accent)?;
         Ok(Face {
-            glance: None,
+            peek: None,
             home,
             homely: false,
             row,
@@ -484,33 +517,51 @@ impl Face {
             self.tip(Some((&t, [r.x, r.y - 6.0, r.bottom() + 6.0])));
         }
     }
-    /// Look into this file, or into none.
-    fn look_into(&mut self, what: Option<(String, String)>) {
+    /// The file that is looked into, unless it is on its way back.
+    fn peeks(&mut self) -> Option<&mut Peek> {
+        self.peek.as_mut().filter(|p| !p.leaving())
+    }
+    /// Look into this file, or into none. `rank`: which one of how many it is, `spot`: where it is.
+    fn look_into(&mut self, what: Option<(String, String)>, rank: Option<(i32, i32)>, spot: Option<Rect>) {
         let Some((name, path)) = what else {
-            if self.glance.take().is_some() {
-                self.mail.wanted.lock().unwrap().clear();
-                let _ = self.stage.no_glance(&self.motion);
+            self.mail.wanted.lock().unwrap().clear();
+            if self.peeks().is_some_and(|p| p.leave(spot).is_err()) {
+                self.unpeek();
             }
             return;
         };
-        if self.glance.as_ref().is_some_and(|g| g.path == path) {
+        if self.peeks().is_some_and(|p| p.path == path) {
             return;
         }
         self.mail.wanted.lock().unwrap().clone_from(&path);
-        self.mail.glance(path.clone(), ((self.size.0.max(self.size.1) * self.scale) as i32).clamp(256, 2560));
-        let was = self.glance.take();
-        let new = was.is_none();
-        // The picture of the last one stays until this one has its own.
-        self.glance = Some(view::Glance { name, path, about: String::new(), ..was.unwrap_or_default() });
+        let new = self.peeks().is_none();
+        self.mail.glance(path.clone(), ((self.size.0.max(self.size.1) * self.scale) as i32).clamp(256, 2560), new);
         if new {
+            self.unpeek();
             self.tip(None);
             let _ = self.mark(None, false);
+            let made = Peek::new(&self.gfx, self.size, self.scale, &self.st.pal, self.motion);
+            self.peek = made.and_then(|p| self.stage.root.Children()?.InsertAtTop(&p.root).map(|_| p)).ok();
         }
-        self.show_glance(new);
+        if let Some(p) = &mut self.peek {
+            p.name(name, path, rank);
+            if new {
+                let _ = p.show(None, None).and_then(|_| p.come(spot));
+            }
+        }
     }
-    fn show_glance(&self, new: bool) {
-        if let Some(g) = &self.glance {
-            let _ = self.stage.glance(g, new, self.size, self.scale, &self.st.pal, &self.motion);
+    fn unpeek(&mut self) {
+        if let Some(p) = self.peek.take() {
+            let _ = self.stage.root.Children().and_then(|c| c.Remove(&p.root));
+            drop(p);
+            self.gfx.trim();
+        }
+    }
+    /// The window or its colours are others now.
+    fn repeek(&mut self) {
+        let (size, k, pal, m) = (self.size, self.scale, self.st.pal, self.motion);
+        if let Some(p) = self.peeks() {
+            let _ = p.dress(size, k, &pal, m);
         }
     }
     fn with<R>(&mut self, f: impl FnOnce(&Cx, &mut Surface, &GlassStyle) -> R) -> R {
@@ -682,6 +733,7 @@ impl Face {
     /// The graphics card may have been taken away or replaced.
     fn recover(&mut self) {
         if self.gfx.recover() {
+            self.unpeek();
             self.restyle(self.style.backdrop.clone(), Duration::ZERO);
         }
     }
@@ -968,7 +1020,7 @@ impl Win {
         {
             let mut f = self.face.borrow_mut();
             f.st.drafts.insert(Field::Find, TextBox::new(&words));
-            f.look_into(None);
+            f.look_into(None, None, None);
             f.tip(None);
             let _ = f.mark(None, false);
         }
@@ -1227,7 +1279,7 @@ impl Win {
         for t in all.iter().filter(|t| t.spoke.take()) {
             self.hear_of(t);
         }
-        if self.face.borrow().glance.is_some() {
+        if self.face.borrow_mut().peeks().is_some() {
             self.look_into();
         }
         if let Some((at, files)) = all.iter().find_map(|t| t.asked.take()) {
@@ -1236,25 +1288,110 @@ impl Win {
     }
     /// Look into what is selected.
     fn look_into(&self) {
-        let what = self.folder().filter(|_| !self.tab().home()).and_then(|f| f.chosen());
-        self.face.borrow_mut().look_into(what);
+        let list = self.folder().filter(|_| !self.tab().home());
+        let what = list.as_ref().and_then(|f| f.chosen());
+        self.peek_at(what, list.and_then(|f| f.rank()));
+    }
+    fn peek_at(&self, what: Option<(String, String)>, rank: Option<(i32, i32)>) {
+        let spot = self.folder().and_then(|f| f.spot()).map(|[x, y, w, h]| {
+            let (mut p, k) = (POINT { x, y }, self.face.borrow().scale);
+            let _ = unsafe { ScreenToClient(hwnd(self.h), &mut p) };
+            rect(p.x as f32 / k, p.y as f32 / k, w as f32 / k, h as f32 / k)
+        });
+        self.face.borrow_mut().look_into(what, rank, spot);
+        self.peeked();
+    }
+    /// Let go of what is over, and look again when there is more.
+    fn peeked(&self) {
+        let mut f = self.face.borrow_mut();
+        let Some((gone, next)) = f.peek.as_mut().map(|p| p.tick()) else { return };
+        if gone {
+            f.unpeek();
+        } else if let Some(t) = next {
+            unsafe { SetTimer(Some(hwnd(self.h)), PEEK, t.as_millis() as u32 + 1, None) };
+        }
     }
     /// While a file is looked into all of the window is for that. Whether the message was; if not, it goes on to the list.
-    fn glancing(&self, m: &MSG) -> bool {
-        let done = match m.message {
-            WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN | WM_LBUTTONDBLCLK => true,
-            WM_MOUSEFIRST..=WM_MOUSELAST => return true,
-            WM_KEYDOWN | WM_SYSKEYDOWN => match VIRTUAL_KEY(m.wParam.0 as u16) {
-                // Held down it comes again and again.
-                VK_SPACE if m.lParam.0 >> 30 & 1 == 1 => return true,
-                VK_SPACE | VK_ESCAPE => true,
-                VK_LEFT | VK_RIGHT | VK_UP | VK_DOWN | VK_HOME | VK_END | VK_PRIOR | VK_NEXT | VK_SHIFT | VK_CONTROL | VK_MENU if m.message == WM_KEYDOWN => return false,
-                _ => false,
-            },
-            _ => return false,
+    fn peeking(&self, m: &MSG) -> bool {
+        let h = hwnd(self.h);
+        let shut = || self.peek_at(None, None);
+        let by = |d: i32| {
+            if let Some(f) = self.folder() {
+                f.pass(d);
+            }
         };
-        self.face.borrow_mut().look_into(None);
-        done
+        match m.message {
+            WM_MOUSEFIRST..=WM_MOUSELAST => {
+                let mut p = POINT { x: m.lParam.0 as i16 as i32, y: (m.lParam.0 >> 16) as i16 as i32 };
+                let turned = matches!(m.message, WM_MOUSEWHEEL | WM_MOUSEHWHEEL);
+                unsafe {
+                    if !turned {
+                        let _ = ClientToScreen(m.hwnd, &mut p);
+                    }
+                    let _ = ScreenToClient(h, &mut p);
+                }
+                let (wanted, held, path) = {
+                    let mut f = self.face.borrow_mut();
+                    let k = f.scale;
+                    let Some(q) = f.peeks() else { return true };
+                    let w = q.mouse(m.message, (p.x as f32 / k, p.y as f32 / k), if turned { (m.wParam.0 >> 16) as i16 as f32 / 120.0 } else { 0.0 });
+                    (w, q.held(), q.path.clone())
+                };
+                // What is held is still held outside of the window.
+                match m.message {
+                    WM_LBUTTONDOWN | WM_LBUTTONDBLCLK if held => drop(unsafe { SetCapture(h) }),
+                    WM_LBUTTONUP => drop(unsafe { ReleaseCapture() }),
+                    _ => {}
+                }
+                match wanted {
+                    Wanted::Nothing => {}
+                    Wanted::Close => shut(),
+                    Wanted::Pass(d) => by(d),
+                    Wanted::Closer => self.face.borrow().mail.closer(path),
+                    Wanted::Open => {
+                        shut();
+                        if let Some(f) = self.folder() {
+                            f.enter();
+                        }
+                    }
+                }
+                self.peeked();
+                true
+            }
+            WM_KEYDOWN | WM_SYSKEYDOWN => {
+                let k = VIRTUAL_KEY(m.wParam.0 as u16);
+                let plain = m.message == WM_KEYDOWN;
+                match k {
+                    // Held down it comes again and again.
+                    VK_SPACE if m.lParam.0 >> 30 & 1 == 1 => return true,
+                    VK_SPACE | VK_ESCAPE => {
+                        shut();
+                        return true;
+                    }
+                    VK_LEFT | VK_RIGHT if plain => {
+                        by(if k == VK_LEFT { -1 } else { 1 });
+                        return true;
+                    }
+                    VK_PRIOR | VK_NEXT | VK_HOME | VK_END if plain => {
+                        let mut f = self.face.borrow_mut();
+                        let Some(p) = f.peeks().filter(|p| p.scrolls()) else { return false };
+                        let page = p.sheet();
+                        p.scroll(match k {
+                            VK_PRIOR => -page,
+                            VK_NEXT => page,
+                            VK_HOME => f32::MIN,
+                            _ => f32::MAX,
+                        });
+                        return true;
+                    }
+                    VK_UP | VK_DOWN | VK_PRIOR | VK_NEXT | VK_HOME | VK_END | VK_SHIFT | VK_CONTROL | VK_MENU if plain => return false,
+                    _ => {}
+                }
+                shut();
+                false
+            }
+            _ => false,
+        }
     }
     fn hear_of(&self, t: &Rc<Tab>) {
         let Some(folder) = t.folder() else { return };
@@ -1550,15 +1687,26 @@ impl Win {
                     _ => continue,
                 },
                 Late::Glance(path, what, about) => {
-                    if let Some(g) = f.glance.as_mut().filter(|g| g.path == path) {
-                        g.about = about.lines().map(str::trim).filter(|l| !l.is_empty()).collect::<Vec<_>>().join("   ·   ");
-                        (g.text, g.picture) = match what {
-                            Some(Inside::Text(t)) => (Some(t), None),
-                            Some(Inside::Picture(p)) => (None, Some((Bitmap::new(p.w, p.h, p.bgra), false))),
-                            Some(Inside::Icon(p)) => (None, Some((Bitmap::new(p.w, p.h, p.bgra), true))),
-                            None => (None, None),
-                        };
-                        f.show_glance(false);
+                    if let Some(p) = f.peeks().filter(|p| p.path == path) {
+                        let _ = p.show(what, about.as_deref());
+                    }
+                    continue;
+                }
+                Late::Page(path, i, pic) => {
+                    if let Some(p) = f.peeks().filter(|p| p.path == path) {
+                        let _ = p.page(i, pic);
+                    }
+                    continue;
+                }
+                Late::Closer(path, pic) => {
+                    if let Some(p) = f.peeks().filter(|p| p.path == path) {
+                        let _ = p.finer(pic);
+                    }
+                    continue;
+                }
+                Late::Film(path, film) => {
+                    if let Some(p) = f.peeks().filter(|p| p.path == path) {
+                        let _ = p.plays(film);
                     }
                     continue;
                 }
@@ -1604,7 +1752,7 @@ impl Win {
             f.flat = flat;
             f.st.files.full = full;
             f.paint();
-            f.show_glance(false);
+            f.repeek();
         }
         if let Some(f) = self.folder() {
             self.put(&f);
@@ -1981,8 +2129,9 @@ impl Win {
         let k = VIRTUAL_KEY(m.wParam.0 as u16);
         let (ctrl, alt) = (held(VK_CONTROL), held(VK_MENU));
         let inside = unsafe { IsChild(h, m.hwnd) }.as_bool();
-        if self.face.borrow().glance.is_some() {
-            if (m.hwnd == h || inside) && self.glancing(m) {
+        let peeks = self.face.borrow_mut().peeks().is_some();
+        if peeks {
+            if (m.hwnd == h || inside) && self.peeking(m) {
                 return true;
             }
         } else if m.message == WM_KEYDOWN && inside && wins::class(m.hwnd) != "Edit" && !ctrl && !alt {
@@ -1993,7 +2142,7 @@ impl Win {
                 if m.lParam.0 >> 30 & 1 == 0 {
                     self.look_into();
                 }
-                if self.face.borrow().glance.is_some() {
+                if self.face.borrow_mut().peeks().is_some() {
                     return true;
                 }
             }
@@ -2403,6 +2552,7 @@ impl Win {
                     HINT => self.face.borrow_mut().hint(),
                     STAND => self.folders().iter().for_each(|f| f.stand()),
                     FIND => self.search(),
+                    PEEK => self.peeked(),
                     AGAIN => self.folders().iter().for_each(|f| f.refresh()),
                     LOOK if sys != util::system_look() || self.face.borrow().st.files.solid != self.face.borrow().solid() => self.look(None),
                     _ => {}
@@ -2415,6 +2565,7 @@ impl Win {
             NEWS => self.news(),
             LATE => {
                 self.learn(None);
+                self.peeked();
                 self.tick();
             }
             WM_COPYDATA => return Some(self.asked(unsafe { &*(l.0 as *const COPYDATASTRUCT) }) as isize),

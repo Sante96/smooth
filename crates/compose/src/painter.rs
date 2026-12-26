@@ -44,6 +44,7 @@ pub struct Shared {
     round: ID2D1StrokeStyle,
     /// Figures of equal width, so clocks and percentages do not wobble.
     tabular: IDWriteTypography,
+    code: RefCell<Option<(IDWriteTextFormat, f32)>>,
     widths: RefCell<Widths>,
 }
 
@@ -63,9 +64,26 @@ impl Shared {
                 widths: Default::default(),
                 formats: Default::default(),
                 family: RefCell::new(("Segoe UI Variable Text".into(), "Segoe UI Variable Display".into())),
+                code: Default::default(),
                 round: factory.cast::<ID2D1Factory>()?.CreateStrokeStyle(&cap, None)?,
             })
         }
+    }
+    /// Letters that are all equally wide, and how wide.
+    pub fn code(&self) -> Option<(IDWriteTextFormat, f32)> {
+        if self.code.borrow().is_none() {
+            const SIZE: f32 = 12.5;
+            let name = if self.has_family("Cascadia Mono") { w!("Cascadia Mono") } else { w!("Consolas") };
+            unsafe {
+                let f = self.dwrite.CreateTextFormat(name, None, DWRITE_FONT_WEIGHT(350), DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, SIZE, w!("")).ok()?;
+                f.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER).ok()?;
+                f.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP).ok()?;
+                let mut m = DWRITE_TEXT_METRICS::default();
+                self.dwrite.CreateTextLayout(&[b'0' as u16; 10], &f, 1e5, 1e5).ok()?.GetMetrics(&mut m).ok()?;
+                self.code.replace(Some((f, m.width / 10.0)));
+            }
+        }
+        self.code.borrow().clone()
     }
     /// Empty name: the system's own typeface.
     pub fn set_family(&self, name: &str) {
@@ -345,6 +363,12 @@ impl<'a> Painter<'a> {
             let _ = l.SetTypography(&sh.tabular, DWRITE_TEXT_RANGE { startPosition: 0, length: utf.len() as u32 });
             self.dc.DrawTextLayout(v2(a.x, a.y), &l, &b, D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT | D2D1_DRAW_TEXT_OPTIONS_CLIP);
         }
+    }
+    /// One line of letters that are all equally wide.
+    pub fn code(&self, s: &str, a: Rect, col: Color) {
+        let Some(((f, _), b)) = self.gfx.shared.code().zip(self.brush(col)).filter(|_| self.sees(a)) else { return };
+        let utf: Vec<u16> = s.encode_utf16().collect();
+        unsafe { self.dc.DrawText(&utf, &f, &r(a), &b, D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT, DWRITE_MEASURING_MODE_NATURAL) }
     }
     pub fn measure(&self, s: &str, size: f32, weight: u16) -> f32 {
         self.gfx.shared.measure(s, size, weight, None).0

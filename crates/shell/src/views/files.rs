@@ -406,60 +406,6 @@ pub fn bubble(p: &Painter, pal: &Palette, title: &str, text: &str) {
     }
 }
 
-/// What a file looks like inside, over all of the window.
-#[derive(Default)]
-pub struct Glance {
-    pub name: String,
-    pub path: String,
-    /// What Windows says about it, in one line.
-    pub about: String,
-    pub text: Option<String>,
-    /// And whether it is only the icon.
-    pub picture: Option<(std::rc::Rc<smooth_compose::Bitmap>, bool)>,
-}
-/// `k`: pixels for one unit.
-pub fn glance(p: &Painter, pal: &Palette, g: &Glance, k: f32) {
-    let a = p.area();
-    p.fill(a, 0.0, Color::BLACK.alpha(if pal.dark { 0.55 } else { 0.35 }));
-    const FOOT: f32 = 58.0;
-    let most = a.inset((a.w * 0.06).max(12.0), 28.0);
-    let room = (most.w - 24.0, most.h - 12.0 - FOOT);
-    if room.0 < 80.0 || room.1 < 60.0 {
-        return;
-    }
-    let (w, h) = match &g.picture {
-        _ if g.text.is_some() => (room.0.min(760.0), room.1),
-        Some((_, true)) | None => (400.0f32.min(room.0), 170.0f32.min(room.1)),
-        Some((b, _)) => {
-            let (w, h) = (b.w as f32 / k, b.h as f32 / k);
-            let s = (room.0 / w).min(room.1 / h).min(1.0);
-            ((w * s).max(400.0f32.min(room.0)), h * s)
-        }
-    };
-    let card = a.center(w + 24.0, h + 12.0 + FOOT);
-    p.fill(card, 18.0, pal.solid.alpha(1.0));
-    p.stroke(card.inset(0.5, 0.5), 17.5, 1.0, pal.line);
-    let inside = rect(card.x + 12.0, card.y + 12.0, w, h);
-    if let Some(t) = &g.text {
-        // shortcut: the beginning only, it does not scroll. When somebody wants to read there, it should.
-        p.fill(inside, 10.0, pal.well);
-        let mut page = inside.inset(14.0, 10.0);
-        for l in t.lines().take((page.h / 18.0) as usize) {
-            p.text(&l.chars().take(400).collect::<String>().replace('\t', "    "), page.cut_top(18.0), Ui::style(12.5, 400, pal.text, Align::Left));
-        }
-    } else if let Some((b, icon)) = &g.picture {
-        if *icon {
-            p.image_fit(b, inside.center(112.0, 112.0), 1.0);
-        } else {
-            let s = (inside.w / b.w as f32).min(inside.h / b.h as f32).min(1.0 / k);
-            p.image(b, inside.center(b.w as f32 * s, b.h as f32 * s), 10.0, 1.0);
-        }
-    }
-    let line = |y, h| rect(card.x + 16.0, card.bottom() - FOOT + y, card.w - 32.0, h);
-    p.text(&g.name, line(9.0, 21.0), Ui::style(14.0, 600, pal.text, Align::Center));
-    p.text(&g.about, line(30.0, 18.0), Ui::style(12.0, 400, pal.dim, Align::Center));
-}
-
 /// What the list lies on where nothing shines through.
 pub fn list_color(dark: bool) -> Color {
     if dark {

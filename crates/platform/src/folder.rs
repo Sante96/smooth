@@ -952,6 +952,35 @@ impl Folder {
     pub fn chosen(&self) -> Option<(String, String)> {
         self.s.chosen().map(|i| (name(&i, SIGDN_NORMALDISPLAY), path(&i)))
     }
+    /// Where the first of what is selected is on the screen, x, y, width, height; nothing if it is not seen.
+    pub fn spot(&self) -> Option<[i32; 4]> {
+        unsafe {
+            let list = FindWindowExW(Some(self.s.view::<IShellView>()?.GetWindow().ok()?), None, w!("DirectUIHWND"), None).ok()?;
+            let [x, y, w, h] = crate::marks::chosen(list)?;
+            let mut at = POINT { x, y };
+            let _ = ClientToScreen(list, &mut at);
+            Some([at.x, at.y, w, h])
+        }
+    }
+    /// Which one of how many the first of what is selected is, beginning with 0.
+    pub fn rank(&self) -> Option<(i32, i32)> {
+        let v = self.s.view::<IFolderView2>()?;
+        unsafe { Some((v.GetSelectedItem(-1).ok().filter(|i| *i >= 0)?, v.ItemCount(SVGIO_ALLVIEW).ok()?)) }
+    }
+    /// Select the one that is so many further on, if there is one.
+    pub fn pass(&self, by: i32) {
+        let Some(((at, n), v)) = self.rank().zip(self.s.view::<IFolderView2>()) else { return };
+        if (0..n).contains(&(at + by)) {
+            let how = SVSI_SELECT.0 | SVSI_DESELECTOTHERS.0 | SVSI_FOCUSED.0 | SVSI_ENSUREVISIBLE.0 | SVSI_SELECTIONMARK.0;
+            let _ = unsafe { v.SelectItem(at + by, how as u32) };
+        }
+    }
+    /// Open what is selected, as with the Enter key.
+    pub fn enter(&self) {
+        if let Some(v) = self.s.view::<IFolderView2>() {
+            let _ = unsafe { v.InvokeVerbOnSelection(PCSTR::null()) };
+        }
+    }
     /// How many things there are, and how many of them are selected.
     pub fn counts(&self) -> (u32, u32) {
         let Some(v) = self.s.view::<IFolderView2>() else { return (0, 0) };

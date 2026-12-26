@@ -73,6 +73,7 @@ This file cannot be read = Nie można odczytać tego pliku
 Claude Code was not found on this computer = Nie znaleziono Claude Code na tym komputerze
 New window = Nowe okno
 Open = Otwórz
+{} of {} = {} z {}
 Original icon = Pierwotna ikona
 Change icon… = Zmień ikonę…
 Hide from the bar = Ukryj na pasku
