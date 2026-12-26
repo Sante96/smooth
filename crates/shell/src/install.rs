@@ -77,6 +77,46 @@ pub fn folders(on: bool, exe: &Path) -> Done {
     let icon = folder("SystemRoot", r"System32\imageres.dll");
     apps::write_link(&at, &exe.to_string_lossy(), "--files", tr("Your folders, the way Smooth looks"), Some((files::ID, &icon.to_string_lossy(), FOLDER)))
 }
+/// What Windows does to open a folder, for this user alone. A program that starts Explorer by its name goes past it.
+const VERBS: &str = r"Software\Classes\Folder\shell";
+/// Have the folders that other programs open come to us, or to Explorer again. Whatever somebody else has put there stays.
+pub fn everywhere(on: bool, exe: &Path) -> Done {
+    let (done, other) = take_over(VERBS, on, exe);
+    if other {
+        util::kinds_changed();
+    }
+    done
+}
+/// The second one: whether anything is different now.
+fn take_over(verbs: &str, on: bool, exe: &Path) -> (Done, bool) {
+    let mine = format!("\"{}\" --open \"%1\"", exe.display());
+    let (mut done, mut other) = (Ok(()), false);
+    for v in [format!(r"{verbs}\open"), format!(r"{verbs}\explore")] {
+        let command = format!(r"{v}\command");
+        let remove = || {
+            util::reg_delete_tree(HKEY_CURRENT_USER, &command);
+            if util::reg_keys(HKEY_CURRENT_USER, &v).is_empty() {
+                util::reg_delete_tree(HKEY_CURRENT_USER, &v);
+            }
+        };
+        let there = util::reg_text(HKEY_CURRENT_USER, &command, "");
+        if there.as_ref().is_some_and(|c| !c.contains("smooth.exe\" --open ")) || there.as_ref() == on.then_some(&mine) {
+            continue;
+        }
+        other = true;
+        if !on {
+            remove();
+            continue;
+        }
+        // Without the first one Explorer would still be asked. Half of it would open nothing at all.
+        let set = |name, value: &str| util::reg_set_text(HKEY_CURRENT_USER, &command, name, value);
+        if let Err(e) = set("DelegateExecute", "").and_then(|_| set("", &mine)) {
+            remove();
+            done = Err(e);
+        }
+    }
+    (done, other)
+}
 /// The icon of a folder in `imageres.dll`.
 const FOLDER: i32 = -3;
 
@@ -163,6 +203,7 @@ pub fn uninstall() -> Done {
     set_autostart(false)?;
     let _ = std::fs::remove_file(shortcut());
     let _ = folders(false, &to);
+    let _ = everywhere(false, &to);
     if exe() == to {
         crate::update::clean();
     }
@@ -362,4 +403,28 @@ pub fn claude_line() {
         out += &format!(" · {} {:.0}%{left}", if w.length < 86400 { "5h" } else { "7d" }, ai.shown(w.used / 100.0) * 100.0);
     }
     println!("{out}");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn what_opens_folders_is_put_back() {
+        let at = format!(r"Software\smooth-test-{}", std::process::id());
+        let exe = Path::new(r"C:\a b\smooth.exe");
+        let command = |v: &str| util::reg_text(HKEY_CURRENT_USER, &format!(r"{at}\{v}\command"), "");
+        let ours = Some(r#""C:\a b\smooth.exe" --open "%1""#.to_string());
+        let turn = |on| {
+            let (done, other) = take_over(&at, on, exe);
+            done.unwrap();
+            other
+        };
+        util::reg_set_text(HKEY_CURRENT_USER, &format!(r"{at}\explore\command"), "", "theirs.exe").unwrap();
+        assert!(turn(true) && !turn(true));
+        assert_eq!((command("open"), command("explore")), (ours, Some("theirs.exe".into())));
+        assert!(turn(false) && !turn(false));
+        assert_eq!(util::reg_keys(HKEY_CURRENT_USER, &at), ["explore"]);
+        assert_eq!(command("explore"), Some("theirs.exe".into()));
+        util::reg_delete_tree(HKEY_CURRENT_USER, &at);
+    }
 }

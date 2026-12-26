@@ -626,3 +626,5 @@ Under 1 MB = Meno di 1 MB
 1 to 100 MB = Da 1 a 100 MB
 100 MB to 1 GB = Da 100 MB a 1 GB
 Over 1 GB = Più di 1 GB
+Also from other programs = Anche dagli altri programmi
+While Smooth runs. Those that start File Explorer themselves still get it = Finché Smooth è attivo. Chi avvia da sé Esplora file continua ad aprirlo

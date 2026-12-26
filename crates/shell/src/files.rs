@@ -1798,6 +1798,7 @@ impl Win {
     /// The settings of Smooth or of Windows are others now.
     fn look(&self, accent: Option<Color>) {
         let (cfg, look) = (Config::load(&file("config.toml")), util::system_look());
+        smooth_platform::known::KNOWN.store(cfg.files.everywhere(), SeqCst);
         {
             let mut f = self.face.borrow_mut();
             let was = (f.st.pal.dark, f.scale);
@@ -2019,8 +2020,20 @@ impl Win {
     /// The right button was pressed in the list.
     fn right(self: &Rc<Self>, [x, y]: [i32; 2], files: bool) {
         self.face.borrow_mut().tip(None);
-        let Some(menu) = self.folder().and_then(|f| f.menu(files).ok()) else { return };
+        let Some((f, menu)) = self.folder().and_then(|f| f.menu(files).ok().map(|m| (f, m))) else { return };
         let Some((id, verb)) = self.offer(&menu, menu.lines(None), [x, y, x, y]) else { return self.focus() };
+        // Windows would open one more window for these, and maybe one of its own.
+        if let Some(p) = files.then(|| f.way()).flatten() {
+            match verb.as_str() {
+                "open" | "explore" => {
+                    self.focus();
+                    return f.go_to(&p);
+                }
+                "opennewtab" => return self.add(&Target::Folder(p), false),
+                "opennewwindow" => return drop(spawn(&[Target::Folder(p)], 0, Some(self.face.borrow().st.accent))),
+                _ => {}
+            }
+        }
         let deed = match verb.as_str() {
             "cut" => Deed::Cut,
             "copy" => Deed::Copy,
@@ -2791,6 +2804,7 @@ fn open_window(to: &[Target], on: usize, accent: Option<Color>, at: Option<[i32;
             }
         });
     }
+    smooth_platform::known::KNOWN.store(cfg.files.everywhere(), SeqCst);
     let mut st = State::new(cfg, util::system_look());
     st.accent = accent.unwrap_or(st.accent);
     st.files.paste = can_paste();
@@ -2978,10 +2992,9 @@ fn begin(all: &[Target], on: usize, accent: Option<Color>, at: Option<String>) -
     }
     child
 }
-/// Whether it broke down before it could show anything. Waits for as long as it runs. One that was shown stays longer than this.
+/// Whether it broke down before it could show anything. One that was shown stays longer than this.
 fn broke(mut c: Child) -> bool {
-    let t = Instant::now();
-    c.wait().is_ok_and(|s| !s.success()) && t.elapsed() < Duration::from_secs(8)
+    crate::guard::ended(c.id(), Duration::from_secs(8)) && c.wait().is_ok_and(|s| !s.success())
 }
 /// The same in the window of Windows.
 fn explorer(t: &Target) {
@@ -2992,8 +3005,19 @@ fn explorer(t: &Target) {
     }
 }
 
+/// `--open`: another program opens this folder.
+pub fn handed(args: &[String]) {
+    match core::handed(args.first().map_or(THIS_PC, |a| a)) {
+        Ok(t) => bring(&t, None),
+        // It never comes back to us from there.
+        Err(p) => explorer(&Target::Folder(p)),
+    }
+}
 /// Bring the window forward that shows this already, or open one. Not on the thread of the interface: every window is asked.
 pub fn open(t: &Target, accent: Color) {
+    bring(t, Some(accent));
+}
+fn bring(t: &Target, accent: Option<Color>) {
     let (what, path) = match t {
         Target::ThisPc => (SHOW, THIS_PC),
         Target::Folder(p) => (SHOW, p.as_str()),
@@ -3006,7 +3030,7 @@ pub fn open(t: &Target, accent: Color) {
     let seen = windows().into_iter().filter(|w| unsafe { IsWindowVisible(hwnd(w.0)) }.as_bool());
     if !seen.into_iter().any(|w| ask(w.0, what, path)) {
         // The list loads parts of other programs, and one of those may bring it down.
-        if spawn(std::slice::from_ref(t), 0, Some(accent)).is_some_and(broke) {
+        if spawn(std::slice::from_ref(t), 0, accent).is_some_and(broke) {
             explorer(t);
         }
     }

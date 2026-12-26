@@ -135,7 +135,7 @@ Non sono stati provati: tasto destro, trascinamento, scorciatoie, ridimensioname
 - Con l'opzione accesa, ogni volta che è Smooth ad aprire una cartella: ricerca, dischi, voci dei suoi menu.
 - Anche Win+E e il pulsante di Esplora file sulla barra di Smooth, con l'opzione accesa. Sono i modi più
   comuni di aprire una cartella: senza, quella vecchia si vedrebbe di continuo. Win+E vale solo se Smooth gestisce già il tasto Windows.
-- Una cartella aperta da altri programmi, o dal desktop, va ancora in Esplora file.
+- Una cartella aperta da altri programmi arriva da noi solo con «Anche dagli altri programmi» acceso.
 - Si apre una finestra nuova, ma se quella cartella è già davanti in una finestra di Cartelle, viene portata avanti quella.
 - "Cartelle" compare tra le app di Start, si può cercare e fissare sulla barra.
 - Impostazioni ha una voce "Apri le cartelle con Smooth". Spenta, tutto torna a Esplora file. Durante i lavori
@@ -200,13 +200,13 @@ file dell'utente.
   telefoni): resta invisibile e al suo posto c'è la nostra. «Estrai tutto» estrae subito accanto all'archivio. Restano di Windows: la richiesta di diritti di
   amministratore, Proprietà, e ciò che chiede Esplora file nelle finestre sue.
 - **Chiesto il 26/12/2026:** 1) avanzamento e conferme (sopra, fatto); 2) anteprima grande più bella e animata, al posto del pannello a destra, che
-  non si fa (fatta il 26/12/2026: `crates/shell/src/glance.rs`); 3) cartelle aperte da altri programmi (sotto), da fare; 4) filtri nella ricerca per tipo, data e dimensione (fatti il 26/12/2026: `Sift` in `crates/core/src/files.rs`). Fatto il 26/12/2026: estensioni e file nascosti, peso della selezione,
+  non si fa (fatta il 26/12/2026: `crates/shell/src/glance.rs`); 3) cartelle aperte da altri programmi (sotto, fatto); 4) filtri nella ricerca per tipo, data e dimensione (fatti il 26/12/2026: `Sift` in `crates/core/src/files.rs`). Fatto il 26/12/2026: estensioni e file nascosti, peso della selezione,
   gruppi scelti, seleziona tutto e inverti, pulsanti per zip e foto, schede da duplicare, riaprire, staccare e che scivolano.
 - Fatto il 26/12/2026: lo stesso menu di vetro sul desktop e nelle finestre di Esplora file, con un interruttore nelle impostazioni.
 - Fatto il 26/12/2026: colonna ad albero, Aggiorna, pulsanti del cestino, cartelle e cestino del desktop nella nostra finestra.
-- Apertura al posto di Esplora file in tutto il sistema. L'idea è registrarsi per l'utente come programma che apre le cartelle, così
-  quella vecchia non parte e non lampeggia. Da verificare, insieme ai programmi che chiamano `explorer.exe` per nome. Deve potersi
-  spegnere, e sparire con la disinstallazione.
+- Fatto il 26/12/2026: apertura al posto di Esplora file in tutto il sistema. Smooth si registra per l'utente come programma che apre le cartelle
+  (`install::everywhere`), così quella vecchia non parte e non lampeggia. Si spegne nelle impostazioni, e sparisce quando Smooth si chiude o si
+  disinstalla. Chi chiama `explorer.exe` per nome apre ancora Esplora file: sostituirlo vorrebbe dire far lampeggiare la sua finestra.
 
 ## Lasciato a chi costruisce
 

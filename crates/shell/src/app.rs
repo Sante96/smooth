@@ -1883,6 +1883,7 @@ impl App {
             crate::install::refresh();
             let _ = store::save(&crate::update::memory_file(), &self.memory);
         }
+        self.folders(self.st.cfg.files.everywhere());
         // Whoever has just updated may ask at once what is new. Otherwise there is no hurry, and maybe no network yet.
         self.after(Tick::Update, if news == Some(News::Updated) { 1000 } else { 40_000 });
         // By then the old copy has seen that this one is well.
@@ -2024,6 +2025,7 @@ impl App {
         if (was.files != now.files || now.files.ours && was.general.language != now.general.language) && !self.run.trial {
             let on = now.files.ours;
             util::thread("shortcut", move || drop(crate::install::folders(on, &crate::install::exe())));
+            self.folders(now.files.everywhere());
         }
         if was.bar.pins != now.bar.pins || was.bar.hidden_apps != now.bar.hidden_apps || was.files != now.files {
             self.windows();
@@ -2065,6 +2067,12 @@ impl App {
         }
     }
 
+    /// Folders that other programs open come to us as long as this runs.
+    fn folders(&self, on: bool) {
+        if !self.run.trial && !self.run.hands_off {
+            util::thread("folders", move || drop(crate::install::everywhere(on, &crate::install::exe())));
+        }
+    }
     pub fn quit(&mut self) {
         self.quit = true;
     }
@@ -2077,6 +2085,9 @@ impl App {
         self.screens.clear();
         if !self.run.trial {
             taskbar::give_back(Duration::from_secs(2));
+            if self.st.cfg.files.everywhere() && !self.run.hands_off {
+                let _ = crate::install::everywhere(false, &crate::install::exe());
+            }
         }
     }
 

@@ -40,6 +40,8 @@ const HELP: &str = "smooth [option]
   --restore     bring the Windows taskbar back
   --files [folder | --select file]
                 show a folder in a window of its own
+  --open <folder>
+                the same, or bring the window forward that shows it
   --install     copy to your programs, with a shortcut
   --uninstall   remove that copy
   --version";
@@ -86,6 +88,7 @@ fn main() {
             note_crashes();
             files::run(&args[1..]);
         }
+        "--open" => files::handed(&args[1..]),
         "--desk" => {
             note_crashes();
             desk::run(&args[1..]);

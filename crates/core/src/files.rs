@@ -52,6 +52,14 @@ pub fn targets(args: &[String]) -> (Vec<Target>, usize) {
     (all.clone(), on.min(all.len() - 1))
 }
 
+/// The folder that Windows hands us, if it is one that we can show. Pages of the settings of Windows and such are folders to it too.
+pub fn handed(arg: &str) -> Result<Target, String> {
+    // To whoever takes a command apart, the backslash of a drive belongs to the quote behind it.
+    let p = arg.strip_suffix('"').map_or(arg.into(), |a| format!("{a}\\"));
+    let (low, known) = (p.to_uppercase(), [THIS_PC, GALLERY, NETWORK, LINUX, BIN]);
+    if on_disk(&p) || known.iter().any(|k| low.starts_with(k)) { Ok(Target::Folder(p)) } else { Err(p) }
+}
+
 /// Where a window is to stand: `--at=x,y,width,height`.
 pub fn standing(arg: &str) -> Option<[i32; 4]> {
     let v: Vec<i32> = arg.strip_prefix("--at=")?.split(',').map_while(|n| n.parse().ok()).collect();
@@ -418,6 +426,17 @@ pub fn placed(p: &Prefs, screens: &[[i32; 4]], here: usize) -> [i32; 4] {
 mod tests {
     use super::*;
     use crate::i18n::{set, Tongue};
+    #[test]
+    fn what_windows_hands_us_is_a_folder() {
+        let ok = |a: &str, p: &str| assert_eq!(handed(a), Ok(Target::Folder(p.into())));
+        ok(r"C:\a b", r"C:\a b");
+        ok("E:\"", "E:\\");
+        ok(r"\\server\share", r"\\server\share");
+        ok(BIN, BIN);
+        ok(&format!(r"{THIS_PC}\\\?\usb#phone"), &format!(r"{THIS_PC}\\\?\usb#phone"));
+        let panel = "::{26EE0668-A00A-44D7-9371-BEB064C98683}";
+        assert_eq!(handed(panel), Err(panel.into()));
+    }
     #[test]
     fn a_search_is_sifted() {
         let q = |genre, age, bulk| Sift { genre, age, bulk }.query(Date::new(2026, 3, 4));

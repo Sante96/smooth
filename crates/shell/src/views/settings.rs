@@ -198,6 +198,9 @@ fn rows(l: &mut List, p: Page) {
             l.switch(tr("Start with Windows"), "", st.autostart, Act::Autostart(!st.autostart));
             l.toggle(tr("Replace the taskbar"), tr("The Windows taskbar hides while this runs"), cfg.general.replace_taskbar, |c| c.general.replace_taskbar ^= true);
             l.toggle(tr("Open folders with Smooth"), tr("Win+E and File Explorer on the bar too"), cfg.files.ours, |c| c.files.ours ^= true);
+            if cfg.files.ours {
+                l.toggle(tr("Also from other programs"), tr("While Smooth runs. Those that start File Explorer themselves still get it"), cfg.files.all, |c| c.files.all ^= true);
+            }
             l.toggle(tr("Smooth menu on the right button"), tr("On the desktop and in File Explorer"), cfg.files.menu, |c| c.files.menu ^= true);
             l.toggle(tr("Step aside for games"), tr("Hides everything while a game is full screen; only the Windows key still works"), cfg.games.step_aside, |c| c.games.step_aside ^= true);
         }

@@ -124,6 +124,11 @@ pub fn reg_delete_tree(root: HKEY, path: &str) {
         let _ = RegDeleteTreeW(root, &HSTRING::from(path));
     }
 }
+/// Tell everybody that kinds of files, or folders, are opened by something else now.
+pub fn kinds_changed() {
+    use windows::Win32::UI::Shell::{SHChangeNotify, SHCNE_ASSOCCHANGED, SHCNF_IDLIST};
+    unsafe { SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, None, None) };
+}
 /// The old eight-letter form of a path, which has no spaces; the path itself where there is none.
 pub fn short_path(p: &std::path::Path) -> String {
     let mut b = [0u16; 1024];

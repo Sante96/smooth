@@ -1,5 +1,6 @@
 //! The file list of Windows, inside a window of ours. Only Windows touches the files.
 use crate::carry;
+use crate::known::{self, Listed};
 use crate::marks::Said;
 use crate::menus::Native;
 use crate::slide::{paper, Shot, Slide, Still, Way};
@@ -12,7 +13,7 @@ use std::cell::{Cell, RefCell};
 use std::ffi::c_void;
 use std::path::Path;
 use std::rc::{Rc, Weak};
-use std::sync::atomic::{AtomicI32, Ordering::Acquire};
+use std::sync::atomic::{AtomicI32, Ordering::Acquire, Ordering::Relaxed};
 use std::time::{Duration, Instant};
 use windows::core::*;
 use windows::Win32::Foundation::*;
@@ -25,7 +26,7 @@ use windows::Win32::System::DataExchange::{IsClipboardFormatAvailable, RegisterC
 use windows::Win32::System::Environment::ExpandEnvironmentStringsW;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Ole::{IOleWindow, OleFlushClipboard, OleGetClipboard};
-use windows::Win32::System::SystemServices::SFGAO_FOLDER;
+use windows::Win32::System::SystemServices::{SFGAO_FLAGS, SFGAO_FOLDER, SFGAO_LINK, SFGAO_STREAM};
 use windows::Win32::System::Variant::{VARIANT, VT_UI8};
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
@@ -138,6 +139,7 @@ struct Shared {
     link: RefCell<Option<(IConnectionPoint, u32)>>,
     /// What is heard about the folders above this one.
     watch: Cell<u32>,
+    known: Listed,
 }
 
 fn name(i: &IShellItem, how: SIGDN) -> String {
@@ -449,6 +451,31 @@ impl Shared {
     fn searching(&self) -> bool {
         self.finding.borrow().is_some()
     }
+    /// The one folder that is selected, or that a link leads to.
+    fn way(&self) -> Option<IShellItem> {
+        unsafe {
+            let all = self.view::<IFolderView2>()?.GetSelection(false).ok()?;
+            let i = (all.GetCount().ok()? == 1).then(|| all.GetItemAt(0).ok())??;
+            let is = i.GetAttributes(SFGAO_FLAGS(SFGAO_FOLDER.0 | SFGAO_STREAM.0 | SFGAO_LINK.0)).ok()?;
+            let folder = is.contains(SFGAO_FOLDER) && !is.contains(SFGAO_STREAM);
+            if folder && !self.searching() {
+                // What lies in the bin has to be put back first.
+                let here = self.here.borrow().as_ref().map(path);
+                here.is_none_or(|h| !h.eq_ignore_ascii_case(BIN)).then_some(i)
+            } else if folder {
+                parse(&carry::real_folder(&i)?)
+            } else {
+                let to = is.contains(SFGAO_LINK).then(|| i.BindToHandler::<_, IShellItem>(None, &BHID_LinkTargetItem).ok())??;
+                parse(&carry::real_folder(&to)?)
+            }
+        }
+    }
+    /// Go into it. Where folders of other programs come to us, the list would have it opened as if it were one of those, in one
+    /// more window.
+    fn step_in(&self) -> bool {
+        let to = known::KNOWN.load(Relaxed).then(|| self.way()).flatten();
+        to.map(|i| self.open(i, None)).is_some()
+    }
     /// The search that these are the results of.
     fn finds(&self, i: &IShellItem) -> Option<Rc<Search>> {
         let all = self.searches.borrow().clone();
@@ -557,8 +584,17 @@ impl Shared {
         if let Some(p) = pick {
             self.select(&p);
         }
+        self.stand();
         let stayed = found.zip(was).is_some_and(|(s, w)| same(&s.base, &w));
         self.say(if stayed { News::Changed } else { News::Moved });
+    }
+    /// Only a list that is seen is in the list of Windows: whoever finds it there counts on that.
+    fn stand(&self) {
+        let here = self.here.borrow().clone().filter(|_| !self.hidden.get() && !self.searching());
+        match self.window().zip(here) {
+            Some((h, i)) => self.known.at(&self.eb, id(unsafe { GetAncestor(h, GA_ROOT) }), &i),
+            None => self.known.gone(),
+        }
     }
     fn failed(&self, i: IShellItem) {
         // Without a view `open` is still trying. And a folder that was opened in the list itself leaves things as they are.
@@ -865,6 +901,7 @@ impl Folder {
                 busy: Default::default(),
                 link: Default::default(),
                 watch: Default::default(),
+                known: Default::default(),
             };
             // From here on, leaving takes everything apart.
             let mut f = Folder { s: Rc::new(s), events: 0 };
@@ -949,6 +986,10 @@ impl Folder {
         v.reverse();
         v
     }
+    /// The one folder that is selected, or that a link leads to.
+    pub fn way(&self) -> Option<String> {
+        self.s.way().map(|i| path(&i))
+    }
     /// The first of what is selected: its name, and what Windows can find it by.
     pub fn chosen(&self) -> Option<(String, String)> {
         self.s.chosen().map(|i| (name(&i, SIGDN_NORMALDISPLAY), path(&i)))
@@ -978,6 +1019,9 @@ impl Folder {
     }
     /// Open what is selected, as with the Enter key.
     pub fn enter(&self) {
+        if self.s.step_in() {
+            return;
+        }
         if let Some(v) = self.s.view::<IFolderView2>() {
             let _ = unsafe { v.InvokeVerbOnSelection(PCSTR::null()) };
         }
@@ -1160,6 +1204,7 @@ impl Folder {
         if self.s.hidden.replace(!on) != on {
             return;
         }
+        self.s.stand();
         if let Some(h) = self.s.window() {
             let flags = SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE;
             unsafe {
@@ -1253,6 +1298,7 @@ impl Folder {
 }
 impl Drop for Folder {
     fn drop(&mut self) {
+        self.s.known.gone();
         self.s.unlink();
         self.s.deafen();
         unsafe {
@@ -1526,12 +1572,18 @@ impl IDispatch_Impl for Changes_Impl {
     fn GetIDsOfNames(&self, _: *const GUID, _: *const PCWSTR, _: u32, _: u32, _: *mut i32) -> Result<()> {
         Err(E_NOTIMPL.into())
     }
-    fn Invoke(&self, id: i32, _: *const GUID, _: u32, _: DISPATCH_FLAGS, _: *const DISPPARAMS, _: *mut VARIANT, _: *mut EXCEPINFO, _: *mut u32) -> Result<()> {
+    fn Invoke(&self, id: i32, _: *const GUID, _: u32, _: DISPATCH_FLAGS, _: *const DISPPARAMS, out: *mut VARIANT, _: *mut EXCEPINFO, _: *mut u32) -> Result<()> {
         if let (DISPID_VIEWMODECHANGED | DISPID_ICONSIZECHANGED, Some(s)) = (id as u32, self.0.upgrade()) {
             // A new list has not been told yet how to look.
             if let (false, Move::Still, Some(l)) = (s.dressing.get(), s.step.get(), s.look()) {
                 s.say(News::Look(l));
             }
+        }
+        // With Ctrl one asks for another window.
+        let here = id as u32 == DISPID_DEFAULTVERBINVOKED && unsafe { GetKeyState(VK_CONTROL.0 as i32) } >= 0;
+        if here && !out.is_null() && self.0.upgrade().is_some_and(|s| s.step_in()) {
+            // It is done.
+            unsafe { out.write(false.into()) };
         }
         if let (DISPID_SORTDONE, Some(s)) = (id as u32, self.0.upgrade()) {
             let _ = unsafe { PostMessageW(Some(s.ears.get()), LINED, WPARAM(0), LPARAM(0)) };
@@ -2109,6 +2161,49 @@ mod tests {
         for no in [r"C:\nobody\has\this", "https://example.com", "nobody has this"] {
             assert!(way_to(no).is_err_and(|e| !e.is_empty()), "{no}");
         }
+    }
+    /// As a browser does it that shows what was downloaded.
+    #[test]
+    #[ignore = "needs a desktop"]
+    fn another_program_shows_a_file_in_it() {
+        let (host, temp) = (Host::new(), Temp::new("known"));
+        for f in ["one.txt", "two.txt"] {
+            std::fs::write(temp.0.join(f), "1").unwrap();
+        }
+        std::fs::create_dir_all(temp.0.join("in/deep")).unwrap();
+        crate::apps::write_link(&temp.0.join("in/way.lnk"), &text(&temp.0.join("in").join("deep")), "", "", None).unwrap();
+        known::KNOWN.store(true, Relaxed);
+        let f = Folder::new(host.0, [0, 0, 800, 500], false, |_| ()).unwrap();
+        f.go_to(&text(&temp.0));
+        until("opens", || at(&f) == text(&temp.0) && f.whole() && f.counts().0 == 3);
+        let (p, done) = (temp.0.clone(), std::sync::Arc::new(std::sync::Mutex::new(None)));
+        let end = done.clone();
+        std::thread::spawn(move || unsafe {
+            OleInitialize(None).unwrap();
+            let (dir, file) = (parse(&p).unwrap(), parse(&p.join("two.txt")).unwrap());
+            let (dir, file) = (SHGetIDListFromObject(&dir).unwrap(), SHGetIDListFromObject(&file).unwrap());
+            let r = SHOpenFolderAndSelectItems(dir, Some(&[file as *const _]), 0);
+            end.lock().unwrap().replace(r);
+        });
+        until("is shown", || done.lock().unwrap().is_some());
+        done.lock().unwrap().take().unwrap().unwrap();
+        until("is selected", || f.counts().1 == 1);
+        // As a tab that is not seen it cannot be found.
+        let there = || unsafe { CoCreateInstance::<_, IShellWindows>(&ShellWindows, None, CLSCTX_ALL).unwrap().Count().unwrap() };
+        let n = there();
+        f.show(false);
+        assert_eq!(there(), n - 1);
+        f.show(true);
+        assert_eq!(there(), n);
+        // Folders and links to them open here, although Windows has been told that they are opened elsewhere.
+        for (what, to) in [("in", "in"), ("in/way.lnk", "in/deep")] {
+            let (what, to) = (text(&temp.0.join(what)).replace('/', "\\"), text(&temp.0.join(to)).replace('/', "\\"));
+            f.go(&Target::Select(what));
+            until("selects it", || f.s.step_in());
+            until("goes in", || at(&f) == to);
+        }
+        drop(f);
+        assert_eq!(there(), n - 1);
     }
     #[test]
     #[ignore = "needs a desktop"]

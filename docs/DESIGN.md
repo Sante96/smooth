@@ -202,7 +202,14 @@ The live picture is moved, not registered again, or it would blink with every st
 With *Open folders with Smooth*, folders open in a window of ours (`shell/files.rs`) instead of Explorer's. The list in it is the one of
 Windows (`IExplorerBrowser`, `platform/folder.rs`), and only Windows touches the files: copying, deleting, undoing and questions are all its
 own. Ours is what lies around it. What lies between Smooth and Explorer goes through `files::open`: Win+E, the button on the bar, search, “Show in
-folder”. What other programs open stays with Explorer. If our window breaks down while it starts, `open` shows the folder in Explorer.
+folder”. If our window breaks down while it starts, `open` shows the folder in Explorer.
+
+With *Also from other programs*, folders that anybody opens come to us (`install::everywhere`). While Smooth runs, the commands `open` and `explore` of
+`Folder` in the user's part of the registry are `smooth --open "%1"`. When Smooth quits or is removed they are deleted, and commands that somebody else has put
+there are never touched. Explorer started by its name never asks for them: it stays what it is for programs that do that, and `--open` can hand it what is no
+folder of files, such as the Control Panel, without going round in circles. “Show in folder” asks Windows, which opens the folder and then looks for its
+window among those in `IShellWindows` for up to 20 seconds. So the list that is in front is in there too (`platform/known.rs`), and Windows selects the file in it.
+The list itself would also open a folder with the new command, in one more window. `step_in` in `platform/folder.rs` goes there instead.
 
 Every window is a process, `smooth --files <folder>`. A copy that was begun there does not depend on the bar, nor on another window. When the window
 closes, the process hides and stays until everything it began is done, and at least ten seconds, because Windows does not say when it starts something.

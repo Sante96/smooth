@@ -14,6 +14,7 @@ mod find;
 pub mod folder;
 pub mod glance;
 pub mod image;
+pub mod known;
 pub mod keys;
 mod marks;
 pub mod media;
