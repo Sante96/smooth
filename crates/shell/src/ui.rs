@@ -47,7 +47,6 @@ pub mod g {
     pub const LEAVE: char = '\u{E8BB}';
     pub const TILES: char = '\u{F0E2}';
     pub const LIST: char = '\u{E8FD}';
-    pub const EXPLORER: char = '\u{EC50}';
     pub const DESKTOP: char = '\u{E8FC}';
     pub const MUSIC: char = '\u{E8D6}';
     pub const VIDEO: char = '\u{E714}';

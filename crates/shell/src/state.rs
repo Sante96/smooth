@@ -238,8 +238,6 @@ pub enum FilesAct {
     /// Something with the files.
     Do(Deed),
     Menu(FilesMenu),
-    /// The same folder in the window of Windows.
-    Explorer,
     Min,
     Max,
     Close,
@@ -249,6 +247,7 @@ pub enum FilesAct {
 pub enum FilesMenu {
     New,
     Sort,
+    View,
 }
 
 /// What that window shows around the list. Fixed drives are in `stats.disks`.

@@ -31,7 +31,7 @@ pub struct Stage {
     /// What there is to say about the thing under the pointer. It may stick out of the list.
     tip: Layer,
     tipped: bool,
-    /// It opens upwards from a button.
+    /// It hangs from a button.
     menu: Layer,
     _target: DesktopWindowTarget,
 }

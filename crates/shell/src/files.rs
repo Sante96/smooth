@@ -182,13 +182,13 @@ impl Face {
             self.tip(Some((&t, [r.x, r.y - 6.0, r.bottom() + 6.0])));
         }
     }
-    /// Open a menu above this button, or light another line of it.
+    /// Open a menu below this button, or light another line of it.
     fn menu(&mut self, what: FilesMenu, by: Option<Rect>, hot: Option<usize>) {
         let all = view::lines(&self.st.files, what);
         let at = match (by, &self.menu) {
             (Some(b), _) => {
                 let (w, h) = view::menu_size(&self.gfx.shared, &all);
-                rect(b.x.min(self.size.0 - w - 8.0).max(8.0), (b.y - h - 6.0).max(8.0), w, h)
+                rect(b.x.min(self.size.0 - w - 8.0).max(8.0), (b.bottom() + 6.0).min(self.size.1 - h - 8.0).max(8.0), w, h)
             }
             (None, Some(m)) => m.1,
             _ => return,
@@ -574,10 +574,6 @@ impl Win {
                 // Before, or the name that is being typed would lose the keyboard.
                 self.focus();
                 return f.act(d);
-            }
-            FilesAct::Explorer => {
-                let p = self.here();
-                util::thread("explorer", move || explorer(&Target::Folder(p)));
             }
             FilesAct::Min | FilesAct::Max | FilesAct::Close => {}
         }

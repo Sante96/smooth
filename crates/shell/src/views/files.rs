@@ -8,7 +8,7 @@ use smooth_core::i18n::tr;
 use smooth_core::{rect, Rect};
 
 /// How high the part is by which the window can be taken, where nothing can be clicked.
-pub const HEAD: f32 = 56.0;
+pub const HEAD: f32 = 50.0;
 const ROUND: f32 = 14.0;
 /// Between two pieces of the path.
 const GAP: f32 = 16.0;
@@ -59,48 +59,53 @@ pub fn draw(ui: &mut Ui) {
         let s = ui.spot(r, label, 9.0, Act::Files(FilesAct::Look(look)));
         (s.role, s.tip) = (Role::Radio(on), Some(format!("{label}\n{}", tr("Ctrl and the wheel change the view"))));
     }
-    // From the right, with words where there is room for them.
-    let mut end = foot.right() - 80.0;
-    let words = foot.w >= 860.0;
-    let real = on_disk(&f.here);
-    let tools = [
-        (true, g::EXPLORER, tr("Open in File Explorer"), "", FilesAct::Explorer),
-        (true, g::SORT, tr("Sort"), "", FilesAct::Menu(FilesMenu::Sort)),
-        (real && f.paste, g::PASTE, tr("Paste"), "Ctrl+V", FilesAct::Do(Deed::Paste)),
-        (real, g::ADD, tr("New"), "", FilesAct::Menu(FilesMenu::New)),
-    ];
-    for (_, glyph, label, keys, act) in tools.into_iter().filter(|t| t.0) {
-        // Nobody needs this one often, so it is the first to lose its name.
-        let words = words && act != FilesAct::Explorer;
-        let w = if words { ui.p.measure(label, 12.0, 400).ceil() + 38.0 } else { 32.0 };
-        end -= w;
-        let r = rect(end, foot.y + 1.0, w, 28.0);
-        ui.p.icon(glyph, if words { rect(r.x + 8.0, r.y, 16.0, r.h) } else { r }, 13.0, c.dim);
-        if words {
-            ui.text(label, rect(r.x + 29.0, r.y, w - 34.0, r.h), 12.0, 400, c.dim);
-        }
-        tool(ui, r, label, keys, act, !words);
-        end -= 2.0;
-    }
-    if f.selected > 0 {
-        let all =
-            [(g::COPY, tr("Copy"), "Ctrl+C", Deed::Copy), (g::CUT, tr("Cut"), "Ctrl+X", Deed::Cut), (g::RENAME, tr("Rename"), "F2", Deed::Rename), (g::DELETE, tr("Delete"), "Del", Deed::Delete)];
-        let mut pill = rect(end - 10.0 - 34.0 * all.len() as f32, foot.y + 1.0, 34.0 * all.len() as f32, 28.0);
-        end = pill.x - 2.0;
-        ui.p.fill(pill, 9.0, c.accent.alpha(0.16));
-        for (glyph, label, keys, d) in all {
-            let r = pill.cut_left(34.0);
-            ui.p.icon(glyph, r, 13.0, if d == Deed::Delete { c.bad } else { c.text });
-            tool(ui, r, label, keys, FilesAct::Do(d), true);
-        }
-    }
-    ui.text(&status(f.count, f.selected), rect(foot.x, foot.y, (end - foot.x - 6.0).max(0.0), foot.h), 12.0, 400, c.dim);
+    ui.text(&status(f.count, f.selected), rect(foot.x, foot.y, (foot.w - 88.0).max(0.0), foot.h), 12.0, 400, c.dim);
+    tools(ui, p.tools);
 }
-fn tool(ui: &mut Ui, r: Rect, label: &str, keys: &str, act: FilesAct, tip: bool) {
-    ui.spot(r, label, 9.0, Act::Files(act)).tip = match keys {
-        "" => tip.then(|| label.into()),
-        _ => Some(format!("{label}\n{keys}")),
+
+/// New things, what can be done with the selected ones, and how all of them are seen: the row that File Explorer has too.
+fn tools(ui: &mut Ui, row: Rect) {
+    let (f, c) = (&ui.st.files, ui.c);
+    let (real, some) = (on_disk(&f.here), f.selected > 0);
+    // Words only where there is room for them.
+    let words = row.w >= 700.0;
+    let mut x = row.x;
+    let menu = |ui: &mut Ui, x: &mut f32, glyph, label: &str, on: bool, m| {
+        let w = if words { ui.p.measure(label, 13.0, 400).ceil() + 58.0 } else { 52.0 };
+        let r = rect(*x, row.y, w, row.h);
+        *x += w + 2.0;
+        ui.p.icon(glyph, rect(r.x + 9.0, r.y, 18.0, r.h), 15.0, if on { c.accent } else { c.faint });
+        if words {
+            ui.text(label, rect(r.x + 33.0, r.y, w - 54.0, r.h), 13.0, 400, if on { c.text } else { c.faint });
+        }
+        ui.p.icon(g::DOWN, rect(r.right() - 21.0, r.y, 12.0, r.h), 8.0, if on { c.dim } else { c.faint });
+        if on {
+            ui.spot(r, label, 10.0, Act::Files(FilesAct::Menu(m))).tip = (!words).then(|| label.into());
+        }
     };
+    let line = |ui: &Ui, x: &mut f32| {
+        ui.p.fill(rect(*x + 5.0, row.y + 8.0, 1.0, row.h - 16.0), 0.0, c.line);
+        *x += 11.0;
+    };
+    menu(ui, &mut x, g::ADD, tr("New"), real, FilesMenu::New);
+    line(ui, &mut x);
+    for (glyph, label, keys, on, d) in [
+        (g::CUT, tr("Cut"), "Ctrl+X", some, Deed::Cut),
+        (g::COPY, tr("Copy"), "Ctrl+C", some, Deed::Copy),
+        (g::PASTE, tr("Paste"), "Ctrl+V", real && f.paste, Deed::Paste),
+        (g::RENAME, tr("Rename"), "F2", some, Deed::Rename),
+        (g::DELETE, tr("Delete"), "Del", some, Deed::Delete),
+    ] {
+        let r = rect(x, row.y, 38.0, row.h);
+        x += 40.0;
+        ui.p.icon(glyph, r, 15.0, if on { c.text } else { c.faint });
+        if on {
+            ui.spot(r, label, 10.0, Act::Files(FilesAct::Do(d))).tip = Some(format!("{label}\n{keys}"));
+        }
+    }
+    line(ui, &mut x);
+    menu(ui, &mut x, g::SORT, tr("Sort"), true, FilesMenu::Sort);
+    menu(ui, &mut x, g::TILES, tr("View"), true, FilesMenu::View);
 }
 
 /// A line of a menu: a sign, what it says, and what it does. `None` is a gap.
@@ -110,6 +115,18 @@ const SPACE: f32 = 9.0;
 pub fn lines(f: &FilesView, m: FilesMenu) -> Vec<Line> {
     match m {
         FilesMenu::New => vec![Some((g::FOLDER, tr("Folder"), FilesAct::Do(Deed::NewFolder))), Some((g::FILE, tr("Text document"), FilesAct::Do(Deed::NewText)))],
+        FilesMenu::View => [
+            (tr("Very large icons"), Look::Icons(256)),
+            (tr("Large icons"), Look::Icons(96)),
+            (tr("Medium icons"), Look::Icons(48)),
+            (tr("Small icons"), Look::Small),
+            (tr("List"), Look::List),
+            (tr("Details"), Look::Details),
+            (tr("Tiles"), Look::Tiles),
+            (tr("Content"), Look::Content),
+        ]
+        .map(|(label, l)| Some((if f.look == l { g::CHECK } else { ' ' }, label, FilesAct::Look(l))))
+        .into(),
         FilesMenu::Sort => {
             let down = f.order.is_some_and(|o| o.down);
             let mark = |on| if on { g::CHECK } else { ' ' };
@@ -311,7 +328,7 @@ mod tests {
             count(|a| matches!(a, FilesAct::Up)),
             count(|a| matches!(a, FilesAct::Look(Look::Details))),
             count(|a| matches!(a, FilesAct::Look(Look::Icons(_)))),
-            count(|a| matches!(a, FilesAct::Explorer)),
+            count(|a| matches!(a, FilesAct::Menu(FilesMenu::View))),
             count(|a| matches!(a, FilesAct::Menu(FilesMenu::New))),
             count(|a| matches!(a, FilesAct::Menu(FilesMenu::Sort))),
             count(|a| matches!(a, FilesAct::Do(Deed::Paste))),

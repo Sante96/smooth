@@ -33,6 +33,8 @@ pub fn target(args: &[String]) -> Target {
 pub const LIST_ROUND: f32 = 7.0;
 
 pub struct Parts {
+    /// The row of commands.
+    pub tools: Rect,
     pub side: Option<Rect>,
     pub card: Rect,
     pub list: Rect,
@@ -40,13 +42,15 @@ pub struct Parts {
 
 /// Where things are in a window of this size.
 pub fn parts(w: f32, h: f32) -> Parts {
-    let side = (w >= 720.0).then(|| rect(12.0, 56.0, 214.0, (h - 68.0).max(0.0)));
+    let tools = rect(12.0, 52.0, (w - 24.0).max(0.0), 34.0);
+    let top = tools.bottom() + 8.0;
+    let side = (w >= 720.0).then(|| rect(12.0, top, 214.0, (h - top - 12.0).max(0.0)));
     let x = if side.is_some() { 238.0 } else { 12.0 };
     // Below the card is the line that counts.
-    let card = rect(x, 56.0, (w - x - 12.0).max(0.0), (h - 94.0).max(0.0));
+    let card = rect(x, top, (w - x - 12.0).max(0.0), (h - top - 38.0).max(0.0));
     // Files leave it at the edge of the card, not before.
     let list = rect(card.x + 8.0, card.y, (card.w - 16.0).max(0.0), card.h);
-    Parts { side, card, list }
+    Parts { tools, side, card, list }
 }
 
 /// The first piece of a path that is shown: as many from the end as there is room for, and always the last.
@@ -206,9 +210,10 @@ mod tests {
     #[test]
     fn the_parts_of_the_window() {
         let p = parts(1180.0, 740.0);
-        assert_eq!(p.side, Some(rect(12.0, 56.0, 214.0, 672.0)));
-        assert_eq!(p.card, rect(238.0, 56.0, 930.0, 646.0));
-        assert_eq!(p.list, rect(246.0, 56.0, 914.0, 646.0));
+        assert_eq!(p.tools, rect(12.0, 52.0, 1156.0, 34.0));
+        assert_eq!(p.side, Some(rect(12.0, 94.0, 214.0, 634.0)));
+        assert_eq!(p.card, rect(238.0, 94.0, 930.0, 608.0));
+        assert_eq!(p.list, rect(246.0, 94.0, 914.0, 608.0));
         let small = parts(640.0, 420.0); // under 720 the column hides
         assert_eq!((small.side, small.card.x), (None, 12.0));
         let none = parts(0.0, 0.0);
