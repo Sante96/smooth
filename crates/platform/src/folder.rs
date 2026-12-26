@@ -6,7 +6,7 @@ use crate::slide::{paper, Shot, Slide, Still, Way};
 use crate::util::{hwnd, id, take};
 use crate::wheel::Beat;
 use smooth_core::color::{rgb, Color};
-use smooth_core::files::{extra, on_disk, typed, unused, By, Deed, Extra, Group, Look, Order, Target, BIN};
+use smooth_core::files::{Asked, extra, on_disk, typed, unused, By, Deed, Extra, Group, Look, Order, Target, BIN};
 use smooth_core::i18n::tr;
 use std::cell::{Cell, RefCell};
 use std::ffi::c_void;
@@ -79,7 +79,7 @@ pub struct Folder {
 struct Search {
     all: IShellItem,
     base: IShellItem,
-    words: String,
+    what: Asked,
 }
 type Looks = dyn Fn(&str) -> (Look, Option<Order>, Group);
 /// Windows calls back in the middle of our calls, so nothing here stays borrowed during one.
@@ -899,20 +899,20 @@ impl Folder {
     pub fn go_to(&self, path: &str) {
         self.go(&Target::Folder(path.into()));
     }
-    /// Show what fits these words, here and in the folders below. From there, back and up lead here again, and back from further on
+    /// Show what fits this, here and in the folders below. From there, back and up lead here again, and back from further on
     /// leads there.
-    pub fn find(&self, words: &str) -> Result<()> {
+    pub fn find(&self, what: &Asked) -> Result<()> {
         let Some(here) = self.s.here.borrow().clone() else { return Ok(()) };
-        let all = crate::find::results(&here, words)?;
-        let s = Rc::new(Search { all: all.clone(), base: here, words: words.into() });
+        let all = crate::find::results(&here, what)?;
+        let s = Rc::new(Search { all: all.clone(), base: here, what: what.clone() });
         self.s.searches.borrow_mut().push(s.clone());
         self.s.finding.replace(Some(s));
         self.s.open(all, None);
         Ok(())
     }
-    /// The words whose results are shown, or about to be.
-    pub fn finding(&self) -> Option<String> {
-        self.s.finding.borrow().as_ref().map(|s| s.words.clone())
+    /// What was asked for, if its results are shown or about to be.
+    pub fn finding(&self) -> Option<Asked> {
+        self.s.finding.borrow().as_ref().map(|s| s.what.clone())
     }
     pub fn found_enough(&self) {
         self.s.found_enough();
@@ -2133,28 +2133,64 @@ mod tests {
             until("opens", || at(&f) == text(p) && f.whole());
         }
         said.borrow_mut().clear();
+        let words = |w: &str| Asked { words: w.into(), ..Default::default() };
         // As fast as one types.
         for w in ["z", "ze", "zebra"] {
-            f.find(w).unwrap();
+            f.find(&words(w)).unwrap();
         }
         until("finds both", || f.counts().0 == 2 && f.whole() && f.s.aim.borrow().is_none());
-        assert_eq!((f.finding(), at(&f), f.look()), (Some("zebra".into()), text(&a), Some(Look::Details)));
+        assert_eq!((f.finding(), at(&f), f.look()), (Some(words("zebra")), text(&a), Some(Look::Details)));
         f.sort(Order { by: By::Size, down: true });
         f.act(Deed::NewFolder);
         f.act(Deed::Paste);
-        f.find("nobody-has-this").unwrap();
+        f.find(&words("nobody-has-this")).unwrap();
         until("finds nothing", || f.empty());
         assert!(said.borrow().is_empty(), "{:?}", said.borrow());
         f.up();
         until("is where it was", || f.finding().is_none() && at(&f) == text(&a) && f.counts().0 == 3);
 
         // From the results into a folder, and all the way back.
-        for (words, n) in [("*.txt", 3), ("ebra tw", 1), ("size:>1mb", 0)] {
-            f.find(words).unwrap();
-            until(words, || f.whole() && f.counts().0 == n && f.s.aim.borrow().is_none());
+        for (w, n) in [("*.txt", 3), ("ebra tw", 1), ("size:>1mb", 0)] {
+            f.find(&words(w)).unwrap();
+            until(w, || f.whole() && f.counts().0 == n && f.s.aim.borrow().is_none());
+        }
+        // With and without words: the kind, the day and the size.
+        std::fs::write(b.join("big.zip"), vec![1; 2 << 20]).unwrap();
+        std::fs::write(b.join("zebra.jpg"), "1").unwrap();
+        let aged = |n: &str, secs| std::fs::File::create(b.join(n)).unwrap().set_modified(std::time::SystemTime::now() - Duration::from_secs(secs)).unwrap();
+        aged("old.mp3", 800 * 86400);
+        // Midnight is the one of this place.
+        let day = crate::util::local_now().rem_euclid(86400) as u64;
+        aged("early.avi", day.saturating_sub(600));
+        aged("late.avi", day + 600);
+        use smooth_core::files::{Age, Bulk, Genre, Sift};
+        let none = Sift::default();
+        for (w, sift, n) in [
+            ("", Sift { genre: Some(Genre::Archive), ..none }, 1),
+            ("zebra", Sift { genre: Some(Genre::Picture), ..none }, 1),
+            ("zebra", Sift { genre: Some(Genre::Document), ..none }, 2),
+            ("", Sift { genre: Some(Genre::Folder), ..none }, 1),
+            ("", Sift { genre: Some(Genre::Music), age: Some(Age::Older), bulk: None }, 1),
+            ("", Sift { age: Some(Age::Month), genre: Some(Genre::Music), bulk: None }, 0),
+            ("", Sift { age: Some(Age::Older), ..none }, 1),
+            ("", Sift { age: Some(Age::Today), genre: Some(Genre::Picture), bulk: None }, 1),
+            ("", Sift { age: Some(Age::Today), genre: Some(Genre::Video), bulk: None }, 1),
+            ("", Sift { age: Some(Age::Week), genre: Some(Genre::Video), bulk: None }, 2),
+            ("", Sift { bulk: Some(Bulk::Medium), ..none }, 1),
+            ("", Sift { bulk: Some(Bulk::Small), ..none }, 7),
+        ] {
+            f.find(&Asked { words: w.into(), sift }).unwrap();
+            let t = Instant::now();
+            while !(f.whole() && f.counts().0 == n && f.s.aim.borrow().is_none()) {
+                assert!(t.elapsed() < Duration::from_secs(5), "{w} {sift:?}: {} instead of {n}", f.counts().0);
+                pump();
+            }
+        }
+        for n in ["big.zip", "zebra.jpg", "old.mp3", "early.avi", "late.avi"] {
+            std::fs::remove_file(b.join(n)).unwrap();
         }
         // Not the files in it.
-        f.find("stall").unwrap();
+        f.find(&words("stall")).unwrap();
         until("finds the folder", || f.whole() && f.counts().0 == 1 && f.s.aim.borrow().is_none());
         // As a double click does it.
         let _ = unsafe { f.s.eb.BrowseToObject(&f.s.view::<IFolderView2>().unwrap().GetItem::<IShellItem>(0).unwrap(), SBSP_ABSOLUTE) };

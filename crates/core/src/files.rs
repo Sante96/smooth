@@ -1,5 +1,6 @@
 //! What a window for folders shows, and where.
 
+use crate::date::Date;
 use crate::i18n::plural;
 use crate::{rect, Rect};
 use serde::{Deserialize, Serialize};
@@ -71,6 +72,97 @@ pub fn by_name(words: &str) -> Option<String> {
     // `~` compares with `*` and `?`, `~~` looks for it anywhere.
     let one = |w: &str| format!("System.FileName:{}\"{w}\"", if w.contains(['*', '?']) { "~" } else { "~~" });
     Some(words.split_whitespace().map(one).collect::<Vec<_>>().join(" "))
+}
+
+/// What a search is asked for: words, and what else has to be true of a file.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Asked {
+    pub words: String,
+    pub sift: Sift,
+}
+impl Asked {
+    pub fn nothing(&self) -> bool {
+        self.words.is_empty() && self.sift == Sift::default()
+    }
+}
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Sift {
+    pub genre: Option<Genre>,
+    pub age: Option<Age>,
+    pub bulk: Option<Bulk>,
+}
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Genre {
+    Folder,
+    Document,
+    Picture,
+    Music,
+    Video,
+    Archive,
+    Program,
+}
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Age {
+    Today,
+    Week,
+    Month,
+    Year,
+    Older,
+}
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Bulk {
+    Small,
+    Medium,
+    Large,
+    Huge,
+}
+impl Sift {
+    /// The same in the words of Windows, those that are the same in all languages.
+    pub fn query(&self, today: Date) -> String {
+        const KIND: &str = "System.Kind:=System.Kind#";
+        // To its kinds an archive would be a folder too.
+        const FOLDER: &str = "System.ItemType:=\"Directory\"";
+        const ARCHIVES: [&str; 11] = ["zip", "rar", "7z", "tar", "gz", "tgz", "xz", "bz2", "zst", "cab", "iso"];
+        let mut all = vec![];
+        all.extend(self.genre.map(|g| match g {
+            Genre::Folder => FOLDER.into(),
+            Genre::Document => format!("{KIND}Document"),
+            Genre::Picture => format!("{KIND}Picture"),
+            Genre::Music => format!("{KIND}Music"),
+            Genre::Video => format!("{KIND}Video"),
+            Genre::Program => format!("{KIND}Program"),
+            Genre::Archive => format!("({})", ARCHIVES.map(|e| format!("System.FileExtension:=\".{e}\"")).join(" OR ")),
+        }));
+        // Without the time it would be read in the way of the country.
+        let day = |d: Date| format!("{:04}-{:02}-{:02}T00:00:00", d.y, d.m, d.d);
+        all.extend(self.age.map(|a| {
+            let year = Date::new(today.y, 1, 1);
+            let from = match a {
+                Age::Today => today,
+                // With this one.
+                Age::Week => today.add(-6),
+                Age::Month => today.add(-29),
+                Age::Year => year,
+                Age::Older => return format!("System.DateModified:<{}", day(year)),
+            };
+            format!("System.DateModified:>={}", day(from))
+        }));
+        const MB: u64 = 1 << 20;
+        let (from, to) = match self.bulk {
+            None => (None, None),
+            Some(Bulk::Small) => (None, Some(MB)),
+            Some(Bulk::Medium) => (Some(MB), Some(100 * MB)),
+            Some(Bulk::Large) => (Some(100 * MB), Some(1024 * MB)),
+            Some(Bulk::Huge) => (Some(1024 * MB), None),
+        };
+        all.extend(from.map(|n| format!("System.Size:>={n}")));
+        all.extend(to.map(|n| format!("System.Size:<{n}")));
+        if self.bulk.is_some() && self.genre.is_none() {
+            // They have no size, which would be less than any.
+            all.push(format!("NOT {FOLDER}"));
+        }
+        all.join(" ")
+    }
 }
 
 /// The corners of the list are less round than those of its card, since it starts further in.
@@ -326,6 +418,15 @@ pub fn placed(p: &Prefs, screens: &[[i32; 4]], here: usize) -> [i32; 4] {
 mod tests {
     use super::*;
     use crate::i18n::{set, Tongue};
+    #[test]
+    fn a_search_is_sifted() {
+        let q = |genre, age, bulk| Sift { genre, age, bulk }.query(Date::new(2026, 3, 4));
+        assert_eq!(q(None, None, None), "");
+        assert_eq!(q(Some(Genre::Picture), Some(Age::Week), None), "System.Kind:=System.Kind#Picture System.DateModified:>=2026-02-26T00:00:00");
+        assert_eq!(q(None, Some(Age::Older), None), "System.DateModified:<2026-01-01T00:00:00");
+        assert_eq!(q(None, None, Some(Bulk::Medium)), "System.Size:>=1048576 System.Size:<104857600 NOT System.ItemType:=\"Directory\"");
+        assert!(q(Some(Genre::Archive), None, None).starts_with("(System.FileExtension:=\".zip\" OR "));
+    }
     #[test]
     fn a_window_with_several_folders() {
         let all = |a: &[&str]| targets(&a.iter().map(|s| s.to_string()).collect::<Vec<_>>());

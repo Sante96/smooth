@@ -10,7 +10,7 @@ use smooth_core::config::{Agents, Config, Island};
 use smooth_core::date::Date;
 use smooth_core::edit::TextBox;
 use smooth_core::feeds::{Sky, Town, Weather};
-use smooth_core::files::{By, Extra, Look, Order, GALLERY, NETWORK, THIS_PC};
+use smooth_core::files::{Bulk, By, Extra, Genre, Look, Order, Sift, GALLERY, NETWORK, THIS_PC};
 use smooth_core::i18n::{tr, Tongue};
 use smooth_core::ics::Event;
 use smooth_core::release::{Note, Release, Version};
@@ -149,11 +149,15 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             What::Home
         }
         "switcher" => What::Switcher,
-        "files" | "files-solid" | "files-home" | "files-home-solid" => {
+        "files" | "files-solid" | "files-home" | "files-home-solid" | "files-find" => {
             folders(st, name.ends_with("solid"));
             if name.contains("home") {
                 let v = &mut st.files;
                 (v.home, v.here, v.trail, v.tabs[0]) = (true, THIS_PC.into(), vec![tr("Home page").into()], (tr("Home page").into(), THIS_PC.into()));
+            }
+            if name.ends_with("find") {
+                (st.files.finding, st.files.sift) = (true, Sift { genre: Some(Genre::Picture), age: None, bulk: Some(Bulk::Large) });
+                st.drafts.insert(Field::Find, TextBox::new("pier"));
             }
             What::Files
         }
@@ -252,6 +256,8 @@ pub fn folders(st: &mut State, solid: bool) {
         selected: 2,
         empty: false,
         finding: false,
+        sift: Default::default(),
+        seeking: false,
         busy: false,
         look: Look::default(),
         order: Some(Order { by: By::Name, down: false }),

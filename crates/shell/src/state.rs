@@ -6,7 +6,7 @@ use smooth_core::config::{Agents, Config, Island};
 use smooth_core::date::Date;
 use smooth_core::edit::TextBox;
 use smooth_core::feeds::{Town, Weather};
-use smooth_core::files::{By, Deed, Extra, Group, Look, Order};
+use smooth_core::files::{By, Deed, Extra, Group, Look, Order, Sift};
 use smooth_core::ics::Event;
 use smooth_core::release::{Release, Version};
 use smooth_core::stash::{Sort, Stash};
@@ -294,6 +294,8 @@ pub enum FilesAct {
     Write,
     /// No search any more.
     Clear,
+    /// Only what this is true of.
+    Sift(Sift),
     Look(Look),
     Sort(Order),
     Group(Group),
@@ -310,6 +312,10 @@ pub enum FilesAct {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum FilesMenu {
     New,
+    /// What a search is for: which files, from when, how large.
+    Genre,
+    Age,
+    Bulk,
     Sort,
     /// Behind a line of the one before.
     Group,
@@ -361,6 +367,9 @@ pub struct FilesView {
     /// These are the results of a search in it, and whether there may be more.
     pub finding: bool,
     pub busy: bool,
+    pub sift: Sift,
+    /// Somebody was in the field for searching, and has not gone back to the files since.
+    pub seeking: bool,
     pub look: Look,
     pub order: Option<Order>,
     /// What was chosen for groups, and what they are made of now.

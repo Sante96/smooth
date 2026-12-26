@@ -16,7 +16,7 @@ use smooth_compose::{Backdrop, Bitmap, Gfx, GlassStyle, Layer, Shape};
 use smooth_core::color::{rgb, Color, Palette};
 use smooth_core::config::{Config, Glass};
 use smooth_core::edit::TextBox;
-use smooth_core::files::{self as core, parts, placed, tab_width, targets, Deed, Group, Look, Order, Prefs, Target, GALLERY, LINUX, LIST_ROUND, NETWORK, TAB_GAP, THIS_PC};
+use smooth_core::files::{self as core, parts, placed, tab_width, targets, Asked, Deed, Group, Look, Order, Prefs, Target, GALLERY, LINUX, LIST_ROUND, NETWORK, TAB_GAP, THIS_PC};
 use smooth_core::i18n::tr;
 use smooth_core::{rect, store, Rect};
 use smooth_motion::Motion;
@@ -808,6 +808,14 @@ impl Face {
 }
 
 impl Face {
+    /// What is asked for in the field and beside it.
+    fn asked(&self) -> Asked {
+        Asked { words: self.st.draft(Field::Find).trim().into(), sift: self.st.files.sift }
+    }
+    fn ask(&mut self, a: &Asked) {
+        self.st.drafts.insert(Field::Find, TextBox::new(&a.words));
+        self.st.files.sift = a.sift;
+    }
     /// Files are being dragged there, in pixels. What they are over is seen only if it is `good`.
     fn drag(&mut self, x: i32, y: i32, folders: bool) {
         let (x, y) = (x as f32 / self.scale, y as f32 / self.scale);
@@ -868,7 +876,7 @@ struct Tab {
     /// Where the right button was pressed, and whether on files.
     asked: Cell<Option<([i32; 2], bool)>>,
     /// The words that were last searched for.
-    sought: RefCell<String>,
+    sought: RefCell<Asked>,
 }
 impl Default for Tab {
     fn default() -> Self {
@@ -1018,10 +1026,10 @@ impl Win {
         self.unwrite();
         self.on.set(i);
         let t = self.tab();
-        let words = t.sought.borrow().clone();
+        let asked = t.sought.borrow().clone();
         {
             let mut f = self.face.borrow_mut();
-            f.st.drafts.insert(Field::Find, TextBox::new(&words));
+            f.ask(&asked);
             f.look_into(None, None, None);
             f.tip(None);
             let _ = f.mark(None, false);
@@ -1033,7 +1041,7 @@ impl Win {
         if let Some(f) = was.folder() {
             f.show(false);
         }
-        self.view(&t, true, &words);
+        self.view(&t, true, &asked);
     }
     /// Close a tab, and with the last one the window.
     fn shut(&self, i: usize) {
@@ -1432,12 +1440,12 @@ impl Win {
             self.names();
         }
     }
-    /// Show what there is to say about the tab that is seen. `was`: the words that were searched for until now.
-    fn view(&self, t: &Tab, moved: bool, was: &str) {
+    /// Show what there is to say about the tab that is seen. `was`: what was searched for until now.
+    fn view(&self, t: &Tab, moved: bool, was: &Asked) {
         let Some(folder) = t.folder() else { return };
         let ((count, selected), empty, order) = (folder.counts(), folder.empty(), folder.order());
         let (size, extra) = if selected > 0 { folder.picked() } else { (None, None) };
-        let words = t.sought.borrow().clone();
+        let asked = t.sought.borrow().clone();
         let finding = folder.finding().is_some();
         let busy = finding && !folder.whole();
         let kept = self.prefs.borrow().looks.of(&t.here());
@@ -1449,9 +1457,9 @@ impl Win {
         {
             let mut f = self.face.borrow_mut();
             // One went back to a search, or away from one; unless something else is being typed already.
-            let other = was != words && f.st.draft(Field::Find).trim() == was;
+            let other = *was != asked && f.asked() == *was;
             if other {
-                f.st.drafts.insert(Field::Find, TextBox::new(&words));
+                f.ask(&asked);
             }
             if home && !f.st.files.home {
                 let _ = f.mark(None, false);
@@ -1500,6 +1508,7 @@ impl Win {
             }
             t.select_all();
             f.st.field = Some(fd);
+            f.st.files.seeking = fd == Field::Find;
             f.tip(None);
         }
         self.ink();
@@ -1522,10 +1531,16 @@ impl Win {
     }
     /// Nothing is written any more.
     fn unwrite(&self) {
+        self.put_down(false);
+    }
+    /// `near`: the keyboard only goes on to something beside it.
+    fn put_down(&self, near: bool) {
         let Ok(mut f) = self.face.try_borrow_mut() else { return };
-        if let Some(fd) = f.st.field.take() {
-            if fd == Field::Path {
-                f.st.drafts.remove(&fd);
+        let was = f.st.field.take();
+        let sought = !near && std::mem::take(&mut f.st.files.seeking);
+        if was.is_some() || sought {
+            if was == Some(Field::Path) {
+                f.st.drafts.remove(&Field::Path);
             }
             f.marking = None;
             f.tip(None);
@@ -1562,14 +1577,14 @@ impl Win {
     fn search(&self) {
         let _ = unsafe { KillTimer(Some(hwnd(self.h)), FIND) };
         let Some(folder) = self.folder() else { return };
-        let words = self.face.borrow().st.draft(Field::Find).trim().to_string();
+        let asked = self.face.borrow().asked();
         let tab = self.tab();
-        if tab.sought.replace(words.clone()) == words {
+        if tab.sought.replace(asked.clone()) == asked {
             return;
         }
-        if words.is_empty() {
+        if asked.nothing() {
             folder.found_enough();
-        } else if folder.find(&words).is_err() {
+        } else if folder.find(&asked).is_err() {
             tab.sought.replace(folder.finding().unwrap_or_default());
             self.face.borrow_mut().complain(Field::Find, tr("Windows cannot search here"));
         }
@@ -1879,16 +1894,24 @@ impl Win {
         if matches!(a, FilesAct::Back | FilesAct::Forward | FilesAct::Up | FilesAct::Crumb(_) | FilesAct::Place(_)) {
             // What was typed last is not searched for any more, least of all somewhere else.
             let _ = unsafe { KillTimer(Some(h), FIND) };
-            let was = TextBox::new(&self.tab().sought.borrow());
-            self.face.borrow_mut().st.drafts.insert(Field::Find, was);
+            let was = self.tab().sought.borrow().clone();
+            self.face.borrow_mut().ask(&was);
         }
         match a {
             FilesAct::Write => return self.write(Field::Path),
             FilesAct::Clear => {
-                self.face.borrow_mut().st.drafts.remove(&Field::Find);
+                self.face.borrow_mut().ask(&Asked::default());
                 self.search();
                 self.unwrite();
                 self.ink();
+            }
+            FilesAct::Sift(s) => {
+                {
+                    let mut f = self.face.borrow_mut();
+                    f.st.files.sift = s;
+                    f.paint();
+                }
+                self.search();
             }
             FilesAct::Back => f.back(),
             FilesAct::Forward => f.forward(),
@@ -2033,7 +2056,7 @@ impl Win {
             self.face.borrow_mut().focus_on(None);
             return self.write(fd);
         }
-        self.unwrite();
+        self.put_down(true);
         self.face.borrow_mut().focus_on(Some(p));
         // This would bring a window to the front that is not there.
         if unsafe { GetForegroundWindow() } == hwnd(self.h) {

@@ -17,7 +17,7 @@ those who use Smooth: what they will notice, in plain words.
   archives, turns pictures and makes one the background, when that is what is selected. *View* shows or hides the endings of names and hidden files,
   and selects everything or all that is not selected. The line at the bottom says how large the selected files are together. A click beside the
   path, or Ctrl+L, lets you write or paste one. Ctrl+F searches the folder and all that is below it while you type; where Windows keeps no index, it
-  looks at the names.
+  looks at the names. While you search, three menus narrow it down to a kind of file, a time and a size, with or without words.
   It opens on a first page with your folders, your disks and how full they are, the files used last and the folders used often. The column on the
   left has everything File Explorer has there: the folders you pinned, the gallery, clouds, phones, Linux and the network.
   The arrow beside a place shows the folders in it, and those in them. A line marks where you are, what is open stays open for the next time, and

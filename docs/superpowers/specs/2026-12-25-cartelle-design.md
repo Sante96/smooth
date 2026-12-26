@@ -200,7 +200,7 @@ file dell'utente.
   telefoni): resta invisibile e al suo posto c'è la nostra. «Estrai tutto» estrae subito accanto all'archivio. Restano di Windows: la richiesta di diritti di
   amministratore, Proprietà, e ciò che chiede Esplora file nelle finestre sue.
 - **Chiesto il 26/12/2026:** 1) avanzamento e conferme (sopra, fatto); 2) anteprima grande più bella e animata, al posto del pannello a destra, che
-  non si fa (fatta il 26/12/2026: `crates/shell/src/glance.rs`); 3) cartelle aperte da altri programmi (sotto), da fare; 4) filtri nella ricerca, da fare. Fatto il 26/12/2026: estensioni e file nascosti, peso della selezione,
+  non si fa (fatta il 26/12/2026: `crates/shell/src/glance.rs`); 3) cartelle aperte da altri programmi (sotto), da fare; 4) filtri nella ricerca per tipo, data e dimensione (fatti il 26/12/2026: `Sift` in `crates/core/src/files.rs`). Fatto il 26/12/2026: estensioni e file nascosti, peso della selezione,
   gruppi scelti, seleziona tutto e inverti, pulsanti per zip e foto, schede da duplicare, riaprire, staccare e che scivolano.
 - Fatto il 26/12/2026: lo stesso menu di vetro sul desktop e nelle finestre di Esplora file, con un interruttore nelle impostazioni.
 - Fatto il 26/12/2026: colonna ad albero, Aggiorna, pulsanti del cestino, cartelle e cestino del desktop nella nostra finestra.

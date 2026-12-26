@@ -4,7 +4,7 @@ use crate::state::*;
 use crate::ui::*;
 use smooth_compose::{Align, Painter, TextStyle};
 use smooth_core::color::{rgb, Color, Palette};
-use smooth_core::files::{first_shown, on_disk, parts, status, tab_width, By, Deed, Extra, Group, Look, Order, BIN, GALLERY, LINUX, NETWORK, TAB_GAP, THIS_PC};
+use smooth_core::files::{first_shown, on_disk, parts, status, tab_width, Age, Bulk, By, Deed, Extra, Genre, Group, Look, Order, Sift, BIN, GALLERY, LINUX, NETWORK, TAB_GAP, THIS_PC};
 use smooth_core::i18n::tr;
 use smooth_core::{rect, Rect};
 use smooth_platform::places::{Drive, Kid, Kind};
@@ -194,6 +194,8 @@ fn tools(ui: &mut Ui, row: Rect) {
     // Words only where there is room for them.
     let words = row.w >= 700.0;
     let mut x = row.x;
+    // As soon as one searches there are the ways to narrow it down, instead of what is for the folder.
+    let sifting = !f.home && (f.finding || f.sift != Sift::default() || f.seeking);
     let menu = |ui: &mut Ui, x: &mut f32, glyph, label: &str, on: bool, m| {
         let w = if words { ui.p.measure(label, 13.0, 400).ceil() + 58.0 } else { 52.0 };
         let r = rect(*x, row.y, w, row.h);
@@ -227,6 +229,25 @@ fn tools(ui: &mut Ui, row: Rect) {
                 ui.spot(r, label, 10.0, Act::Files(FilesAct::Do(d))).tip = (!words).then(|| label.into());
             }
         }
+    } else if sifting {
+        let words = row.w >= 940.0;
+        for (glyph, label, m) in [(g::FILE, tr("Type"), FilesMenu::Genre), (g::CALENDAR, tr("Date"), FilesMenu::Age), (g::DISK, tr("Size"), FilesMenu::Bulk)] {
+            // The first line is for everything.
+            let now = lines(f, m).into_iter().skip(1).flatten().find(|l| l.0 == g::CHECK).map(|l| l.1);
+            let (text, name) = (now.unwrap_or(label), now.map_or(label.into(), |n| format!("{label}: {n}")));
+            let w = if words { ui.p.measure(text, 13.0, if now.is_some() { 600 } else { 400 }).ceil() + 58.0 } else { 52.0 };
+            let r = rect(x, row.y, w, row.h);
+            x += w + 4.0;
+            if now.is_some() {
+                ui.p.fill(r.inset(0.0, 2.0), 10.0, c.accent.alpha(0.18));
+            }
+            ui.p.icon(glyph, rect(r.x + 9.0, r.y, 18.0, r.h), 15.0, c.accent);
+            if words {
+                ui.text(text, rect(r.x + 33.0, r.y, w - 54.0, r.h), 13.0, if now.is_some() { 600 } else { 400 }, c.text);
+            }
+            ui.p.icon(g::DOWN, rect(r.right() - 21.0, r.y, 12.0, r.h), 8.0, c.dim);
+            ui.spot(r, &name, 10.0, Act::Files(FilesAct::Menu(m))).tip = (!words).then(|| name.clone());
+        }
     } else {
         menu(ui, &mut x, g::ADD, tr("New"), real, FilesMenu::New);
     }
@@ -249,8 +270,8 @@ fn tools(ui: &mut Ui, row: Rect) {
         }
     }
     let extra: &[(char, &str, Deed)] = match f.extra {
-        Some(Extra::Archive) if real => &[(g::ZIP, tr("Extract all"), Deed::Unpack)],
-        Some(Extra::Pictures) if real => &[(g::UNDO, tr("Rotate left"), Deed::Left), (g::REDO, tr("Rotate right"), Deed::Right), (g::BRUSH, tr("Set as the background"), Deed::Wallpaper)],
+        Some(Extra::Archive) if real && !sifting => &[(g::ZIP, tr("Extract all"), Deed::Unpack)],
+        Some(Extra::Pictures) if real && !sifting => &[(g::UNDO, tr("Rotate left"), Deed::Left), (g::REDO, tr("Rotate right"), Deed::Right), (g::BRUSH, tr("Set as the background"), Deed::Wallpaper)],
         _ => &[],
     };
     if !extra.is_empty() {
@@ -276,6 +297,33 @@ pub type Line = Option<(char, &'static str, FilesAct)>;
 pub fn lines(f: &FilesView, m: FilesMenu) -> Vec<Line> {
     match m {
         FilesMenu::New => vec![Some((g::FOLDER, tr("Folder"), FilesAct::Do(Deed::NewFolder))), Some((g::FILE, tr("Text document"), FilesAct::Do(Deed::NewText)))],
+        FilesMenu::Genre => {
+            let to = |genre, label| Some((if f.sift.genre == genre { g::CHECK } else { ' ' }, label, FilesAct::Sift(Sift { genre, ..f.sift })));
+            let mut all = vec![to(None, tr("Everything")), None];
+            let some = [
+                (Genre::Folder, tr("Folders")),
+                (Genre::Document, tr("Documents")),
+                (Genre::Picture, tr("Pictures")),
+                (Genre::Music, tr("Music")),
+                (Genre::Video, tr("Videos")),
+                (Genre::Archive, tr("Archives")),
+                (Genre::Program, tr("Programs")),
+            ];
+            all.extend(some.map(|(g, l)| to(Some(g), l)));
+            all
+        }
+        FilesMenu::Age => {
+            let to = |age, label| Some((if f.sift.age == age { g::CHECK } else { ' ' }, label, FilesAct::Sift(Sift { age, ..f.sift })));
+            let mut all = vec![to(None, tr("Any time")), None];
+            all.extend([(Age::Today, tr("Today")), (Age::Week, tr("Last 7 days")), (Age::Month, tr("Last 30 days")), (Age::Year, tr("This year")), (Age::Older, tr("Before this year"))].map(|(a, l)| to(Some(a), l)));
+            all
+        }
+        FilesMenu::Bulk => {
+            let to = |bulk, label| Some((if f.sift.bulk == bulk { g::CHECK } else { ' ' }, label, FilesAct::Sift(Sift { bulk, ..f.sift })));
+            let mut all = vec![to(None, tr("Any size")), None];
+            all.extend([(Bulk::Small, tr("Under 1 MB")), (Bulk::Medium, tr("1 to 100 MB")), (Bulk::Large, tr("100 MB to 1 GB")), (Bulk::Huge, tr("Over 1 GB"))].map(|(b, l)| to(Some(b), l)));
+            all
+        }
         FilesMenu::Group => {
             let now = match f.group {
                 Group::Usual if f.grouped.is_some() => Group::Same,
@@ -445,7 +493,7 @@ fn path(ui: &mut Ui, bar: Rect) {
 }
 
 fn search(ui: &mut Ui, mut r: Rect) {
-    let on = !ui.st.draft(Field::Find).is_empty();
+    let on = !ui.st.draft(Field::Find).is_empty() || ui.st.files.sift != Sift::default();
     ui.field(r, Field::Find, tr("Search here"), Some(g::SEARCH), 13.0);
     let label = tr("End the search");
     let s = ui.out.spots.last_mut().unwrap();
@@ -906,20 +954,45 @@ mod tests {
     }
     /// What can be clicked around the list, and in the column.
     fn drawn(w: f32, h: f32, home: bool) -> (Vec<Spot>, Vec<Spot>) {
-        let gfx = Gfx::new().unwrap();
         let mut st = crate::render::demo(true, None, None);
         crate::render::folders(&mut st, false);
         st.files.home = home;
+        spots(&st, w, h)
+    }
+    #[test]
+    fn a_search_can_be_narrowed_down() {
+        let _queue = crate::render::queue().unwrap();
+        let mut st = crate::render::demo(true, None, None);
+        crate::render::folders(&mut st, false);
+        st.files.sift = Sift { genre: Some(Genre::Document), age: Some(Age::Month), bulk: Some(Bulk::Large) };
+        for w in [560.0, 720.0, 965.0, 1180.0] {
+            let (all, _) = spots(&st, w, 600.0);
+            let row: Vec<_> = all.iter().filter(|s| matches!(&s.act, Act::Files(FilesAct::Menu(m)) if !matches!(m, FilesMenu::Tab(_) | FilesMenu::Place(_))) || matches!(s.act, Act::Files(FilesAct::Do(_)))).collect();
+            let names: Vec<_> = row.iter().map(|s| s.label.as_str()).collect();
+            assert_eq!(names[..3], ["Type: Documents", "Date: Last 30 days", "Size: 100 MB to 1 GB"], "{w}");
+            assert!(!names.contains(&"New"));
+            for (a, b) in row.iter().zip(&row[1..]) {
+                assert!(a.r.right() <= b.r.x && b.r.right() <= w - 12.0, "{} {} {w}", a.label, b.label);
+            }
+            // The cross ends it, also without words.
+            assert_eq!(all.iter().filter(|s| matches!(s.act, Act::Files(FilesAct::Clear))).count(), 1);
+        }
+        // One thing is chosen at a time, and the others stay.
+        let to = lines(&st.files, FilesMenu::Genre).into_iter().flatten().next().unwrap().2;
+        assert_eq!(to, FilesAct::Sift(Sift { genre: None, ..st.files.sift }));
+    }
+    fn spots(st: &State, w: f32, h: f32) -> (Vec<Spot>, Vec<Spot>) {
+        let gfx = Gfx::new().unwrap();
         let (mut out, mut inner) = (Out::default(), Out::default());
         gfx.offscreen(w as u32, h as u32, 1.0, |p| {
-            let mut ui = Ui::new(p, &st, Ctx { apps: 0, monitor: 0, w, h });
+            let mut ui = Ui::new(p, st, Ctx { apps: 0, monitor: 0, w, h });
             draw(&mut ui);
             out = ui.out;
         })
         .unwrap();
         if let Some((a, total)) = out.body {
             let draw = |p: &mut Painter| {
-                let mut ui = Ui::new(p, &st, Ctx { apps: 0, monitor: 0, w, h });
+                let mut ui = Ui::new(p, st, Ctx { apps: 0, monitor: 0, w, h });
                 body(&mut ui);
                 inner = ui.out;
             };
