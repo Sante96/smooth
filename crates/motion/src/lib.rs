@@ -193,6 +193,14 @@ impl Motion {
     pub fn content_out(&self) -> Duration {
         self.time(80.0)
     }
+    /// A window that fills the screen, or comes back from the bar.
+    pub fn window(&self) -> Duration {
+        self.time(240.0)
+    }
+    /// And one that goes there.
+    pub fn window_out(&self) -> Duration {
+        self.time(150.0)
+    }
     pub fn popover(&self) -> Duration {
         self.time(140.0)
     }

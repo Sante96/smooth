@@ -34,7 +34,7 @@ fn along(mut at: f32, by: f32, high: impl Fn(f32) -> f32) -> f32 {
 }
 
 /// Says this to a window for every picture on the screen, as long as it is kept. A timer is not in step with the screen.
-pub(crate) struct Beat {
+pub struct Beat {
     run: Arc<AtomicBool>,
     /// Whether one waits in the queue.
     waits: Arc<AtomicBool>,

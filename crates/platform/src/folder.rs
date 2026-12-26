@@ -3,7 +3,7 @@ use crate::carry;
 use crate::known::{self, Listed};
 use crate::marks::Said;
 use crate::menus::Native;
-use crate::slide::{paper, Shot, Slide, Still, Way};
+use crate::slide::{paper, Morph, Shot, Slide, Still, Way};
 use crate::util::{hwnd, id, take};
 use crate::wheel::Beat;
 use smooth_core::color::{rgb, Color};
@@ -101,6 +101,8 @@ struct Shared {
     slide: RefCell<Option<Slide>>,
     /// The window before the list that shows them.
     curtain: Cell<HWND>,
+    /// The list on its way to another size.
+    morph: RefCell<Option<Morph>>,
     /// It is there because the window becomes larger.
     braced: Cell<bool>,
     way: Cell<Way>,
@@ -248,6 +250,13 @@ impl Shared {
         self.shape();
         if let (false, Some(h)) = (on, self.window()) {
             unsafe {
+                // Where the window got another size while this list was being made, the list did not hear of it.
+                if let Some(Ok(v)) = self.view::<IShellView>().map(|v| v.GetWindow()) {
+                    let (mut to, mut is) = (RECT::default(), RECT::default());
+                    if GetClientRect(h, &mut to).is_ok() && GetClientRect(v, &mut is).is_ok() && to != is {
+                        let _ = SetWindowPos(v, None, 0, 0, to.right, to.bottom, SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOZORDER);
+                    }
+                }
                 // At once, or a light list is black for a moment.
                 let _ = RedrawWindow(Some(h), None, None, RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN | RDW_UPDATENOW);
             }
@@ -322,8 +331,65 @@ impl Shared {
         self.slide.replace(Some(s));
         true
     }
+    /// A picture of the list goes before it, on a sheet that is large enough for the list at this place too. The list itself is cut away.
+    fn lift(&self, r: [i32; 4]) {
+        self.land();
+        if self.hidden.get() || self.covered.get() || self.step.get() != Move::Still {
+            return;
+        }
+        let Some((h, m)) = self.window().and_then(|h| Some((h, Morph::new(self.shot()?, (r[2], r[3]), self.dark)?))) else { return };
+        unsafe {
+            let mut b = RECT::default();
+            let _ = GetWindowRect(h, &mut b);
+            let mut at = [POINT { x: b.left, y: b.top }];
+            MapWindowPoints(None, GetParent(h).ok(), &mut at);
+            SetWindowLongPtrW(self.curtain.get(), GWLP_USERDATA, m.board.pic.0 as isize);
+            self.morph.replace(Some(m));
+            self.glide([at[0].x, at[0].y, b.right - b.left, b.bottom - b.top], 0.0);
+            self.trim(h, true);
+        }
+    }
+    /// The list gets its place. That takes a while, and the picture is still seen.
+    fn settle(&self, r: [i32; 4], round: i32) {
+        self.round.set(round);
+        let _ = unsafe { self.eb.SetRect(None, rect(r)) };
+        if self.morph.borrow().is_none() {
+            return self.shape();
+        }
+        let new = self.shot();
+        if let (Some(m), Some(n)) = (self.morph.borrow_mut().as_mut(), new) {
+            m.to(n, self.dark);
+        }
+    }
+    /// The picture at this place, with so much of the new arrangement.
+    fn glide(&self, r: [i32; 4], done: f32) {
+        if let Ok(mut m) = self.morph.try_borrow_mut() {
+            let Some(m) = m.as_mut() else { return };
+            m.mix(done);
+        }
+        let c = self.curtain.get();
+        unsafe {
+            let _ = SetWindowPos(c, Some(HWND_TOP), r[0], r[1], r[2], r[3], SWP_NOACTIVATE | SWP_NOREDRAW | SWP_NOCOPYBITS | SWP_SHOWWINDOW);
+            self.trim(c, false);
+            let _ = RedrawWindow(Some(c), None, None, RDW_INVALIDATE | RDW_UPDATENOW);
+        }
+    }
+    /// The list itself again.
+    fn land(&self) {
+        if self.morph.borrow().is_none() {
+            return;
+        }
+        self.shape();
+        unsafe {
+            let _ = RedrawWindow(self.window(), None, None, RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN | RDW_UPDATENOW);
+            let _ = ShowWindow(self.curtain.get(), SW_HIDE);
+            let _ = RedrawWindow(self.window(), None, None, RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_UPDATENOW);
+        }
+        self.morph.take();
+    }
     /// The list is about to go elsewhere. A picture of it stands before it until the new one is ready.
     fn leave(&self, way: Way) {
+        self.land();
         if self.hidden.get() {
             // It may be seen before the new one has anything to show.
             self.cover(true);
@@ -880,6 +946,7 @@ impl Folder {
                 whole: Default::default(),
                 slide: Default::default(),
                 curtain: Default::default(),
+                morph: Default::default(),
                 braced: Default::default(),
                 blank: Default::default(),
                 way: Default::default(),
@@ -1091,6 +1158,20 @@ impl Folder {
         }
         self.s.round.set(round);
         self.s.shape();
+    }
+    /// The window is about to grow or shrink until the list has this place. Until `land` pictures of it are seen, as large as `glide` says.
+    pub fn lift(&self, r: [i32; 4]) {
+        self.s.lift(r);
+    }
+    /// The list gets its place now. From here on `glide` can go over to the new arrangement of its files.
+    pub fn settle(&self, r: [i32; 4], round: i32) {
+        self.s.settle(r, round);
+    }
+    pub fn glide(&self, r: [i32; 4], done: f32) {
+        self.s.glide(r, done);
+    }
+    pub fn land(&self) {
+        self.s.land();
     }
     /// The window will have room for this in a moment. The list needs longer to be painted than one picture on the screen lasts, so there is
     /// one of it already.

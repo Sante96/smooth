@@ -1,5 +1,6 @@
 //! The window for folders. Every one is a process of its own: what is copied there goes on whatever becomes of the bar, and what
 //! breaks there breaks alone. The other half of this file is how the bar speaks to these windows.
+mod fly;
 use crate::app::file;
 use crate::input::{field_key, NOTCH};
 use crate::stage::{self, Stage};
@@ -252,6 +253,8 @@ struct Face {
     size: (f32, f32),
     /// Without round corners.
     flat: bool,
+    /// The sheet behind everything is at least this large, in pixels, while the window is on its way: it always comes a picture early or late.
+    reach: (f32, f32),
     /// The pointer, what is under it, and what was pressed there.
     at: Option<(f32, f32)>,
     on: Option<Place>,
@@ -489,6 +492,7 @@ impl Face {
             scale,
             size,
             flat: false,
+            reach: (0.0, 0.0),
             at: None,
             on: None,
             down: None,
@@ -571,12 +575,12 @@ impl Face {
         f(&cx, &mut self.surface, &self.style)
     }
     fn paint(&mut self) {
-        let ((w, h), flat) = (self.size, self.flat);
+        let ((w, h), flat, reach) = (self.size, self.flat, self.reach);
         let done = self.with(|cx, s, _| {
             s.glass.resize_overlay(w * cx.scale, h * cx.scale)?;
             s.update(cx, &What::Files, rect(0.0, 0.0, w, h), topic::VIEW, None)?;
             let to = s.glass.target();
-            s.glass.move_to(Shape { radius: if flat { 0.0 } else { to.radius }, ..to }, None)
+            s.glass.move_to(Shape { rect: Rect { w: to.rect.w.max(reach.0), h: to.rect.h.max(reach.1), ..to.rect }, radius: if flat { 0.0 } else { to.radius } }, None)
         });
         let list = crate::surface::px(parts(w, h).list, self.scale);
         let done = done.and_then(|_| self.tabs()).and_then(|_| self.page());
@@ -939,6 +943,12 @@ struct Win {
     closed: Cell<bool>,
     /// Its size changes by a lot at once.
     leap: Cell<bool>,
+    /// It is on its way from one place to another.
+    flight: RefCell<Option<fly::Flight>>,
+    /// We are the ones who move it.
+    ours: Cell<bool>,
+    /// The pointer has it by its title or an edge.
+    held_by: Cell<bool>,
     /// When the last letter was typed.
     typed: Cell<Option<Instant>>,
     /// How folders look and what they are sorted by.
@@ -1762,23 +1772,14 @@ impl Win {
     /// Follow the size of the window.
     fn fit(&self) {
         let (w, h) = client(self.h);
-        if w == 0 || h == 0 {
+        // On its way it says itself how large things are.
+        if w == 0 || h == 0 || self.growing() {
             return;
         }
         if let (true, Some(f)) = (self.leap.get(), self.folder()) {
             f.wide();
         }
-        let full = unsafe { IsZoomed(hwnd(self.h)) }.as_bool();
-        let flat = full || unsafe { IsWindowArranged(hwnd(self.h)) }.as_bool() || !util::win11();
-        {
-            let mut f = self.face.borrow_mut();
-            f.scale = scale(self.h, &f.st);
-            f.size = (w as f32 / f.scale, h as f32 / f.scale);
-            f.flat = flat;
-            f.st.files.full = full;
-            f.paint();
-            f.repeek();
-        }
+        self.lay(w, h);
         if let Some(f) = self.folder() {
             self.put(&f);
         }
@@ -1794,6 +1795,18 @@ impl Win {
             }
         }
         self.tick();
+    }
+    /// All but the list, in a window of this size.
+    fn lay(&self, w: i32, h: i32) {
+        let full = unsafe { IsZoomed(hwnd(self.h)) }.as_bool();
+        let flat = full || unsafe { IsWindowArranged(hwnd(self.h)) }.as_bool() || !util::win11();
+        let mut f = self.face.borrow_mut();
+        f.scale = scale(self.h, &f.st);
+        f.size = (w as f32 / f.scale, h as f32 / f.scale);
+        f.flat = flat;
+        f.st.files.full = full;
+        f.paint();
+        f.repeek();
     }
     /// The settings of Smooth or of Windows are others now.
     fn look(&self, accent: Option<Color>) {
@@ -2290,6 +2303,7 @@ impl Win {
         if self.closed.get() || !unsafe { IsWindowEnabled(hwnd(self.h)) }.as_bool() {
             return false;
         }
+        self.land();
         self.closed.set(true);
         self.keep();
         unsafe {
@@ -2336,17 +2350,23 @@ impl Win {
         match m {
             // From the bar, where it was small.
             WM_QUERYOPEN => {
-                self.come();
+                self.rise();
                 return None;
             }
             // It is about to fill the screen or a part of it, or does no longer, by whatever way. Whoever pulls at an edge gets there in small
             // steps; and where a small window is, is far outside.
+            WM_WINDOWPOSCHANGING if self.ours.get() => return None,
             WM_WINDOWPOSCHANGING => {
                 let p = unsafe { &mut *(l.0 as *mut WINDOWPOS) };
                 let ((w, high), out) = (client(self.h), if unsafe { IsZoomed(h) }.as_bool() { frame(h) * 2 } else { 0 });
                 let (cx, cy) = (p.cx - out, p.cy - out);
                 let leap = !p.flags.contains(SWP_NOSIZE) && p.x > -32000 && (cx - w).abs().max((cy - high).abs()) > 160;
-                if leap && unsafe { IsWindowVisible(h).as_bool() && !IsIconic(h).as_bool() } {
+                let leap = leap && unsafe { IsWindowVisible(h).as_bool() && !IsIconic(h).as_bool() };
+                if leap && self.grow(p) {
+                    return None;
+                }
+                self.give_way(p);
+                if leap {
                     sudden(self.h, true);
                     unsafe { SetTimer(Some(h), CAME, 400, None) };
                     self.leap.set(true);
@@ -2360,6 +2380,13 @@ impl Win {
                 }
                 return None;
             }
+            WM_ENTERSIZEMOVE | WM_EXITSIZEMOVE => {
+                self.land();
+                self.held_by.set(m == WM_ENTERSIZEMOVE);
+                return None;
+            }
+            fly::FLY => self.fly(),
+            fly::DRAWN => self.drawn(),
             WM_NCHITTEST => return Some(self.part(x, y) as isize),
             WM_SIZE if w.0 as u32 != SIZE_MINIMIZED => self.fit(),
             WM_DPICHANGED => {
@@ -2673,7 +2700,8 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
         match m {
             // All of the window is ours. One that fills the screen sticks out by its frame.
             WM_NCCALCSIZE if w.0 != 0 => {
-                if IsZoomed(h).as_bool() {
+                // On its way there it is as large as one sees it.
+                if IsZoomed(h).as_bool() && !win().is_some_and(|w| w.h == id(h) && w.under_way((*(l.0 as *const NCCALCSIZE_PARAMS)).rgrc[0])) {
                     let r = &mut (*(l.0 as *mut NCCALCSIZE_PARAMS)).rgrc[0];
                     let b = frame(h);
                     (r.left, r.top, r.right, r.bottom) = (r.left + b, r.top + b, r.right - b, r.bottom - b);
@@ -2825,10 +2853,12 @@ fn open_window(to: &[Target], on: usize, accent: Option<Color>, at: Option<[i32;
         RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(proc), hInstance: hi.into(), lpszClassName: CLASS, hCursor: LoadCursorW(None, IDC_ARROW)?, ..Default::default() });
         // With a menu of its own Windows would draw its buttons too.
         let style = (WS_OVERLAPPEDWINDOW & !WS_SYSMENU) | WS_CLIPCHILDREN;
-        let win = CreateWindowExW(Default::default(), CLASS, &HSTRING::from(tr("Folders")), style, x, y, w, h, None, None, Some(hi.into()), None)?;
+        let win = CreateWindowExW(WS_EX_LAYERED, CLASS, &HSTRING::from(tr("Folders")), style, x, y, w, h, None, None, Some(hi.into()), None)?;
         let made = (|| {
             SetPropW(win, HOME, Some(HANDLE(home() as _)))?;
             places::dress(id(win));
+            fly::veil(id(win), 1.0);
+            fly::listen();
             // The frame as we want it, before anything is measured.
             SetWindowPos(win, None, 0, 0, 0, 0, SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE)?;
             let me = Rc::new(Win {
@@ -2845,6 +2875,9 @@ fn open_window(to: &[Target], on: usize, accent: Option<Color>, at: Option<[i32;
                 watched: Default::default(),
                 closed: Default::default(),
                 leap: Default::default(),
+                flight: Default::default(),
+                ours: Default::default(),
+                held_by: Default::default(),
                 typed: Default::default(),
                 prefs: Rc::new(RefCell::new(p.clone())),
             });

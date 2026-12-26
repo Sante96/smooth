@@ -231,10 +231,17 @@ The glass is made in two ways, because a list of Windows can only be drawn on bl
 - Light, without transparency, with high contrast, or where Windows lacks what the first needs: our own glass around a list on a solid sheet.
 
 While Windows animates a window that opens or comes back from the bar, it blurs nothing behind it. So that animation is off for these moments (`sudden`),
-and what is on the glass fades in instead. The same goes for a window that fills the screen, or a half of it, or does no longer: `WM_WINDOWPOSCHANGING`
+and what is on the glass fades in instead. The same goes for a window that takes a half of the screen, or does no longer: `WM_WINDOWPOSCHANGING`
 sees every way that leads there. A list takes long to fill a larger place, so it gets its new size before the window does. A picture of it, taken
 then, is painted as soon as the window has grown. The list itself paints a moment later (`STAND`): what the compositor shows around it only changes once
 this thread is idle, and would come late.
+
+To fill the screen, to go to the bar and to come back from there the window moves by itself (`files/fly.rs`), with its glass. A hook of this thread
+alone (`WH_CBT`) hears of it before it becomes small, so it can sink and fade first; that is why it is a layered window from its first moment. When it
+grows or shrinks, every step is drawn on the glass first, and the window follows once that has been handed over (`RequestCommitAsync`, `DRAWN`). The
+last step is the place Windows wants, which sticks out of the screen by the frame: any other is changed by Windows. The list gets its new arrangement
+once, not at every step, and a picture of the old one goes over into the new one (`slide::Morph`). Whoever moves the window meanwhile is right, and
+it is never left at a place on the way, because Windows would remember that one.
 
 In the column on the left folders can be opened (`views/files.rs`). A place in it is told by the way to it, such as `C:\>C:\Users`, because the same
 folder can be in several places. Threads ask Windows for the folders (`places::folders`), again when the window comes to the front. When one opens or

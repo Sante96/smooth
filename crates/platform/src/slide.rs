@@ -148,6 +148,51 @@ impl Slide {
     }
 }
 
+/// A list between two sizes: both arrangements of its files, each on a sheet that is large enough for the other one too.
+pub(crate) struct Morph {
+    pub board: Shot,
+    old: Shot,
+    new: Shot,
+    done: u32,
+}
+impl Morph {
+    fn sheet(mut s: Still, w: i32, h: i32, dark: bool) -> Option<Shot> {
+        s.melt(dark);
+        let mut to = Shot::new(w, h)?;
+        to.px_mut().fill(paper(dark));
+        let (w, cols) = (w as usize, s.shot.w as usize);
+        for (row, from) in to.px_mut().chunks_exact_mut(w).zip(s.shot.px().chunks_exact(cols)) {
+            row[..cols].copy_from_slice(from);
+        }
+        Some(to)
+    }
+    /// Shows the old one until there is another. It has to be large enough for both.
+    pub fn new(old: Still, (w, h): (i32, i32), dark: bool) -> Option<Morph> {
+        let (w, h) = (w.max(old.shot.w), h.max(old.shot.h));
+        let old = Morph::sheet(old, w, h, dark)?;
+        let (mut board, mut new) = (Shot::new(w, h)?, Shot::new(w, h)?);
+        board.px_mut().copy_from_slice(old.px());
+        new.px_mut().copy_from_slice(old.px());
+        Some(Morph { board, old, new, done: 0 })
+    }
+    pub fn to(&mut self, new: Still, dark: bool) {
+        if new.shot.w <= self.board.w && new.shot.h <= self.board.h {
+            if let Some(s) = Morph::sheet(new, self.board.w, self.board.h, dark) {
+                self.new = s;
+            }
+        }
+    }
+    /// So much of the new one, from 0 to 1.
+    pub fn mix(&mut self, done: f32) {
+        let part = (done * 256.0).round() as u32;
+        if self.done != part {
+            self.done = part;
+            let (old, new) = (self.old.px(), self.new.px());
+            self.board.px_mut().iter_mut().zip(old.iter().zip(new)).for_each(|(p, (a, b))| *p = if a == b { *a } else { mix(*a, *b, part) });
+        }
+    }
+}
+
 /// The part of a list where its scroll bar is.
 const BAR: f32 = 18.0;
 /// Put together what is seen when so much of the way is done, from 0 to 1.
@@ -223,6 +268,22 @@ mod tests {
         assert_eq!((see(&open, &shut, -2, 0.5), see(&open, &shut, -2, 1.0)), (vec![1, 3, 7, 8, 9, 10], vec![1, 7, 8, 9, 10, 11]));
         // More than fits.
         assert_eq!(see(&shut, &open, 99, 1.0), vec![2, 3, 4, 7, 8, 9]);
+    }
+    #[test]
+    fn a_list_changes_its_size() {
+        let still = |w: i32, h: i32, n: u32| {
+            let mut shot = Shot::new(w, h).unwrap();
+            shot.px_mut().fill(n);
+            Still { shot, edge: Edge::default() }
+        };
+        let mut m = Morph::new(still(2, 1, 0xff00_0000), (3, 2), true).unwrap();
+        let none = paper(true);
+        assert_eq!(m.board.px(), [0xff00_0000, 0xff00_0000, none, none, none, none]);
+        m.to(still(3, 2, u32::MAX), true);
+        m.mix(0.5);
+        assert_eq!((m.board.px()[0], m.board.px()[2]), (0xff80_8080, mix(none, u32::MAX, 128)));
+        m.mix(1.0);
+        assert_eq!(m.board.px(), [u32::MAX; 6]);
     }
     #[test]
     fn it_ends_with_the_new_one() {

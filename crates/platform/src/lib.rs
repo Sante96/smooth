@@ -48,4 +48,5 @@ use std::sync::Arc;
 /// How a worker thread reports back.
 pub type Post<T> = Arc<dyn Fn(T) + Send + Sync>;
 
+pub use wheel::Beat;
 pub use windows::core::{Error, Result};

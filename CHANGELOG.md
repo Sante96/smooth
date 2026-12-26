@@ -49,6 +49,8 @@ those who use Smooth: what they will notice, in plain words.
 
 - Players that do not tell Windows what they play are in the pill, too: mpv before 0.39, VLC, MPC-HC, foobar2000, PotPlayer and others. The title and the
   buttons work, and the cover and the artist come from the file. Only the position in the song they keep to themselves.
+- A folder window fills the screen, goes to the bar and comes back in one smooth movement and keeps its glass meanwhile. The files go over to their
+  new places instead of jumping, and there is no white strip beside them any more.
 - The glass of the bar keeps its look while a card is open above it. Its colour jumped before.
 - What lies under the pointer in the bar is round like the bar itself, and the light glides from one icon to the next without going out.
 - What you pin to the taskbar of Windows joins the bar, also after you have changed its order here. What you took off here stays off.
