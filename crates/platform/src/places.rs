@@ -1,32 +1,81 @@
 //! What the window for folders needs to know besides the folder: where to go from it, and where it can be.
 use crate::util::hwnd;
 use smooth_core::files::ID;
+use std::path::Path;
 use windows::core::*;
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::Storage::EnhancedStorage::PKEY_AppUserModel_ID;
-use windows::Win32::Storage::FileSystem::{GetDriveTypeW, GetLogicalDrives};
+use windows::Win32::Storage::FileSystem::*;
 use windows::Win32::System::Com::StructuredStorage::PROPVARIANT;
+use windows::Win32::System::Diagnostics::Debug::{SetThreadErrorMode, SEM_FAILCRITICALERRORS};
 use windows::Win32::UI::Accessibility::{HCF_HIGHCONTRASTON, HIGHCONTRASTW};
 use windows::Win32::UI::Shell::PropertiesSystem::*;
 use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
-/// Desktop, Downloads, Documents, Pictures, Music and Videos, each with its name and path.
-pub fn known() -> Vec<Option<(String, String)>> {
-    let all = [FOLDERID_Desktop, FOLDERID_Downloads, FOLDERID_Documents, FOLDERID_Pictures, FOLDERID_Music, FOLDERID_Videos];
-    let all = all.into_iter().map(|id| unsafe {
-        let i: IShellItem = SHGetKnownFolderItem(&id, KF_FLAG_DEFAULT, None).ok()?;
+/// The name and the path of a folder: one that Windows knows by a name (`shell:Desktop`), or any other. Those are not looked at, they
+/// may be on a stick that is not there, or on a server that does not answer.
+pub fn named(key: &str) -> Option<(String, String)> {
+    if !key.starts_with("shell:") {
+        let end = Path::new(key).file_name().map_or(key.trim_end_matches('\\').into(), |n| n.to_string_lossy());
+        return Some((end.into(), key.into()));
+    }
+    unsafe {
+        let i: IShellItem = SHCreateItemFromParsingName(&HSTRING::from(key), None).ok()?;
         let name = |how| i.GetDisplayName(how).map(crate::util::take).ok();
         Some((name(SIGDN_NORMALDISPLAY)?, name(SIGDN_FILESYSPATH)?))
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Kind {
+    Fixed,
+    /// It can be taken away.
+    Stick,
+    Disc,
+    /// On another computer.
+    Far,
+}
+#[derive(Clone, Debug, PartialEq)]
+pub struct Drive {
+    pub letter: char,
+    pub kind: Kind,
+    pub label: String,
+    /// How much is free, and of how much; `None` while that is not known.
+    pub room: Option<(u64, u64)>,
+}
+impl Drive {
+    /// Ask the drive itself. Takes a while if it sleeps or is far away. `None` if there is nothing in it.
+    pub fn look(self) -> Option<Drive> {
+        let root = HSTRING::from(format!("{}:\\", self.letter));
+        let (mut free, mut total, mut b) = (0u64, 0u64, [0u16; 64]);
+        unsafe {
+            // Or Windows asks for a disk to be put in.
+            let mut was = Default::default();
+            let _ = SetThreadErrorMode(SEM_FAILCRITICALERRORS, Some(&mut was));
+            let there = GetVolumeInformationW(&root, Some(&mut b), None, None, None, None).is_ok();
+            let there = GetDiskFreeSpaceExW(&root, Some(&mut free), Some(&mut total), None).is_ok() && there && total > 0;
+            let _ = SetThreadErrorMode(was, None);
+            there.then(|| Drive { label: crate::util::text(&b).trim().into(), room: Some((free, total)), ..self })
+        }
+    }
+}
+/// All that have a letter, whether something is in them or not. Nothing is asked of them yet.
+pub fn drives() -> Vec<Drive> {
+    let mask = unsafe { GetLogicalDrives() };
+    let letters = (b'A'..=b'Z').filter(|l| mask & 1 << (l - b'A') != 0).map(char::from);
+    let all = letters.filter_map(|letter| {
+        let kind = match unsafe { GetDriveTypeW(&HSTRING::from(format!("{letter}:\\"))) } {
+            2 => Kind::Stick,
+            4 => Kind::Far,
+            5 => Kind::Disc,
+            3 | 6 => Kind::Fixed,
+            _ => return None,
+        };
+        Some(Drive { letter, kind, label: String::new(), room: None })
     });
     all.collect()
-}
-/// The letters of the drives that are somewhere else.
-pub fn remote() -> Vec<char> {
-    const REMOTE: u32 = 4;
-    let mask = unsafe { GetLogicalDrives() };
-    (b'A'..=b'Z').filter(|l| mask & 1 << (l - b'A') != 0).map(char::from).filter(|l| unsafe { GetDriveTypeW(&HSTRING::from(format!("{l}:\\"))) } == REMOTE).collect()
 }
 /// The part of a screen that is free for windows: x, y, width, height.
 pub fn free(monitor: isize) -> Option<[i32; 4]> {
@@ -63,5 +112,27 @@ pub fn dress(h: isize) {
                 SendMessageW(hwnd(h), WM_SETICON, Some(WPARAM(which as usize)), Some(LPARAM(i.hIcon.0 as isize)));
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn folders_have_names() {
+        let own = |k: &str| named(k).map(|n| n.0);
+        assert_eq!(own(r"D:\gone\there"), Some("there".into()));
+        assert_eq!((own("D:\\"), own(r"\\server\share\dir")), (Some("D:".into()), Some("dir".into())));
+        assert_eq!(own("shell:NoSuchFolder"), None);
+        for k in smooth_core::files::KNOWN {
+            assert!(named(k).is_some_and(|(n, p)| !n.is_empty() && Path::new(&p).is_absolute()), "{k}");
+        }
+    }
+    #[test]
+    fn the_disk_of_windows_has_room() {
+        let c = std::env::var("SystemDrive").unwrap();
+        let d = drives().into_iter().find(|d| c.starts_with(d.letter)).unwrap();
+        assert!(d.kind == Kind::Fixed && d.room.is_none());
+        assert!(d.look().unwrap().room.is_some_and(|(free, all)| free < all));
     }
 }

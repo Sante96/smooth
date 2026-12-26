@@ -82,6 +82,8 @@ struct Shared {
     tell: Box<dyn Fn(News)>,
     dark: bool,
     covered: Cell<bool>,
+    /// Another list is seen in its place.
+    hidden: Cell<bool>,
     /// Of the corners, in pixels.
     round: Cell<i32>,
     /// Whether all that is in the folder has been found.
@@ -282,7 +284,7 @@ impl Shared {
     }
     /// The list is about to go elsewhere. A picture of it stands before it until the new one is ready.
     fn leave(&self, way: Way) {
-        if self.rest.get().is_zero() || self.step.get() == Move::Still && self.covered.get() {
+        if self.hidden.get() || self.rest.get().is_zero() || self.step.get() == Move::Still && self.covered.get() {
             return;
         }
         if self.step.get() == Move::Coming {
@@ -734,6 +736,7 @@ impl Folder {
                 tell: Box::new(tell),
                 dark,
                 covered: Default::default(),
+                hidden: Default::default(),
                 round: Default::default(),
                 whole: Default::default(),
                 slide: Default::default(),
@@ -907,6 +910,23 @@ impl Folder {
             Deed::Paste if unsafe { view.GetWindow() }.is_ok_and(|h| self.paste_aside(h)) => Ok(()),
             Deed::Paste => menu(SVGIO_BACKGROUND, s!("paste")),
         };
+    }
+    /// Of several lists in the same place only one is seen.
+    pub fn show(&self, on: bool) {
+        self.s.hidden.set(!on);
+        if !on && self.s.step.get() != Move::Still {
+            self.s.seen();
+        }
+        if let Some(h) = self.s.window() {
+            let flags = SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | if on { SWP_SHOWWINDOW } else { SWP_HIDEWINDOW };
+            unsafe {
+                let _ = SetWindowPos(h, Some(HWND_TOP), 0, 0, 0, 0, flags);
+                if on {
+                    // Now, before the other one goes.
+                    let _ = RedrawWindow(Some(h), None, None, RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN | RDW_UPDATENOW);
+                }
+            }
+        }
     }
     /// Give the list the keyboard.
     pub fn focus(&self) {

@@ -254,6 +254,19 @@ read all it can know about every file, which takes ten times as long, so there o
 The path and the search are drawn and written by us: the window has the keyboard while one of them is in use, otherwise the list has it. Where a written
 path leads is found out on a thread, since a server that is not there takes its time.
 
+Every tab has a list of its own (`Tab` in `shell/files.rs`), and only one is shown. The others go on hearing what happens in their folders, but move no
+pictures. A tab that is closed is taken apart in the loop of the program and nowhere else, as its list may be in the middle of something. After an
+update a window opens again with all of its tabs: `--files --tab=1 <folder> <folder>`.
+
+The favourites are kept in `files.json`, those of Windows by name (`shell:Desktop`), so that they are found when they are moved. All windows are told
+when the list changes. Whether another favourite is still there is not looked up: it may be on a stick, or on a server that does not answer. Drives far
+away are asked last and never twice at a time; until they answer they are shown without their room.
+
+What we draw takes files too (`platform/onto.rs`): one drop target for the window asks what is under the pointer, and hands everything on to the target
+Windows has for that folder, drive or bin. So moving, copying, Ctrl, Shift and the right button are as in Explorer. A folder let go between two
+favourites is reported as a link, never as moved, or the program it came from would delete it. The menu of drives and of the bin is that of Windows; only
+“Open” is done by us.
+
 The acrylic and the dark lists are not documented. If a function is missing, the second way is used.
 
 ## Notification-area icons

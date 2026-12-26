@@ -29,6 +29,14 @@ pub fn target(args: &[String]) -> Target {
     }
 }
 
+/// The folders of a window with several, and which of them is in front: `--tab=1 C:\a C:\b`.
+pub fn targets(args: &[String]) -> (Vec<Target>, usize) {
+    let (on, rest): (Vec<_>, Vec<_>) = args.iter().cloned().partition(|a| a.starts_with("--tab="));
+    let all: Vec<_> = if rest.first().is_none_or(|a| a == "--select") { vec![target(&rest)] } else { rest.iter().map(|a| target(std::slice::from_ref(a))).collect() };
+    let on = on.first().and_then(|a| a["--tab=".len()..].parse().ok()).unwrap_or(0);
+    (all.clone(), on.min(all.len() - 1))
+}
+
 /// What somebody typed as a path, the way Windows wants it: copied with its quotes, or with the wrong slashes.
 pub fn typed(text: &str) -> Target {
     let t = text.trim().trim_matches('"').trim();
@@ -49,6 +57,9 @@ pub fn by_name(words: &str) -> Option<String> {
 pub const LIST_ROUND: f32 = 7.0;
 
 pub struct Parts {
+    pub tabs: Rect,
+    /// Where one is, and where else one can go.
+    pub bar: Rect,
     /// The row of commands.
     pub tools: Rect,
     pub side: Option<Rect>,
@@ -58,7 +69,10 @@ pub struct Parts {
 
 /// Where things are in a window of this size.
 pub fn parts(w: f32, h: f32) -> Parts {
-    let tools = rect(12.0, 52.0, (w - 24.0).max(0.0), 34.0);
+    // The buttons of the window are beside them.
+    let tabs = rect(12.0, 8.0, (w - 24.0 - 122.0).max(0.0), 34.0);
+    let bar = rect(12.0, 48.0, (w - 24.0).max(0.0), 32.0);
+    let tools = rect(12.0, 84.0, (w - 24.0).max(0.0), 34.0);
     let top = tools.bottom() + 8.0;
     let side = (w >= 720.0).then(|| rect(12.0, top, 214.0, (h - top - 12.0).max(0.0)));
     let x = if side.is_some() { 238.0 } else { 12.0 };
@@ -66,7 +80,15 @@ pub fn parts(w: f32, h: f32) -> Parts {
     let card = rect(x, top, (w - x - 12.0).max(0.0), (h - top - 38.0).max(0.0));
     // Files leave it at the edge of the card, not before.
     let list = rect(card.x + 8.0, card.y, (card.w - 16.0).max(0.0), card.h);
-    Parts { tools, side, card, list }
+    Parts { tabs, bar, tools, side, card, list }
+}
+/// Between two tabs.
+pub const TAB_GAP: f32 = 4.0;
+/// How wide each of `n` tabs is, with room for the button that opens another.
+pub fn tab_width(n: usize, room: f32) -> f32 {
+    let n = n.max(1) as f32;
+    // shortcut: they only get narrower, down to a few pixels with dozens of them. Then they would have to scroll.
+    (((room - 38.0 + TAB_GAP) / n) - TAB_GAP).clamp(8.0, 200.0)
 }
 
 /// The first piece of a path that is shown: as many from the end as there is room for, and always the last.
@@ -176,6 +198,17 @@ impl<T: Copy + Default + PartialEq> Looks<T> {
     }
 }
 
+/// The folders on the left, as long as nobody has changed them. Windows knows these by name, wherever they are.
+pub const KNOWN: [&str; 6] = ["shell:Desktop", "shell:Downloads", "shell:Personal", "shell:My Pictures", "shell:My Music", "shell:My Video"];
+/// Put a folder there, or move it there if it is in the list already. `at` is counted before anything moves.
+pub fn put(list: &mut Vec<String>, key: &str, mut at: usize) {
+    if let Some(i) = list.iter().position(|k| k.eq_ignore_ascii_case(key)) {
+        list.remove(i);
+        at -= (i < at) as usize;
+    }
+    list.insert(at.min(list.len()), key.into());
+}
+
 /// What the window remembers. `place` is x, y, width, height.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -183,8 +216,16 @@ pub struct Prefs {
     pub looks: Looks,
     /// Folders that somebody sorted. For the others Windows knows best: downloads go by date.
     pub orders: Looks<Option<Order>>,
+    /// The folders on the left. `None`: those of Windows.
+    pub places: Option<Vec<String>>,
     pub place: Option<[i32; 4]>,
     pub full: bool,
+}
+
+impl Prefs {
+    pub fn places(&self) -> Vec<String> {
+        self.places.clone().unwrap_or_else(|| KNOWN.map(String::from).into())
+    }
 }
 
 /// Where the window opens. `screens` are x, y, width, height, and `here` is the one in use.
@@ -213,6 +254,34 @@ pub fn placed(p: &Prefs, screens: &[[i32; 4]], here: usize) -> [i32; 4] {
 mod tests {
     use super::*;
     use crate::i18n::{set, Tongue};
+    #[test]
+    fn a_window_with_several_folders() {
+        let all = |a: &[&str]| targets(&a.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+        let f = |p: &str| Target::Folder(p.into());
+        assert_eq!(all(&[]), (vec![Target::ThisPc], 0));
+        assert_eq!(all(&["--tab=1", r"C:\a", r"C:\b"]), (vec![f(r"C:\a"), f(r"C:\b")], 1));
+        assert_eq!(all(&["--tab=9", r"C:\a"]), (vec![f(r"C:\a")], 0));
+        assert_eq!(all(&["--select", r"C:\a\b.txt"]), (vec![Target::Select(r"C:\a\b.txt".into())], 0));
+    }
+    #[test]
+    fn tabs_fit_in_their_row() {
+        assert_eq!((tab_width(1, 1034.0), tab_width(3, 1034.0)), (200.0, 200.0));
+        for n in 1..20 {
+            assert!((tab_width(n, 494.0) + TAB_GAP) * n as f32 + 34.0 <= 494.01, "{n}");
+        }
+    }
+    #[test]
+    fn favourites_are_added_and_moved() {
+        let mut l: Vec<String> = Prefs::default().places();
+        put(&mut l, r"D:\new", 1);
+        assert_eq!((l.len(), l[1].as_str(), l[2].as_str()), (7, r"D:\new", KNOWN[1]));
+        put(&mut l, r"d:\NEW", 3);
+        assert_eq!((l.len(), l[2].as_str(), l[3].as_str()), (7, r"d:\NEW", KNOWN[2]));
+        put(&mut l, r"d:\new", 0);
+        assert_eq!((l.len(), l[0].as_str()), (7, r"d:\new"));
+        put(&mut l, r"d:\new", 99);
+        assert_eq!(l[6], r"d:\new");
+    }
     #[test]
     fn a_search_by_name() {
         assert_eq!(by_name("two  words").as_deref(), Some(r#"System.FileName:~~"two" System.FileName:~~"words""#));
@@ -243,10 +312,11 @@ mod tests {
     #[test]
     fn the_parts_of_the_window() {
         let p = parts(1180.0, 740.0);
-        assert_eq!(p.tools, rect(12.0, 52.0, 1156.0, 34.0));
-        assert_eq!(p.side, Some(rect(12.0, 94.0, 214.0, 634.0)));
-        assert_eq!(p.card, rect(238.0, 94.0, 930.0, 608.0));
-        assert_eq!(p.list, rect(246.0, 94.0, 914.0, 608.0));
+        assert_eq!(p.tabs, rect(12.0, 8.0, 1034.0, 34.0));
+        assert_eq!(p.tools, rect(12.0, 84.0, 1156.0, 34.0));
+        assert_eq!(p.side, Some(rect(12.0, 126.0, 214.0, 602.0)));
+        assert_eq!(p.card, rect(238.0, 126.0, 930.0, 576.0));
+        assert_eq!(p.list, rect(246.0, 126.0, 914.0, 576.0));
         let small = parts(640.0, 420.0); // under 720 the column hides
         assert_eq!((small.side, small.card.x), (None, 12.0));
         let none = parts(0.0, 0.0);

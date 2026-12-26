@@ -15,6 +15,7 @@ use smooth_core::tasks::Task;
 use smooth_core::usage::Plan;
 use smooth_platform as os;
 use smooth_platform::image::Pixels;
+use smooth_platform::places::Drive;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::rc::Rc;
@@ -236,6 +237,15 @@ pub enum FilesAct {
     Crumb(usize),
     /// A folder from the column on the left.
     Place(String),
+    /// Add a tab, go to one, close one.
+    NewTab,
+    Tab(usize),
+    Shut(usize),
+    /// Open a favourite in a tab of its own, or take it off the list.
+    Aside(usize),
+    Forget(usize),
+    /// The menu Windows has for what has this path.
+    Native(String),
     /// The path becomes text.
     Write,
     /// No search any more.
@@ -255,11 +265,26 @@ pub enum FilesMenu {
     New,
     Sort,
     View,
+    /// Of a favourite.
+    Place(usize),
 }
 
-/// What that window shows around the list. Fixed drives are in `stats.disks`.
+/// A folder in the column on the left.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Favourite {
+    /// What is remembered of it.
+    pub key: String,
+    pub name: String,
+    pub glyph: char,
+    pub path: String,
+}
+
+/// What that window shows around the list.
 #[derive(Clone, Debug, Default)]
 pub struct FilesView {
+    /// The name and the path of the folder in every tab, and which one is seen.
+    pub tabs: Vec<(String, String)>,
+    pub tab: usize,
     /// The names of the folders down to the open one.
     pub trail: Vec<String>,
     /// Its path.
@@ -275,10 +300,12 @@ pub struct FilesView {
     pub order: Option<Order>,
     /// There are files on the clipboard.
     pub paste: bool,
-    /// Name, glyph and path.
-    pub places: Vec<(String, char, String)>,
-    /// Letters of network drives: how much room they have may take long to find out.
-    pub remote: Vec<char>,
+    pub places: Vec<Favourite>,
+    pub drives: Vec<Drive>,
+    /// Files are being dragged over what does this.
+    pub onto: Option<FilesAct>,
+    /// A folder is being dragged between the favourites, to before this one.
+    pub gap: Option<usize>,
     /// The list lies on a plain colour instead of glass.
     pub solid: bool,
     /// It fills the screen.

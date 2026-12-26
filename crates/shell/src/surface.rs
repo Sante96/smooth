@@ -644,6 +644,10 @@ impl Page {
             _ => r,
         })
     }
+    /// A point of the page as one of the scrolled part, and whether it can be seen there.
+    pub fn inside(&self, x: f32, y: f32) -> Option<((f32, f32), bool)> {
+        self.body.as_ref().map(|b| ((x - b.area.x, y - b.area.y + b.scroll), b.area.contains(x, y)))
+    }
     /// Whether something in the scrolled part can be seen.
     pub fn in_view(&self, r: Rect) -> bool {
         self.body.as_ref().is_none_or(|b| r.bottom() > b.area.y + 2.0 && r.y < b.area.bottom() - 2.0)

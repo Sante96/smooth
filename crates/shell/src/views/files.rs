@@ -3,12 +3,13 @@ use crate::state::*;
 use crate::ui::*;
 use smooth_compose::{Align, Painter, TextStyle};
 use smooth_core::color::{rgb, Color, Palette};
-use smooth_core::files::{first_shown, on_disk, parts, status, By, Deed, Look, Order};
+use smooth_core::files::{first_shown, on_disk, parts, status, tab_width, By, Deed, Look, Order, TAB_GAP};
 use smooth_core::i18n::tr;
 use smooth_core::{rect, Rect};
+use smooth_platform::places::{Drive, Kind};
 
 /// How high the part is by which the window can be taken, where nothing can be clicked.
-pub const HEAD: f32 = 50.0;
+pub const HEAD: f32 = 46.0;
 const ROUND: f32 = 14.0;
 /// Between two pieces of the path.
 const GAP: f32 = 16.0;
@@ -25,27 +26,30 @@ pub fn draw(ui: &mut Ui) {
     for (glyph, label, keys, act) in
         [(g::BACK, tr("Back"), "Alt+\u{2190}", FilesAct::Back), (g::FORWARD, tr("Forward"), "Alt+\u{2192}", FilesAct::Forward), (g::UP, tr("One folder up"), "Alt+\u{2191}", FilesAct::Up)]
     {
-        let r = rect(x, 12.0, 34.0, 32.0);
+        let r = rect(x, p.bar.y, 34.0, p.bar.h);
         ui.p.icon(glyph, r, 13.0, c.text);
         ui.spot(r, label, 10.0, Act::Files(act)).tip = Some(format!("{label}\n{keys}"));
         x += 36.0;
     }
     let x = p.card.x.max(x + 8.0);
-    let end = a.w - 12.0 - 114.0;
-    let r = rect(end - 12.0 - if a.w >= 900.0 { 220.0 } else { 150.0 }, 12.0, if a.w >= 900.0 { 220.0 } else { 150.0 }, 32.0);
+    let wide = if a.w >= 900.0 { 240.0 } else { 170.0 };
+    let r = rect(p.bar.right() - wide, p.bar.y, wide, p.bar.h);
     path(ui, rect(x, r.y, r.x - 8.0 - x, r.h));
     search(ui, r);
 
+    tabs(ui, p.tabs);
+    let end = a.w - 12.0 - 114.0;
     let max = if f.full { (g::RESTORE, tr("Restore")) } else { (g::MAXIMISE, tr("Maximise")) };
     for (i, (glyph, label, act)) in [(g::MINIMISE, tr("Minimise"), FilesAct::Min), (max.0, max.1, FilesAct::Max), (g::LEAVE, tr("Close"), FilesAct::Close)].into_iter().enumerate() {
-        let r = rect(end + i as f32 * 38.0, 12.0, 36.0, 32.0);
+        let r = rect(end + i as f32 * 38.0, 9.0, 36.0, 32.0);
         ui.p.icon(glyph, r, 10.0, c.text);
         ui.spot(r, label, 10.0, Act::Files(act)).tip = Some(label.into());
     }
 
     if let Some(side) = p.side {
         ui.p.fill(side, ROUND, if f.solid { c.card } else { light });
-        places(ui, side);
+        let area = side.inset(6.0, 6.0);
+        ui.out.body = Some((area, column(f, area).last().map_or(0.0, |b| b.1.bottom() + 2.0)));
     }
 
     let foot = rect(p.card.x + 8.0, p.card.bottom() + 3.0, p.card.w - 8.0, 30.0);
@@ -67,6 +71,44 @@ pub fn draw(ui: &mut Ui) {
     }
     ui.text(&words, rect(foot.x, foot.y, (foot.w - 88.0).max(0.0), foot.h), 12.0, 400, c.dim);
     tools(ui, p.tools);
+}
+
+/// Light up what files are dragged over.
+fn lit(ui: &Ui, r: Rect, q: f32, act: &FilesAct) {
+    if ui.st.files.onto.as_ref() == Some(act) {
+        ui.p.fill(r, q, ui.c.accent.alpha(0.4));
+    }
+}
+
+/// Every folder that is open here, and room to take the window by.
+fn tabs(ui: &mut Ui, row: Rect) {
+    let (f, c) = (&ui.st.files, ui.c);
+    let w = tab_width(f.tabs.len(), row.w);
+    let mut x = row.x;
+    for (i, (name, path)) in f.tabs.iter().enumerate() {
+        let (r, on) = (rect(x, row.y, w, row.h), i == f.tab);
+        x += w + TAB_GAP;
+        if on {
+            ui.out.slab = Some((r, 10.0));
+        }
+        lit(ui, r, 10.0, &FilesAct::Tab(i));
+        let (wide, cross) = (w >= 80.0, w >= 80.0 || on && w >= 44.0);
+        if wide {
+            ui.p.icon(g::FOLDER, rect(r.x + 8.0, r.y, 20.0, r.h), 13.0, if on { c.accent } else { c.dim });
+        }
+        let from = r.x + if wide { 34.0 } else { 8.0 };
+        ui.text(name, rect(from, r.y, (r.right() - if cross { 30.0 } else { 6.0 } - from).max(0.0), r.h), 13.0, if on { 600 } else { 400 }, if on { c.text } else { c.dim });
+        let s = ui.spot(r, name, 10.0, Act::Files(FilesAct::Tab(i)));
+        (s.role, s.tip) = (Role::Radio(on), Some(if on_disk(path) { format!("{name}\n{path}") } else { name.clone() }));
+        if cross {
+            let (r, label) = (rect(r.right() - 28.0, r.y + 7.0, 20.0, 20.0), tr("Close the tab"));
+            ui.p.icon(g::LEAVE, r, 8.0, c.dim);
+            ui.spot(r, label, 6.0, Act::Files(FilesAct::Shut(i))).tip = Some(format!("{label}\nCtrl+W"));
+        }
+    }
+    let (r, label) = (rect(x, row.y, 34.0, row.h), tr("New tab"));
+    ui.p.icon(g::ADD, r, 12.0, c.text);
+    ui.spot(r, label, 10.0, Act::Files(FilesAct::NewTab)).tip = Some(format!("{label}\nCtrl+T"));
 }
 
 /// New things, what can be done with the selected ones, and how all of them are seen: the row that File Explorer has too.
@@ -133,6 +175,9 @@ pub fn lines(f: &FilesView, m: FilesMenu) -> Vec<Line> {
         ]
         .map(|(label, l)| Some((if f.look == l { g::CHECK } else { ' ' }, label, FilesAct::Look(l))))
         .into(),
+        FilesMenu::Place(i) => {
+            vec![Some((g::ADD, tr("Open in a new tab"), FilesAct::Aside(i))), Some((g::UNPIN, tr("Remove from this list"), FilesAct::Forget(i)))]
+        }
         FilesMenu::Sort => {
             let down = f.order.is_some_and(|o| o.down);
             let mark = |on| if on { g::CHECK } else { ' ' };
@@ -245,6 +290,7 @@ fn path(ui: &mut Ui, bar: Rect) {
     for i in first_shown(&widths, GAP, end - *x - 30.0)..widths.len() {
         let last = i + 1 == widths.len();
         let r = rect(*x, bar.y + 3.0, widths[i].min(end - *x - 30.0).max(24.0), bar.h - 6.0);
+        lit(ui, r, 10.0, &FilesAct::Crumb(i));
         ui.center(&f.trail[i], r.inset(8.0, 0.0), 14.0, if last { 600 } else { 400 }, if last { c.text } else { c.dim });
         ui.spot(r, &f.trail[i], 10.0, Act::Files(FilesAct::Crumb(i)));
         *x = r.right();
@@ -273,63 +319,117 @@ fn search(ui: &mut Ui, mut r: Rect) {
     }
 }
 
-fn places(ui: &mut Ui, side: smooth_core::Rect) {
-    let (st, c) = (ui.st, ui.c);
-    let f = &st.files;
-    let mut a = side.inset(6.0, 8.0);
-    // shortcut: what does not fit is left out, until the column can be scrolled (piece 3).
-    for (name, glyph, path) in &f.places {
-        if a.h < 36.0 {
-            return;
-        }
-        row(ui, a.cut_top(36.0), *glyph, name, path);
-        a.cut_top(2.0);
+/// What is in the column on the left.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Entry {
+    /// There are no favourites.
+    Hint,
+    Place(usize),
+    Line,
+    Drive(usize),
+    Bin,
+}
+/// What Windows calls the recycle bin.
+pub const BIN: &str = "::{645FF040-5081-101B-9F08-00AA002F954E}";
+/// Where everything is in the column, if it is seen through this window. The bin is always at the end.
+fn column(f: &FilesView, a: Rect) -> Vec<(Entry, Rect)> {
+    let (mut v, mut y) = (vec![], 2.0);
+    let mut put = |e, h: f32, gap| {
+        v.push((e, rect(0.0, y, a.w, h)));
+        y += h + gap;
+        y
+    };
+    if f.places.is_empty() {
+        put(Entry::Hint, 36.0, 2.0);
     }
-    if a.h < 13.0 + 52.0 {
-        return;
+    for i in 0..f.places.len() {
+        put(Entry::Place(i), 36.0, 2.0);
     }
-    if !f.places.is_empty() {
-        ui.p.fill(rect(a.x + 10.0, a.y + 6.0, a.w - 20.0, 1.0), 0.0, c.line);
-        a.cut_top(13.0);
+    let mut end = put(Entry::Line, 11.0, 2.0);
+    for (i, d) in f.drives.iter().enumerate() {
+        end = put(Entry::Drive(i), if d.room.is_some() { 52.0 } else { 36.0 }, 2.0);
     }
-    for d in &st.stats.disks {
-        if a.h < 52.0 {
-            return;
+    let y = (end + 13.0).max(a.h - 38.0);
+    v.push((Entry::Line, rect(0.0, y - 13.0, a.w, 11.0)));
+    v.push((Entry::Bin, rect(0.0, y, a.w, 36.0)));
+    v
+}
+/// Before which favourite something would come that is let go at this height of the column; `None` if it is on one, or somewhere else.
+pub fn between(f: &FilesView, y: f32) -> Option<usize> {
+    if f.places.is_empty() {
+        return (y < 40.0).then_some(0);
+    }
+    let (i, part) = (((y - 1.0) / 38.0).max(0.0), ((y - 1.0) / 38.0).max(0.0).fract());
+    match (i as usize, part) {
+        (i, p) if i < f.places.len() && p < 0.25 => Some(i),
+        (i, p) if i < f.places.len() && p > 0.75 => Some(i + 1),
+        (i, p) if i == f.places.len() && p < 0.3 => Some(i),
+        _ => None,
+    }
+}
+/// Which favourite is at this height, or the nearest one.
+pub fn nearest(f: &FilesView, y: f32) -> usize {
+    (((y - 1.0) / 38.0).max(0.0) as usize).min(f.places.len().saturating_sub(1))
+}
+
+pub fn body(ui: &mut Ui) {
+    let (f, c) = (&ui.st.files, ui.c);
+    for (e, r) in column(f, ui.p.area()) {
+        match e {
+            Entry::Hint => ui.center(tr("Drag folders here"), r, 12.0, 400, c.faint),
+            Entry::Line => ui.p.fill(rect(r.x + 10.0, r.cy(), r.w - 20.0, 1.0), 0.0, c.line),
+            Entry::Place(i) => {
+                let p = &f.places[i];
+                row(ui, r, p.glyph, &p.name, &p.path).alt = Act::Files(FilesAct::Menu(FilesMenu::Place(i)));
+            }
+            Entry::Bin => {
+                row(ui, r, g::DELETE, tr("Recycle Bin"), BIN).alt = Act::Files(FilesAct::Native(BIN.into()));
+            }
+            Entry::Drive(i) => drive(ui, r, &f.drives[i]),
         }
-        let r = a.cut_top(52.0);
-        a.cut_top(2.0);
-        let name = if d.label.is_empty() { format!("{} ({}:)", tr("Disk"), d.letter) } else { format!("{} ({}:)", d.label, d.letter) };
-        row(ui, rect(r.x, r.y, r.w, 32.0), g::DISK, &name, &format!("{}:\\", d.letter));
-        let s = ui.out.spots.last_mut().unwrap();
-        (s.r, s.detail) = (r, format!("{} {}", bytes(d.free), tr("free")));
-        if let Some((slab, _)) = ui.out.slab.as_mut().filter(|s| s.0.y == r.y) {
-            *slab = r;
-        }
+    }
+    if let Some(i) = f.gap {
+        ui.p.fill(rect(8.0, 38.0 * i as f32, ui.p.area().w - 16.0, 2.0), 1.0, c.accent);
+    }
+}
+fn drive(ui: &mut Ui, r: Rect, d: &Drive) {
+    let c = ui.c;
+    let glyph = match d.kind {
+        Kind::Fixed => g::DISK,
+        Kind::Stick => g::STICK,
+        Kind::Disc => g::DISC,
+        Kind::Far => g::NETWORK,
+    };
+    let name = match d.label.as_str() {
+        "" if d.kind == Kind::Far => format!("{}:", d.letter),
+        "" => format!("{} ({}:)", tr("Disk"), d.letter),
+        l => format!("{l} ({}:)", d.letter),
+    };
+    let path = format!("{}:\\", d.letter);
+    let detail = d.room.map(|(free, _)| format!("{} {}", bytes(free), tr("free"))).unwrap_or_default();
+    let s = row(ui, r, glyph, &name, &path);
+    (s.alt, s.detail) = (Act::Files(FilesAct::Native(path)), detail.clone());
+    if let Some((free, total)) = d.room {
         let t = rect(r.x + 38.0, r.y + 24.0, r.w - 46.0, 14.0);
-        ui.text(&format!("{} {}", bytes(d.free), tr("free")), t, 10.5, 400, c.dim);
-        let v = 1.0 - d.free as f32 / d.total.max(1) as f32;
+        ui.text(&detail, t, 10.5, 400, c.dim);
+        let v = 1.0 - free as f32 / total.max(1) as f32;
         let b = rect(t.x, r.y + 42.0, t.w, 3.0);
         ui.p.fill(b, 1.5, c.track);
         ui.p.fill(rect(b.x, b.y, (b.w * v).max(3.0), b.h), 1.5, super::bar::load_color(&c, v));
     }
-    for l in &f.remote {
-        if a.h < 36.0 {
-            return;
-        }
-        row(ui, a.cut_top(36.0), g::NETWORK, &format!("{l}:"), &format!("{l}:\\"));
-        a.cut_top(2.0);
-    }
 }
-
-fn row(ui: &mut Ui, r: smooth_core::Rect, glyph: char, name: &str, path: &str) {
-    let c = ui.c;
+/// The sign and the name are at the top, whatever is below them.
+fn row<'u>(ui: &'u mut Ui, r: Rect, glyph: char, name: &str, path: &str) -> &'u mut Spot {
+    let (c, act) = (ui.c, FilesAct::Place(path.into()));
     let on = !path.is_empty() && ui.st.files.here.eq_ignore_ascii_case(path);
     if on {
-        ui.out.slab = Some((r, 10.0));
+        ui.p.fill(r, 10.0, c.slab());
     }
-    ui.p.icon(glyph, rect(r.x + 8.0, r.y, 22.0, r.h), 15.0, if on { c.text } else { c.accent });
-    ui.text(name, rect(r.x + 38.0, r.y, r.w - 44.0, r.h), 13.0, if on { 600 } else { 400 }, c.text);
-    ui.spot(r, name, 10.0, Act::Files(FilesAct::Place(path.into())));
+    lit(ui, r, 10.0, &act);
+    let h = r.h.min(if r.h > 36.0 { 32.0 } else { 36.0 });
+    ui.p.icon(glyph, rect(r.x + 8.0, r.y, 22.0, h), 15.0, if on { c.text } else { c.accent });
+    ui.text(name, rect(r.x + 38.0, r.y, r.w - 44.0, h), 13.0, if on { 600 } else { 400 }, c.text);
+    ui.spot(r, name, 10.0, Act::Files(act))
 }
 
 #[cfg(test)]
@@ -346,23 +446,51 @@ mod tests {
         assert_eq!((at(2.0), at(6.0), at(5.0 + 32.0 * 4.0 + 4.0), at(5.0 + 32.0 * 4.0 + 10.0), at(900.0)), (None, Some(0), None, Some(5), None));
         assert_eq!(menu_at(&all, 200.0, 199.0, 6.0), None);
     }
-    fn drawn(w: f32, h: f32) -> Vec<Spot> {
+    /// What can be clicked around the list, and in the column.
+    fn drawn(w: f32, h: f32) -> (Vec<Spot>, Vec<Spot>) {
         let gfx = Gfx::new().unwrap();
         let mut st = crate::render::demo(true, None, None);
         crate::render::folders(&mut st, false);
-        let mut out = Out::default();
+        let (mut out, mut inner) = (Out::default(), Out::default());
         gfx.offscreen(w as u32, h as u32, 1.0, |p| {
             let mut ui = Ui::new(p, &st, Ctx { apps: 0, monitor: 0, w, h });
             draw(&mut ui);
             out = ui.out;
         })
         .unwrap();
-        out.spots
+        if let Some((a, total)) = out.body {
+            let draw = |p: &mut Painter| {
+                let mut ui = Ui::new(p, &st, Ctx { apps: 0, monitor: 0, w, h });
+                body(&mut ui);
+                inner = ui.out;
+            };
+            gfx.offscreen(a.w as u32, total as u32, 1.0, draw).unwrap();
+        }
+        (out.spots, inner.spots)
+    }
+    #[test]
+    fn the_column_has_everything_and_an_end() {
+        let mut st = crate::render::demo(true, None, None);
+        crate::render::folders(&mut st, false);
+        let f = &mut st.files;
+        for h in [100.0, 900.0] {
+            let all = column(f, rect(0.0, 0.0, 200.0, h));
+            assert!(all.windows(2).all(|p| p[0].1.bottom() <= p[1].1.y), "{h}");
+            let (last, r) = all.last().unwrap();
+            assert!(*last == Entry::Bin && r.bottom() + 2.0 >= h);
+            // The same again when only its whole height is known.
+            assert_eq!(all, column(f, rect(0.0, 0.0, 200.0, r.bottom() + 2.0)));
+        }
+        let at = |i: usize| column(f, rect(0.0, 0.0, 200.0, 100.0))[i].1;
+        assert_eq!((between(f, at(0).y + 1.0), between(f, at(0).cy()), between(f, at(1).y - 1.0), between(f, at(5).bottom() + 1.0)), (Some(0), None, Some(1), Some(6)));
+        assert_eq!((between(f, at(7).cy()), nearest(f, -9.0), nearest(f, at(2).cy()), nearest(f, 999.0)), (None, 0, 2, 5));
+        f.places.clear();
+        assert_eq!((between(f, 10.0), between(f, 60.0)), (Some(0), None));
     }
     #[test]
     fn everything_can_be_clicked_and_the_list_is_free() {
         let _queue = crate::render::queue().unwrap();
-        let spots = drawn(1180.0, 740.0);
+        let (spots, inner) = drawn(1180.0, 740.0);
         let count = |t: fn(&FilesAct) -> bool| spots.iter().filter(|s| matches!(&s.act, Act::Files(a) if t(a))).count();
         for one in [
             count(|a| matches!(a, FilesAct::Back)),
@@ -384,20 +512,24 @@ mod tests {
             assert_eq!(one, 1);
         }
         assert_eq!(count(|a| matches!(a, FilesAct::Crumb(_))), 4);
-        assert_eq!(count(|a| matches!(a, FilesAct::Place(_))), 6 + 2 + 1);
+        assert_eq!((count(|a| matches!(a, FilesAct::Tab(_))), count(|a| matches!(a, FilesAct::Shut(_))), count(|a| matches!(a, FilesAct::NewTab))), (3, 3, 1));
+        // The favourites, the drives and the bin. All of them have a menu.
+        assert_eq!(inner.iter().filter(|s| matches!(s.act, Act::Files(FilesAct::Place(_))) && !matches!(s.alt, Act::None)).count(), 6 + 4 + 1);
         let apart = |a: Rect, b: Rect| a.right() <= b.x || b.right() <= a.x || a.bottom() <= b.y || b.bottom() <= a.y;
         for s in &spots {
             assert!(!s.label.is_empty() && apart(s.r, parts(1180.0, 740.0).list), "{}", s.label);
         }
+        // Only the cross lies on something else, its tab.
+        let free = |s: &Spot, o: &Spot| apart(o.r, s.r) || matches!((&s.act, &o.act), (Act::Files(FilesAct::Shut(a)), Act::Files(FilesAct::Tab(b))) if a == b);
         for (i, s) in spots.iter().enumerate() {
-            assert!(spots[..i].iter().all(|o| apart(o.r, s.r)), "{}", s.label);
+            assert!(spots[..i].iter().all(|o| free(s, o)), "{}", s.label);
         }
 
-        let small = drawn(640.0, 420.0);
-        assert!(!small.iter().any(|s| matches!(s.act, Act::Files(FilesAct::Place(_)))));
+        let (small, none) = drawn(640.0, 420.0);
+        assert!(none.is_empty());
         assert!(small.iter().any(|s| matches!(s.act, Act::Files(FilesAct::Crumb(3)))));
         for (i, s) in small.iter().enumerate() {
-            assert!(s.r.x >= 0.0 && s.r.right() <= 640.0 && small[..i].iter().all(|o| apart(o.r, s.r)), "{}", s.label);
+            assert!(s.r.x >= 0.0 && s.r.right() <= 640.0 && small[..i].iter().all(|o| free(s, o)), "{}", s.label);
         }
     }
 }

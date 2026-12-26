@@ -98,7 +98,8 @@ Non sono stati provati: tasto destro, trascinamento, scorciatoie, ridimensioname
 - **Dischi:** nome, spazio libero e barra. Chiavette e dischi compaiono e spariscono da soli. Quelli di rete si vedono subito e
   mostrano lo spazio quando rispondono. Il tasto destro apre il menu di Windows, con "Espelli".
 - **Cestino** in fondo; col tasto destro si svuota, con la conferma di Windows.
-- Si possono trascinare file su preferiti, dischi e cestino. Sposta o copia secondo le regole di Windows, comprese quelle di Ctrl e
+- Si possono trascinare file su preferiti, dischi e cestino, e anche sui pezzi del percorso e sulle schede; tenendoli fermi su una
+  scheda, si passa a quella (aggiunto il 26/12/2026). Sposta o copia secondo le regole di Windows, comprese quelle di Ctrl e
   Maiusc. Su un preferito, una cartella lasciata *tra* due voci diventa un preferito; lasciata *sopra* una voce, ci finisce dentro.
 
 ### Elenco e comandi

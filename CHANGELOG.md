@@ -15,6 +15,10 @@ those who use Smooth: what they will notice, in plain words.
   A row at the top makes new folders and text documents, cuts, copies, pastes, renames and deletes, sorts, and changes the view. A click beside the
   path, or Ctrl+L, lets you write or paste one. Ctrl+F searches the folder and all that is below it while you type; where Windows keeps no index, it
   looks at the names.
+  The window has tabs: + or Ctrl+T opens one, Ctrl+Tab goes to the next, the middle button closes them or opens a folder in a new one, and they can be
+  dragged into another order. The places on the left are yours: drag a folder between them to add it, drag them to sort them, and take them off with a
+  right click. USB sticks come and go by themselves, network drives show how much room they have, and the recycle bin is at the bottom. Files can be
+  dropped on all of these, on the path and on the tabs.
 
 ## 0.4.1
 

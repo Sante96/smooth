@@ -22,6 +22,7 @@ use smooth_core::usage::{Plan, Window};
 use smooth_core::{rect, Rect};
 use smooth_platform as os;
 use smooth_platform::image::Pixels;
+use smooth_platform::places::{Drive, Kind};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -200,8 +201,11 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
 
 /// A folder that is open.
 pub fn folders(st: &mut State, solid: bool) {
-    let place = |name: &str, glyph| (name.to_string(), glyph, format!(r"C:\Users\ada\{name}"));
+    let place = |name: &str, glyph| Favourite { key: name.into(), name: name.into(), glyph, path: format!(r"C:\Users\ada\{name}") };
+    let drive = |letter, kind, label: &str, room| Drive { letter, kind, label: label.into(), room };
     st.files = FilesView {
+        tabs: ["Pictures", "Music", "Projects"].map(|n| (n.into(), format!(r"C:\Users\ada\{n}"))).into(),
+        tab: 0,
         trail: ["This PC", "Games (D:)", "Ada", "Pictures"].map(String::from).into(),
         here: r"C:\Users\ada\Pictures".into(),
         count: 16,
@@ -213,7 +217,14 @@ pub fn folders(st: &mut State, solid: bool) {
         order: Some(Order { by: By::Name, down: false }),
         paste: true,
         places: vec![place("Desktop", g::DESKTOP), place("Downloads", g::DOWNLOAD), place("Documents", g::FILE), place("Pictures", g::PICTURE), place("Music", g::MUSIC), place("Videos", g::VIDEO)],
-        remote: vec!['N'],
+        drives: vec![
+            drive('C', Kind::Fixed, "", Some((214 << 30, 931 << 30))),
+            drive('D', Kind::Fixed, "Games", Some((96 << 30, 1863 << 30))),
+            drive('E', Kind::Stick, "Holiday", Some((21 << 30, 58 << 30))),
+            drive('N', Kind::Far, "", None),
+        ],
+        onto: None,
+        gap: None,
         solid,
         full: false,
     };
