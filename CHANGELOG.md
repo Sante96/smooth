@@ -26,6 +26,8 @@ those who use Smooth: what they will notice, in plain words.
   Esc or a click close it.
   The right button opens a menu of glass: cut, copy, rename, share and delete are buttons at the top, below them is everything Windows and your
   programs offer, and what is hardly ever needed is behind *More*. The menus of the row at the top look the same.
+- The same menu can open on the desktop and in the windows of File Explorer. Switch it on under *Settings → General → Smooth menu on the right
+  button*. The names of the columns and the folders on the left of File Explorer keep the menu of Windows, and so does everything during a game.
 
 ### Better
 

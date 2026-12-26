@@ -282,6 +282,17 @@ order). Dropdowns and this menu are the same thing, `popup.rs`: every level is a
 waits for a choice in its own loop, so nothing may stay borrowed meanwhile. What an entry does is still up to whoever added it. If a screen reader is on,
 the menu is that of Windows. So it stays for the names of the columns.
 
+On the desktop and in Explorer the same menu is shown by a process of its own (`shell/desk.rs`, `smooth --desk`), which the bar starts if the user wants it
+and which ends with the bar. The parts of other programs that fill the menu are loaded there, never in the bar. Explorer cannot be told to leave its menu
+out, so a low-level mouse hook keeps a click of the right button from it (`platform/right.rs`, tested step by step). It has a thread to itself, compares
+two numbers for a movement, and never moves the pointer. A drag, a place that is no file list, a menu that does not come within a second and a half, or
+anything that fails goes back to Explorer as an ordinary click. During a game the process is not there at all. If it ends, the hook goes with it, and the
+menu of Windows is back.
+
+What lies under the pointer comes from accessibility, the list from `IShellWindows` (`platform/theirs.rs`). The menu of files is made in our process, that
+of the folder by Explorer, because only there does it know how to sort. Of that one, names arrive as their first letter and pictures without what is
+transparent; `menus.rs` makes up for both. Cutting, copying, deleting and renaming are done by Explorer, so they look and end as always.
+
 The acrylic and the dark lists are not documented. If a function is missing, the second way is used.
 
 ## Notification-area icons

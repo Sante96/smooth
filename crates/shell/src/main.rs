@@ -2,6 +2,7 @@
 mod acts;
 mod app;
 mod clips;
+mod desk;
 mod drop;
 mod files;
 mod guard;
@@ -82,6 +83,10 @@ fn main() {
         "--files" => {
             note_crashes();
             files::run(&args[1..]);
+        }
+        "--desk" => {
+            note_crashes();
+            desk::run(&args[1..]);
         }
         "--install" => end(install::install()),
         "--uninstall" => end(install::uninstall()),

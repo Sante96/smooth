@@ -14,7 +14,7 @@ const FIRST: [&str; 10] = ["open", "opennewtab", "opennewwindow", "openas", "edi
 const VIEW: [&str; 4] = ["view", "arrange", "groupby", "refresh"];
 const MAKE: [&str; 5] = ["new", "paste", "pastelink", "undo", "redo"];
 const PATH: [&str; 3] = ["pintohomefile", "pintohome", "copyaspath"];
-const RARE: [&str; 5] = ["sendto", "link", "windows.share", "previousversions", "pintostartscreen"];
+const RARE: [&str; 6] = ["sendto", "link", "windows.share", "previousversions", "pintostartscreen", "viewcustomwizard"];
 
 fn sign(verb: &str) -> Option<char> {
     Some(match verb {
@@ -43,14 +43,15 @@ fn sign(verb: &str) -> Option<char> {
         "windows.share" => g::PERSON,
         "previousversions" => g::CLOCK,
         "properties" => g::INFO,
+        "viewcustomwizard" => g::EDIT,
         "display" => g::SCREEN,
         "personalize" => g::BRUSH,
         _ => return None,
     })
 }
 fn item(e: Entry) -> Item {
-    // What is chosen has a mark, whatever picture it has.
-    let pic = e.pic.filter(|_| !e.on).map(|p| Bitmap::new(p.w, p.h, p.bgra));
+    // What is chosen has a mark, and what we know a sign of ours, whatever picture they have.
+    let pic = e.pic.filter(|_| !e.on && sign(&e.verb).is_none()).map(|p| Bitmap::new(p.w, p.h, p.bgra));
     Item {
         id: e.id as usize,
         glyph: if e.on { Some(g::CHECK) } else { sign(&e.verb) },
@@ -76,7 +77,7 @@ pub fn arrange(all: Vec<Line>) -> (Page, Page) {
     let few = if tools.len() < 3 { std::mem::take(&mut tools) } else { vec![] };
     let mut first = take(&FIRST);
     first.sort_by_key(|e| !e.main);
-    let (view, make, path, mut rare, last) = (take(&VIEW), take(&MAKE), take(&PATH), take(&RARE), take(&["properties"]));
+    let (view, make, path, mut rare, last) = (take(&VIEW), take(&MAKE), take(&PATH), take(&RARE), take(&["display", "personalize", "properties"]));
     let mut path: Vec<_> = path.into_iter().chain(few).collect();
     if rare.len() < 2 {
         path.append(&mut rare);

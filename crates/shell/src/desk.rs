@@ -1,0 +1,241 @@
+//! Our menu on the desktop and in the windows of File Explorer. It is a process of its own: the parts of other programs that fill the menu
+//! of a file may do there what they want, and if it ever ends, the hook goes with it and Windows shows its own menu again.
+use crate::app::file;
+use crate::files;
+use crate::popup;
+use crate::state::State;
+use crate::views::context;
+use smooth_compose::Gfx;
+use smooth_core::color::Color;
+use smooth_core::config::{Config, Glass};
+use smooth_core::files::Target;
+use smooth_platform::theirs::{list_at, Hit, Theirs};
+use smooth_platform::util::{self, hwnd, id};
+use smooth_platform::{menus, right, wins};
+use std::cell::{Cell, RefCell};
+use std::process::{Child, Command};
+use std::rc::Rc;
+use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
+use std::sync::Mutex;
+use windows::core::*;
+use windows::Win32::Foundation::*;
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::Ole::OleInitialize;
+use windows::Win32::System::Threading::*;
+use windows::Win32::UI::WindowsAndMessaging::*;
+
+const CLASS: PCWSTR = w!("SmoothDesk");
+/// A menu is wanted, there on the screen.
+const OPEN: u32 = WM_APP + 1;
+/// The settings were changed, or the colour, which comes along.
+const LOOK: u32 = WM_APP + 2;
+
+fn number(c: Color) -> u32 {
+    u32::from_str_radix(&c.hex()[1..], 16).unwrap_or_default()
+}
+
+// What the bar does with it.
+
+/// The colour it is to have, and above that whether it is to be there at all.
+static WANTED: AtomicU32 = AtomicU32::new(0);
+const ON: u32 = 1 << 24;
+static CHILD: Mutex<Option<Child>> = Mutex::new(None);
+
+/// Have it there or not, in this colour.
+pub fn keep(on: bool, accent: Color) {
+    let now = number(accent) | if on { ON } else { 0 };
+    let was = WANTED.swap(now, Relaxed);
+    if was == now && !on {
+        return;
+    }
+    util::thread("desk", || {
+        let Ok(mut c) = CHILD.lock() else { return };
+        // Whoever comes last finds what was wanted last.
+        let want = WANTED.load(Relaxed);
+        let alive = c.as_mut().is_some_and(|c| c.try_wait().is_ok_and(|s| s.is_none()));
+        let (pid, colour) = (std::process::id().to_string(), want & !ON);
+        match (want & ON != 0, alive) {
+            (true, false) => *c = std::env::current_exe().ok().and_then(|exe| Command::new(exe).args(["--desk", &pid, &format!("#{colour:06x}")]).spawn().ok()),
+            (true, true) => tell(LOOK, colour),
+            (false, true) => tell(WM_CLOSE, 0),
+            _ => {}
+        }
+    });
+}
+/// Not to that of another copy.
+fn tell(m: u32, w: u32) {
+    let mut last = None;
+    while let Ok(h) = unsafe { FindWindowExW(None, last, CLASS, None) } {
+        last = Some(h);
+        if unsafe { GetWindowLongPtrW(h, GWLP_USERDATA) } == std::process::id() as isize {
+            let _ = unsafe { PostMessageW(Some(h), m, WPARAM(w as usize), LPARAM(0)) };
+        }
+    }
+}
+
+// The process itself.
+
+struct Desk {
+    h: isize,
+    gfx: Rc<Gfx>,
+    look: RefCell<(State, smooth_motion::Motion)>,
+    /// A menu is open, or about to.
+    open: Cell<bool>,
+    /// Where the next one is wanted meanwhile.
+    next: Cell<Option<(i32, i32)>>,
+}
+thread_local!(static DESK: RefCell<Option<Rc<Desk>>> = const { RefCell::new(None) });
+
+fn dressed(accent: Color) -> (State, smooth_motion::Motion) {
+    let mut st = State::new(Config::load(&file("config.toml")), util::system_look());
+    st.accent = accent;
+    let m = crate::app::look(&mut st);
+    (st, m)
+}
+
+impl Desk {
+    fn ask(&self, (x, y): (i32, i32)) {
+        if self.open.replace(true) {
+            self.next.set(Some((x, y)));
+            return popup::dismiss();
+        }
+        let mut at = Some((x, y));
+        while let Some(p) = at {
+            self.show(p);
+            right::ASKED.store(0, Relaxed);
+            at = self.next.take();
+        }
+        self.open.set(false);
+    }
+    fn show(&self, (x, y): (i32, i32)) {
+        let Some(h) = list_at(x, y) else { return };
+        // Windows can have it, unless the pointer has gone elsewhere since.
+        let back = || {
+            let (x, y) = util::cursor();
+            if list_at(x, y) == Some(h) {
+                right::hand_back();
+            }
+        };
+        let list = if menus::read_aloud() { None } else { Theirs::of(h) };
+        let Some((list, hit)) = list.map(|l| (l.pick(x, y), l)).map(|(hit, l)| (l, hit)).filter(|l| l.1 != Hit::Other) else { return back() };
+        let trial = std::env::var_os("SMOOTH_TEST").is_some();
+        if !trial {
+            list.front();
+        }
+        let Ok(menu) = list.menu(self.h, hit == Hit::Files) else { return back() };
+        let (first, rest) = context::arrange(menu.lines(None));
+        if first.lines.is_empty() {
+            return back();
+        }
+        // Another click has come in the meantime.
+        let next = self.next.take();
+        self.next.set(next);
+        if next.is_some() {
+            return;
+        }
+        // Only who is in front hears of the keys, and of clicks elsewhere.
+        if !trial {
+            util::earn_foreground();
+            let _ = unsafe { SetForegroundWindow(hwnd(self.h)) };
+        }
+        let look = {
+            let l = self.look.borrow();
+            let scale = util::monitors().iter().find(|m| m.id == util::monitor_at(x, y)).map_or(1.0, |m| m.scale) * l.0.cfg.general.size.factor();
+            popup::Look { gfx: self.gfx.clone(), pal: l.0.pal, motion: l.1, scale, solid: !l.0.look.transparency || l.0.cfg.look.glass == Glass::Solid }
+        };
+        let mut more = |id: usize| if id == context::MORE { rest.clone() } else { context::plain(menu.behind(id as u32)) };
+        right::ASKED.store(0, Relaxed);
+        let chosen = popup::ask(&look, self.h, [x, y, x, y], first, &mut more);
+        unsafe {
+            if GetForegroundWindow() == hwnd(self.h) {
+                let _ = SetForegroundWindow(hwnd(list.root));
+            }
+        }
+        let Some(id) = chosen.map(|i| i as u32) else { return };
+        // A trial must never reach the files of the user, nor what they have copied.
+        if trial && matches!(menu.name(id).as_str(), "undo" | "redo" | "delete" | "cut" | "copy" | "paste" | "pastelink") {
+            return;
+        }
+        // What is started now may come to the front. Until it has, or as long as it takes, clicks are for Windows.
+        wins::let_forward();
+        right::BUSY.store(true, Relaxed);
+        let run = || menu.run(id, (x, y));
+        let folder = || list.folder();
+        // What goes wrong is said by Windows.
+        let _ = match menu.name(id).as_str() {
+            "cut" => list.order(s!("cut")),
+            "copy" => list.order(s!("copy")),
+            "delete" => list.order(s!("delete")),
+            "rename" => list.rename(),
+            "open" if !list.desktop && folder().is_some() => list.enter(),
+            "open" if list.desktop => match folder().filter(|_| self.look.borrow().0.cfg.files.ours) {
+                Some(p) => {
+                    let accent = self.look.borrow().0.accent;
+                    util::thread("open", move || files::open(&Target::Folder(p), accent));
+                    Ok(())
+                }
+                None => run(),
+            },
+            _ => run(),
+        };
+        right::BUSY.store(false, Relaxed);
+    }
+}
+
+unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+    let desk = DESK.with_borrow(|d| d.clone());
+    match (m, desk) {
+        (OPEN, Some(d)) => d.ask((w.0 as i32, l.0 as i32)),
+        (LOOK, Some(d)) => drop(d.look.replace(dressed(smooth_core::color::rgb(w.0 as u32)))),
+        // The size of the screens is asked for every time.
+        (WM_DISPLAYCHANGE, Some(d)) => drop(d.gfx.recover()),
+        (WM_CLOSE, _) => {
+            // An open menu ends the loop around it as well.
+            unsafe { PostQuitMessage(0) };
+        }
+        _ => return unsafe { DefWindowProcW(h, m, w, l) },
+    }
+    LRESULT(0)
+}
+
+/// `args`: the process it belongs to, and the colour.
+pub fn run(args: &[String]) {
+    let Ok(_queue) = crate::render::queue().and_then(|q| unsafe { OleInitialize(None) }.map(|_| q)) else { return };
+    let owner = args.first().and_then(|a| a.parse::<u32>().ok()).unwrap_or_default();
+    let accent = args.get(1).and_then(|a| Color::parse(a)).unwrap_or(smooth_core::color::rgb(0x7aa2f7));
+    let made = (|| unsafe {
+        let hi = GetModuleHandleW(None)?;
+        RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(proc), hInstance: hi.into(), lpszClassName: CLASS, ..Default::default() });
+        // Never seen, but it can be in front.
+        let h = CreateWindowExW(WS_EX_TOOLWINDOW, CLASS, w!("Smooth"), WS_POPUP, 0, 0, 0, 0, None, None, Some(hi.into()), None)?;
+        SetWindowLongPtrW(h, GWLP_USERDATA, owner as isize);
+        let d = Desk { h: id(h), gfx: Gfx::new()?, look: RefCell::new(dressed(accent)), open: Default::default(), next: Default::default() };
+        DESK.set(Some(Rc::new(d)));
+        Ok::<_, Error>(id(h))
+    })();
+    let Ok(h) = made else { return };
+    // When the bar goes, however that happens, so does this.
+    util::thread("owner", move || unsafe {
+        if let Ok(p) = OpenProcess(PROCESS_SYNCHRONIZE, false, owner) {
+            WaitForSingleObject(p, INFINITE);
+            let _ = CloseHandle(p);
+        }
+        let _ = PostMessageW(Some(hwnd(h)), WM_CLOSE, WPARAM(0), LPARAM(0));
+    });
+    if std::env::var_os("SMOOTH_TEST").is_none() {
+        right::start(std::sync::Arc::new(move |(x, y): (i32, i32)| {
+            let _ = unsafe { PostMessageW(Some(hwnd(h)), OPEN, WPARAM(x as usize), LPARAM(y as isize)) };
+        }));
+    }
+    let mut m = MSG::default();
+    while unsafe { GetMessageW(&mut m, None, 0, 0) }.0 > 0 {
+        unsafe {
+            let _ = TranslateMessage(&m);
+            DispatchMessageW(&m);
+        }
+    }
+    right::stop();
+    // What is drawn has to go before the queue it is drawn with.
+    popup::forget();
+    DESK.take();
+}

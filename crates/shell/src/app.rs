@@ -1111,6 +1111,7 @@ impl App {
                     self.look();
                     self.recolor(recolor(&self.motion));
                     crate::files::tell_look(accent);
+                    self.desk();
                 }
                 self.dirty |= topic::WALL;
             }
@@ -1237,6 +1238,11 @@ impl App {
         } else {
             keys::stop();
         }
+        self.desk();
+    }
+    /// Our menu on the desktop and in Explorer. A game gets the mouse without anybody in between.
+    fn desk(&self) {
+        crate::desk::keep(!self.run.trial && !self.game && self.st.cfg.files.menu, self.st.accent);
     }
     /// Hide the taskbar, take the keys: whatever the settings say.
     pub fn take_over(&mut self) {
@@ -1982,7 +1988,7 @@ impl App {
         }
         let g = |c: &Config| {
             let g = &c.general;
-            (g.replace_taskbar, g.win_key, g.alt_tab, g.media_keys, g.clips_key && c.feeds.clipboard, c.bar.reserve_space, c.bar.hide, c.files.ours)
+            (g.replace_taskbar, g.win_key, g.alt_tab, g.media_keys, g.clips_key && c.feeds.clipboard, c.bar.reserve_space, c.bar.hide, c.files.ours, c.files.menu)
         };
         if g(&was) != g(&now) {
             self.take_over();
@@ -2037,6 +2043,7 @@ impl App {
         if u.config {
             ok &= st.cfg.save(&file("config.toml")).is_ok();
             crate::files::tell_look(st.accent);
+            self.desk();
         }
         if u.todos {
             ok &= store::save(&file("todos.json"), &st.todos).is_ok();

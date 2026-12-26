@@ -127,6 +127,8 @@ pub struct Config {
 pub struct Files {
     /// Folders open in our window instead of Explorer's.
     pub ours: bool,
+    /// The right button opens our menu on the desktop and in Explorer's windows.
+    pub menu: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -488,5 +490,6 @@ mod tests {
     fn folders_are_left_to_windows_unless_asked() {
         assert!(!Config::parse("[general]\nname = \"A\"").files.ours);
         assert!(Config::parse("[files]\nours = true").files.ours);
+        assert!(!Config::parse("[files]\nours = true").files.menu);
     }
 }

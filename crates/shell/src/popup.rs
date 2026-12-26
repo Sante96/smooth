@@ -332,10 +332,18 @@ thread_local! {
     static THREAD: Cell<u32> = const { Cell::new(0) };
     static LOST: Cell<bool> = const { Cell::new(false) };
 }
-/// Another program has come to the front.
-unsafe extern "system" fn fore(_: HWINEVENTHOOK, _: u32, _: HWND, _: i32, _: i32, _: u32, _: u32) {
+/// Close the menu that is open.
+pub fn dismiss() {
     LOST.set(true);
     let _ = unsafe { PostThreadMessageW(THREAD.get(), WM_NULL, WPARAM(0), LPARAM(0)) };
+}
+/// Those that are fading out, at once.
+pub fn forget() {
+    drop(LEAVING.take());
+}
+/// Another program has come to the front.
+unsafe extern "system" fn fore(_: HWINEVENTHOOK, _: u32, _: HWND, _: i32, _: i32, _: u32, _: u32) {
+    dismiss();
 }
 
 struct Open<'a> {

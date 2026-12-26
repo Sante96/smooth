@@ -175,7 +175,7 @@ pub(crate) fn place(a: &IAccessible) -> Option<RECT> {
     unsafe { a.accLocation(&mut x, &mut y, &mut w, &mut h, &VARIANT::from(CHILDID_SELF as i32)) }.ok()?;
     Some(RECT { left: x, top: y, right: x + w, bottom: y + h })
 }
-fn up(a: &IAccessible) -> Option<IAccessible> {
+pub(crate) fn up(a: &IAccessible) -> Option<IAccessible> {
     unsafe { a.accParent() }.ok()?.cast().ok()
 }
 /// Its place among the files.
