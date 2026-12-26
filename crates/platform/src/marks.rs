@@ -1,6 +1,7 @@
 //! The marks in a list of Windows, drawn by us: what is selected is painted into the list itself, so that it scrolls with the files;
 //! what lies under the pointer, or under files that are dragged, is only told, for a mark that glides. Where the files are, the list says to screen readers, and to us.
 use crate::rubber::{frame, pieces, Band};
+use crate::slide::{paper, soften, Edge};
 use crate::subclass::*;
 use crate::titles;
 use crate::wheel::{self, Wheel};
@@ -77,6 +78,8 @@ struct Eye {
     head: Cell<i32>,
     /// How far the files faded out at the top and at the bottom then.
     soft: Cell<[i32; 2]>,
+    /// It is painted for a picture that will move, and whoever moves that lets it fade out.
+    plain: Cell<bool>,
 }
 const LOOK: usize = 0x5303;
 const REST: usize = 0x5304;
@@ -107,12 +110,31 @@ pub(crate) fn watch(h: HWND, dark: bool, accent: Rc<Cell<Color>>, view: Option<I
             top: Default::default(),
             head: Default::default(),
             soft: Default::default(),
+            plain: Default::default(),
         };
         let p = Rc::into_raw(Rc::new(e));
         if !subclass_set(h, Some(proc), 1, p as usize).as_bool() {
             drop(Rc::from_raw(p));
         }
     }
+}
+
+/// Take a picture of this list in which nothing fades out, and say what should.
+pub(crate) fn plain(h: HWND, take: impl FnOnce()) -> Edge {
+    let mut p = 0;
+    if !unsafe { subclass_get(h, Some(proc), 1, &mut p) }.as_bool() {
+        take();
+        return Edge::default();
+    }
+    let p = p as *const Eye;
+    let e = unsafe {
+        Rc::increment_strong_count(p);
+        Rc::from_raw(p)
+    };
+    e.plain.set(true);
+    take();
+    e.plain.set(false);
+    e.edge(h)
 }
 
 fn number(v: Result<VARIANT>) -> u32 {
@@ -201,19 +223,6 @@ impl Tint {
         let room = part * (255 - was[3] as u32);
         u32::from_le_bytes(std::array::from_fn(|n| (was[n] as u32 + (self.0[n] * room + 32640) / 65280).min(255) as u8))
     }
-}
-/// What the list has between its files.
-fn paper(dark: bool) -> u32 {
-    if dark {
-        0x0019_1919
-    } else {
-        0xffff_ffff
-    }
-}
-/// So much of 256 of this pixel, the rest is paper.
-fn melt(p: u32, paper: u32, part: u32) -> u32 {
-    let (p, paper) = (p.to_le_bytes(), paper.to_le_bytes());
-    u32::from_le_bytes(std::array::from_fn(|n| ((p[n] as u32 * part + paper[n] as u32 * (256 - part) + 128) >> 8) as u8))
 }
 /// Lay a box in this colour behind what is there. A dark list has no alpha between its files, so their pictures keep their colours.
 /// A light one is a white sheet all over, and there the box lies on top.
@@ -470,21 +479,18 @@ impl Eye {
         // A list counts a hundred for a row.
         [done, all - done].map(|left| (26.0 * scale(h) * left.clamp(0, 100) as f32 / 100.0) as i32)
     }
-    unsafe fn melt(&self, h: HWND, dc: HDC, head: i32) {
+    fn edge(&self, h: HWND) -> Edge {
         let mut all = RECT::default();
-        let _ = GetClientRect(h, &mut all);
+        let _ = unsafe { GetClientRect(h, &mut all) };
         // A bar for going across lies below the files.
-        let across = bars(h).into_iter().find(|b| IsWindowVisible(*b).as_bool() && GetWindowLongW(*b, GWL_STYLE) & SBS_VERT == 0);
-        let end = across.map_or(all.bottom, |b| on_screen(b).top - on_screen(h).top);
-        let [top, bottom] = self.soft.get();
-        for (y, high, down) in [(head, top, false), (end - bottom, bottom, true)] {
-            retouch(dc, [0, y, all.right, high], |_, bits| {
-                for (n, row) in bits.chunks_exact_mut(all.right as usize).enumerate() {
-                    let n = if down { high - 1 - n as i32 } else { n as i32 };
-                    let part = ((2 * n + 1) * 128 / high) as u32;
-                    row.iter_mut().for_each(|p| *p = melt(*p, paper(self.dark), part));
-                }
-            });
+        let across = bars(h).into_iter().find(|b| unsafe { IsWindowVisible(*b).as_bool() && GetWindowLongW(*b, GWL_STYLE) & SBS_VERT == 0 });
+        Edge { head: self.head.get(), end: across.map_or(all.bottom, |b| on_screen(b).top - on_screen(h).top), soft: self.soft(h) }
+    }
+    unsafe fn melt(&self, h: HWND, dc: HDC) {
+        let z = on_screen(h);
+        let w = z.right - z.left;
+        for (y, high, down) in self.edge(h).strips() {
+            retouch(dc, [0, y, w, high], |_, bits| soften(bits, w as usize, w as usize, down, paper(self.dark)));
         }
     }
     /// Paint what is selected and the names, where the list has just painted.
@@ -500,7 +506,6 @@ impl Eye {
             }
             let head = titles::draw(dc, list, self.view.as_ref(), [&z, fresh], (k, self.dark, self.accent.get()), self.on.get());
             self.head.set(head);
-            self.melt(h, dc, head);
             bars(h).into_iter().for_each(|b| crate::scrollbar::below(b, head));
             if let Some(r) = band {
                 frame(dc, h, r, head, self.accent.get(), self.dark);
@@ -704,6 +709,9 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM, _: usize, 
                 let to = if b == 0 { dc } else { mem };
                 subclass_next(h, WM_PRINTCLIENT, WPARAM(to.0 as usize), LPARAM(PRF_CLIENT as isize));
                 e.paint(h, to, &p.rcPaint, &parts);
+                if !e.plain.get() {
+                    e.melt(h, to);
+                }
                 if b != 0 {
                     let _ = EndBufferedPaint(b, true);
                 }
@@ -758,10 +766,6 @@ mod tests {
         assert_eq!((t.over(0xffff_ffff, 256), t.over(0xffff_ffff, 0), t.over(0, 256)), (0xffff_c080, 0xffff_ffff, 0x8080_4000));
         // Nothing shines through what is solid.
         assert_eq!((t.behind(0xff12_3456, 256), t.behind(0x0019_1919, 256)), (0xff12_3456, 0x8099_5919));
-    }
-    #[test]
-    fn a_pixel_melts_into_the_paper() {
-        assert_eq!((melt(0xff12_3456, paper(true), 256), melt(0xff12_3456, paper(true), 0), melt(0xff00_0000, paper(false), 128)), (0xff12_3456, 0x0019_1919, 0xff80_8080));
     }
     #[test]
     fn a_box_has_round_corners() {

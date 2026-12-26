@@ -1,25 +1,20 @@
-//! What lies above the list of files: the mark that glides, the pictures of lists that come and go, and the words for an empty folder.
+//! What lies above the list of files: the mark that glides, and the words for an empty folder.
 use crate::views::files::{bubble, bubble_size, nothing};
-use smooth_compose::glass::{fade, go};
+use smooth_compose::glass::fade;
 use smooth_compose::parts::Frame;
-use smooth_compose::{Bitmap, Gfx, Layer};
+use smooth_compose::{Gfx, Layer};
 use smooth_core::color::{Color, Palette};
 use smooth_core::files::LIST_ROUND;
 use smooth_core::{rect, Rect};
 use smooth_motion::Motion;
-use smooth_platform::folder::{Way, PAUSE};
-use smooth_platform::image::Pixels;
 use smooth_platform::util::hwnd;
 use std::rc::Rc;
 use std::time::Duration;
 use windows::core::*;
 use windows::Win32::System::WinRT::Composition::ICompositorDesktopInterop;
 use windows::UI::Composition::Desktop::DesktopWindowTarget;
-use windows::UI::Composition::{CompositionRoundedRectangleGeometry, ContainerVisual, Visual};
+use windows::UI::Composition::{CompositionRoundedRectangleGeometry, ContainerVisual};
 use windows_numerics::{Vector2, Vector3};
-
-/// The part of a list where its scroll bars are.
-const BAR: f32 = 18.0;
 
 pub struct Stage {
     gfx: Rc<Gfx>,
@@ -30,8 +25,6 @@ pub struct Stage {
     mark: Frame,
     /// The mark is on a folder that files would be dropped into.
     goal: bool,
-    /// Pictures of lists, while they move.
-    shown: Vec<Layer>,
     words: Layer,
     /// Whether the words are seen, and whether they tell what to do.
     said: Option<bool>,
@@ -69,7 +62,7 @@ impl Stage {
         let tip = gfx.layer()?;
         tip.visual.SetOpacity(0.0)?;
         root.Children()?.InsertAtTop(&tip.visual)?;
-        Ok(Stage { tip, tipped: false, gfx: gfx.clone(), room, shape, at: rect(0.0, 0.0, 0.0, 0.0), mark, goal: false, shown: vec![], words, said: None, _target: target })
+        Ok(Stage { tip, tipped: false, gfx: gfx.clone(), room, shape, at: rect(0.0, 0.0, 0.0, 0.0), mark, goal: false, words, said: None, _target: target })
     }
     pub fn color(&self, accent: Color) -> Result<()> {
         self.mark.color(&self.gfx, shade(accent, self.goal))
@@ -82,8 +75,6 @@ impl Stage {
             self.room.SetSize(Vector2 { X: at.w, Y: at.h })?;
             self.shape.SetSize(Vector2 { X: at.w, Y: at.h })?;
             self.shape.SetCornerRadius(Vector2 { X: LIST_ROUND * k, Y: LIST_ROUND * k })?;
-            // These have the old size.
-            self.still()?;
         }
         if let Some(hint) = empty {
             self.words.paint(at.w / k, at.h / k, k, |p| nothing(p, pal, hint))?;
@@ -123,59 +114,5 @@ impl Stage {
         self.tip.visual.SetOffset(Vector3 { X: (x * k).round(), Y: (y * k).round(), Z: 0.0 })?;
         self.tipped = true;
         fade(&self.tip.visual, Some(0.0), 1.0, m.content_in().mul_f32(0.6), Duration::ZERO)
-    }
-    /// A part of a picture, where it was in it.
-    fn show(&mut self, b: &Rc<Bitmap>, r: Rect) -> Result<Visual> {
-        let l = self.gfx.layer()?;
-        l.paint(r.w, r.h, 1.0, |p| p.image_fit(b, rect(-r.x, -r.y, b.w as f32, b.h as f32), 1.0))?;
-        self.room.Children()?.InsertBelow(&l.visual, &self.mark.visual)?;
-        l.visual.SetOffset(Vector3 { X: r.x, Y: r.y, Z: 0.0 })?;
-        let v = l.visual.cast()?;
-        self.shown.push(l);
-        Ok(v)
-    }
-    /// The list changed: this is what it was, and what it is. A folder comes from the right, the one above it from the left, any
-    /// other from below.
-    pub fn came(&mut self, old: Pixels, new: Pixels, way: Way, k: f32, m: &Motion) -> Result<()> {
-        self.still()?;
-        let (old, new) = (Bitmap::new(old.w, old.h, old.bgra), Bitmap::new(new.w, new.h, new.bgra));
-        let all = rect(0.0, 0.0, old.w.min(new.w) as f32, old.h.min(new.h) as f32);
-        let (name, from) = match way {
-            Way::In => (h!("Offset.X"), 36.0 * k),
-            Way::Out => (h!("Offset.X"), -36.0 * k),
-            Way::Elsewhere => (h!("Offset.Y"), 28.0 * k),
-            Way::Fold(y, by) => return self.fold([&old, &new], (y as f32).clamp(1.0, all.h - 1.0), by as f32, all, k, m),
-        };
-        fade(&self.show(&old, all)?, Some(1.0), 0.0, m.content_out(), PAUSE)?;
-        let v = self.show(&new, all)?;
-        go(&v, name, Some(from), 0.0, m.feedback(), PAUSE)?;
-        fade(&v, Some(0.0), 1.0, m.content_in(), PAUSE)
-    }
-    /// What is below a group moves up over its files, or down from them.
-    fn fold(&mut self, [old, new]: [&Rc<Bitmap>; 2], y: f32, by: f32, all: Rect, k: f32, m: &Motion) -> Result<()> {
-        // No further than one sees.
-        let far = by.abs().min(all.h - y);
-        if far == 0.0 {
-            self.show(new, all)?;
-            return fade(&self.show(old, all)?, Some(1.0), 0.0, m.content_out(), PAUSE);
-        }
-        // The scroll bar stays where it is.
-        let w = all.w - BAR * k;
-        self.show(new, rect(0.0, 0.0, all.w, y))?;
-        self.show(new, rect(w, y, BAR * k, all.h - y))?;
-        let opens = by > 0.0;
-        let (below, files) = if opens { (old, new) } else { (new, old) };
-        let (shut, open) = (y, y + far);
-        let (from, to) = if opens { (shut, open) } else { (open, shut) };
-        go(&self.show(below, rect(0.0, y, w, all.h - y))?, h!("Offset.Y"), Some(from), to, m.feedback(), PAUSE)?;
-        let files = self.show(files, rect(0.0, y, w, far))?;
-        let clip = self.gfx.compositor.CreateInsetClip()?;
-        files.SetClip(&clip)?;
-        go(&clip, h!("BottomInset"), Some(open - from), open - to, m.feedback(), PAUSE)
-    }
-    /// The list itself is there again.
-    pub fn still(&mut self) -> Result<()> {
-        let all = self.room.Children()?;
-        self.shown.drain(..).try_for_each(|l| all.Remove(&l.visual))
     }
 }

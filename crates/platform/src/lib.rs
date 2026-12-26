@@ -20,6 +20,7 @@ pub mod power;
 pub mod privacy;
 mod rubber;
 mod scrollbar;
+mod slide;
 pub mod sqlite;
 pub mod stats;
 mod subclass;

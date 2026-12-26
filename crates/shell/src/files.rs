@@ -316,12 +316,11 @@ impl Win {
     }
     /// Said from inside the list, sometimes hundreds of times in a row.
     fn told(&self, n: News) {
-        if let (News::Over(..) | News::Came(..) | News::Shown | News::Tip(_), Ok(mut f)) = (&n, self.face.try_borrow_mut()) {
-            let (k, m) = (f.scale, f.motion);
+        if let (News::Over(..) | News::Tip(_), Ok(mut f)) = (&n, self.face.try_borrow_mut()) {
+            let k = f.scale;
             // Without these the list is only less lively.
             let _ = match n {
                 News::Over(r, goal) => f.mark(r, goal),
-                News::Came(old, new, way) => f.stage.came(old, new, way, k, &m),
                 News::Tip(t) => {
                     match t {
                         Some((title, text, [x, y])) => {
@@ -333,7 +332,7 @@ impl Win {
                     }
                     Ok(())
                 }
-                _ => f.stage.still(),
+                _ => Ok(()),
             };
             return;
         }

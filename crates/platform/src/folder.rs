@@ -1,7 +1,8 @@
 //! The file list of Windows, inside a window of ours. Only Windows touches the files.
-use crate::image::Pixels;
 use crate::marks::Said;
+use crate::slide::{Shot, Slide, Still, Way};
 use crate::util::{hwnd, id, take};
+use crate::wheel::Beat;
 use smooth_core::color::{rgb, Color};
 use smooth_core::files::{Look, Target};
 use std::cell::{Cell, RefCell};
@@ -18,6 +19,7 @@ use windows::Win32::System::Com::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Ole::{IOleWindow, OleFlushClipboard, OleGetClipboard};
 use windows::Win32::System::Variant::VARIANT;
+use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::Shell::Common::*;
 use windows::Win32::UI::Shell::*;
@@ -32,19 +34,6 @@ enum Move {
     /// Pictures of the new one move, then it is seen.
     Coming,
 }
-/// Where the next folder is, seen from the one before.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub enum Way {
-    /// In it.
-    In,
-    /// Above it.
-    Out,
-    #[default]
-    Elsewhere,
-    /// The same one, but a group in it was opened or closed: where its files begin, and by how much all below them moves.
-    /// Nothing if the list had to scroll as well.
-    Fold(i32, i32),
-}
 #[derive(Debug, PartialEq)]
 pub enum News {
     /// Another folder.
@@ -53,11 +42,6 @@ pub enum News {
     Changed,
     /// What is under the pointer: left, top, right, bottom, in pixels of our window. And whether files would be dropped into it.
     Over(Option<[i32; 4]>, bool),
-    /// The list went to another folder and is hidden: what it looked like there, and what it will look like when it is seen again,
-    /// after the time asked for with `rest`. A still picture of the old one stays for `PAUSE`.
-    Came(Pixels, Pixels, Way),
-    /// The list is seen again.
-    Shown,
     /// Somebody chose how this folder looks, in a menu of the list or with the wheel.
     Look(Look),
     /// The pointer rests on a file, there in our window: its name, and what Windows has to say about it. Or it does not any more.
@@ -88,13 +72,13 @@ struct Shared {
     round: Cell<i32>,
     /// Whether all that is in the folder has been found.
     whole: Cell<bool>,
-    /// The list as it was before we left, and where we go from there.
-    last: RefCell<Option<Shot>>,
-    /// A window before the list with that picture.
+    /// Pictures of the list, from when we leave until the new one has come, and where we go.
+    slide: RefCell<Option<Slide>>,
+    /// The window before the list that shows them.
     curtain: Cell<HWND>,
     way: Cell<Way>,
     step: Cell<Move>,
-    /// How long a new list stays hidden, for pictures of it to move.
+    /// How long pictures of a new list move before it is seen.
     rest: Cell<Duration>,
     /// Of the marks in the list.
     accent: Rc<Cell<Color>>,
@@ -169,47 +153,6 @@ fn way(i: &IShellItem) -> Vec<String> {
 }
 fn rect([x, y, w, h]: [i32; 4]) -> RECT {
     RECT { left: x, top: y, right: x + w, bottom: y + h }
-}
-
-/// A picture as Windows keeps it.
-struct Shot {
-    pic: HBITMAP,
-    bits: *mut u8,
-    w: i32,
-    h: i32,
-}
-impl Shot {
-    fn new(w: i32, h: i32) -> Option<Shot> {
-        if w <= 0 || h <= 0 {
-            return None;
-        }
-        let head = BITMAPINFOHEADER { biSize: size_of::<BITMAPINFOHEADER>() as u32, biWidth: w, biHeight: -h, biPlanes: 1, biBitCount: 32, ..Default::default() };
-        let mut bits = std::ptr::null_mut();
-        let pic = unsafe { CreateDIBSection(None, &BITMAPINFO { bmiHeader: head, ..Default::default() }, DIB_RGB_COLORS, &mut bits, None, 0) }.ok()?;
-        Some(Shot { pic, bits: bits as _, w, h })
-    }
-    fn fill(&self, one: u32) {
-        unsafe { std::slice::from_raw_parts_mut(self.bits as *mut u32, (self.w * self.h) as usize) }.fill(one);
-    }
-    fn pixels(&self, dark: bool) -> Pixels {
-        let mut bgra = unsafe { std::slice::from_raw_parts(self.bits, (self.w * self.h * 4) as usize) }.to_vec();
-        for p in bgra.as_chunks_mut::<4>().0 {
-            // Between the files a dark list has no alpha, but it has a colour, and would shine. A light one is a white sheet and does
-            // not say so.
-            if dark {
-                let extra = 25 * (255 - p[3] as u32) / 255;
-                p[..3].iter_mut().for_each(|c| *c = c.saturating_sub(extra as u8));
-            } else {
-                p[3] = 255;
-            }
-        }
-        Pixels { w: self.w as u32, h: self.h as u32, bgra }
-    }
-}
-impl Drop for Shot {
-    fn drop(&mut self) {
-        let _ = unsafe { DeleteObject(self.pic.into()) };
-    }
 }
 
 impl Shared {
@@ -298,19 +241,21 @@ impl Shared {
         unsafe { SetTimer(Some(self.ears.get()), SHOW, t.as_millis() as u32, None) };
     }
     /// What the list looks like, also when it is hidden.
-    fn shot(&self) -> Option<Shot> {
+    fn shot(&self) -> Option<Still> {
         unsafe {
             let h = self.view::<IShellView>()?.GetWindow().ok()?;
             let mut r = RECT::default();
             GetClientRect(h, &mut r).ok()?;
             let shot = Shot::new(r.right, r.bottom)?;
+            let list = FindWindowExW(Some(h), None, w!("DirectUIHWND"), None).ok()?;
             let mem = CreateCompatibleDC(None);
             let old = SelectObject(mem, shot.pic.into());
-            let done = PrintWindow(h, mem, PW_CLIENTONLY).as_bool();
+            let mut done = false;
+            let edge = crate::marks::plain(list, || done = PrintWindow(h, mem, PW_CLIENTONLY).as_bool());
             let _ = GdiFlush();
             SelectObject(mem, old);
             let _ = DeleteDC(mem);
-            done.then_some(shot)
+            done.then_some(Still { shot, edge })
         }
     }
     /// The list is about to go elsewhere. A picture of it stands before it until the new one is ready.
@@ -324,7 +269,9 @@ impl Shared {
         }
         self.way.set(way);
         if self.step.get() == Move::Still {
-            let (Some(h), Some(shot)) = (self.window(), self.shot()) else { return };
+            let Some(h) = self.window() else { return };
+            let k = unsafe { GetDpiForWindow(h) } as f32 / 96.0;
+            let Some(s) = self.shot().and_then(|old| Slide::new(old, self.dark, k)) else { return };
             unsafe {
                 let mut r = RECT::default();
                 let _ = GetWindowRect(h, &mut r);
@@ -335,8 +282,10 @@ impl Shared {
                 let _ = SetWindowPos(c, Some(HWND_TOP), at[0].x, at[0].y, r.right - r.left, r.bottom - r.top, SWP_NOACTIVATE | SWP_NOREDRAW);
                 self.trim(c, false);
                 let _ = SetWindowPos(c, None, 0, 0, 0, 0, SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOREDRAW | SWP_SHOWWINDOW);
-                self.hang(shot);
+                SetWindowLongPtrW(c, GWLP_USERDATA, s.board.pic.0 as isize);
+                let _ = RedrawWindow(Some(c), None, None, RDW_INVALIDATE | RDW_UPDATENOW);
             }
+            self.slide.replace(Some(s));
             self.step.set(Move::Leaving);
         }
         // A slow folder says that it is at work.
@@ -351,7 +300,8 @@ impl Shared {
             None => self.leave(Way::Elsewhere),
             Some((y, by)) => {
                 self.way.set(Way::Fold(y, by));
-                self.enter(true);
+                // The scroll bar hears of it only after this.
+                let _ = unsafe { PostMessageW(Some(self.ears.get()), CAME, WPARAM(0), LPARAM(0)) };
             }
         }
     }
@@ -360,41 +310,23 @@ impl Shared {
         match self.step.get() {
             Move::Still => self.cover(false),
             Move::Leaving if whole => {
-                let last = self.last.borrow().as_ref().map(|s| s.pixels(self.dark));
-                match last.zip(self.shot()) {
-                    Some((old, new)) => {
-                        self.step.set(Move::Coming);
-                        self.later(self.rest.get() + PAUSE);
-                        self.say(News::Came(old, new.pixels(self.dark), self.way.get()));
-                        unsafe {
-                            SetTimer(Some(self.ears.get()), CLEAR, PAUSE.as_millis() as u32, None);
-                        }
-                    }
-                    None => self.seen(),
+                let (new, time) = (self.shot(), self.rest.get());
+                let begun = new.is_some_and(|n| self.slide.borrow_mut().as_mut().is_some_and(|s| s.begin(n, self.way.get(), time, Beat::new(self.ears.get(), BEAT))));
+                if begun {
+                    self.step.set(Move::Coming);
+                    self.later(time);
+                } else {
+                    self.seen();
                 }
             }
             _ => {}
         }
     }
-    /// The pictures that move are on the screen, so the still one is emptied. It stays before the list: where a window comes or goes,
-    /// the glass is brighter or darker for a moment.
-    fn clear(&self) {
-        if self.step.get() == Move::Coming {
-            let empty = self.last.borrow().as_ref().and_then(|s| Shot::new(s.w, s.h));
-            if let Some(s) = empty {
-                s.fill(if self.dark { 0x0019_1919 } else { 0xffff_ffff });
-                self.hang(s);
-            }
+    /// One picture further.
+    fn slide(&self) {
+        if self.slide.borrow_mut().as_mut().is_some_and(|s| s.go_on()) {
+            let _ = unsafe { RedrawWindow(Some(self.curtain.get()), None, None, RDW_INVALIDATE | RDW_UPDATENOW) };
         }
-    }
-    /// Show this picture before the list.
-    fn hang(&self, s: Shot) {
-        let c = self.curtain.get();
-        unsafe {
-            SetWindowLongPtrW(c, GWLP_USERDATA, s.pic.0 as isize);
-            let _ = RedrawWindow(Some(c), None, None, RDW_INVALIDATE | RDW_UPDATENOW);
-        }
-        self.last.replace(Some(s));
     }
     /// From here on the list is on the screen, as it is.
     fn seen(&self) {
@@ -403,8 +335,7 @@ impl Shared {
                 let _ = ShowWindow(self.curtain.get(), SW_HIDE);
                 let _ = RedrawWindow(self.window(), None, None, RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN | RDW_UPDATENOW);
             }
-            self.last.take();
-            self.say(News::Shown);
+            self.slide.take();
         }
         self.cover(false);
     }
@@ -667,7 +598,7 @@ impl Folder {
                 covered: Default::default(),
                 round: Default::default(),
                 whole: Default::default(),
-                last: Default::default(),
+                slide: Default::default(),
                 curtain: Default::default(),
                 way: Default::default(),
                 step: Default::default(),
@@ -750,7 +681,7 @@ impl Folder {
     pub fn empty(&self) -> bool {
         self.s.whole.get() && self.counts().0 == 0
     }
-    /// Say what the list looks like before and after it goes to another folder, and keep it hidden for this long.
+    /// Let pictures of the list move for this long when it goes to another folder.
     pub fn rest(&self, t: Duration) {
         self.s.rest.set(t);
     }
@@ -865,8 +796,6 @@ fn order(menu: &IContextMenu, h: HWND, verb: PCSTR) -> Result<()> {
 }
 
 const CURTAIN: PCWSTR = w!("Smooth.Curtain");
-/// How long the still picture stays: the ones that move are drawn elsewhere, and only once we have nothing else to do.
-pub const PAUSE: Duration = Duration::from_millis(30);
 unsafe extern "system" fn curtain(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     unsafe {
         match m {
@@ -896,18 +825,21 @@ const HEARD: u32 = WM_APP;
 const FOUND: u32 = WM_APP + 1;
 /// What there is to say about a file: a `Known`.
 const KNOWN: u32 = WM_APP + 2;
+/// The screen shows the next picture.
+const BEAT: u32 = WM_APP + 3;
+/// A group has been opened or closed.
+const CAME: u32 = WM_APP + 4;
 type Known = (u32, String, String, [i32; 2]);
 const RETRY: usize = 1;
 const LOOK: usize = 2;
 const SHOW: usize = 3;
-const CLEAR: usize = 4;
 /// How long an empty place may be seen before the list says why.
 const WAIT: Duration = Duration::from_millis(300);
 /// Windows can say what happens to folders only to a window.
 unsafe extern "system" fn ears(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     unsafe {
         let s = GetWindowLongPtrW(h, GWLP_USERDATA) as *const Shared;
-        if s.is_null() || !matches!(m, HEARD | FOUND | KNOWN | WM_TIMER) {
+        if s.is_null() || !matches!(m, HEARD | FOUND | KNOWN | BEAT | CAME | WM_TIMER) {
             return DefWindowProcW(h, m, w, l);
         }
         // Held, in case the folder is closed meanwhile.
@@ -919,9 +851,16 @@ unsafe extern "system" fn ears(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
             match w.0 {
                 RETRY => s.retry(),
                 SHOW => s.seen(),
-                CLEAR => s.clear(),
                 _ => s.look_around(),
             }
+            return LRESULT(0);
+        }
+        if m == BEAT {
+            s.slide();
+            return LRESULT(0);
+        }
+        if m == CAME {
+            s.enter(true);
             return LRESULT(0);
         }
         if m == KNOWN {

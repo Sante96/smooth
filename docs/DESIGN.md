@@ -219,8 +219,10 @@ so it lies in a layer above the list (`shell/stage.rs`). Files that are dragged 
 list and only looks on. The names of groups and columns are painted over those of Windows (`platform/titles.rs`). Where all of this is, the list says
 through the interface for screen readers. With high contrast it stays with Windows.
 
-When the folder changes, or a group opens or closes, pictures of the list move, not the list. A window with a still picture (the “curtain”) hides the
-list meanwhile. It is never taken away before the end, because the glass is brighter or darker where windows of the list come and go. While a
+When the folder changes, or a group opens or closes, pictures of the list move, not the list (`platform/slide.rs`). A window before the list (the
+“curtain”) shows them, put together anew for every picture on the screen. The compositor does not move them: for a moment they would lie on the list or on
+a still picture of it, and what lets the glass through is brighter twice. The pictures are taken without what fades out at the edges, so that this stays in
+its place while the files move. While a
 group opens or closes, the list does not animate on its own (`FVO_NOANIMATIONS`), so its new look is there at once. That is not for always: new files
 sometimes did not come up then.
 

@@ -33,6 +33,38 @@ fn along(mut at: f32, by: f32, high: impl Fn(f32) -> f32) -> f32 {
     }
 }
 
+/// Says this to a window for every picture on the screen, as long as it is kept. A timer is not in step with the screen.
+pub(crate) struct Beat {
+    run: Arc<AtomicBool>,
+    /// Whether one waits in the queue.
+    waits: Arc<AtomicBool>,
+}
+impl Beat {
+    pub fn new(to: HWND, what: u32) -> Beat {
+        let b = Beat { run: Arc::new(AtomicBool::new(true)), waits: Default::default() };
+        let (to, run, waits) = (to.0 as isize, b.run.clone(), b.waits.clone());
+        std::thread::spawn(move || {
+            while run.load(Relaxed) {
+                if unsafe { DwmFlush() }.is_err() {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                if !waits.swap(true, Relaxed) && unsafe { PostMessageW(Some(HWND(to as _)), what, WPARAM(0), LPARAM(0)) }.is_err() {
+                    break;
+                }
+            }
+        });
+        b
+    }
+    pub fn heard(&self) {
+        self.waits.store(false, Relaxed);
+    }
+}
+impl Drop for Beat {
+    fn drop(&mut self) {
+        self.run.store(false, Relaxed);
+    }
+}
+
 struct Way {
     bar: HWND,
     /// Where it is, in rows, and how many pixels are left to go.
@@ -42,18 +74,11 @@ struct Way {
     most: i32,
     shown: f32,
     last: Instant,
-    run: Arc<AtomicBool>,
-}
-impl Drop for Way {
-    fn drop(&mut self) {
-        self.run.store(false, Relaxed);
-    }
+    beat: Beat,
 }
 #[derive(Default)]
 pub(crate) struct Wheel {
     way: RefCell<Option<Way>>,
-    /// Whether a step waits in the queue.
-    heard: RefCell<Arc<AtomicBool>>,
 }
 /// Said to the list for every picture on the screen, while it glides.
 pub(crate) fn step() -> u32 {
@@ -79,22 +104,7 @@ impl Wheel {
         let Some(s) = crate::scrollbar::numbers(bar) else { return false };
         let mut way = self.way.borrow_mut();
         if way.as_ref().is_none_or(|w| w.bar != bar || w.most != s.nMax) {
-            let run = Arc::new(AtomicBool::new(true));
-            *way = Some(Way { bar, at: (s.nPos - s.nMin) as f32 / 100.0, left: 0.0, most: s.nMax, shown: shown(), last: Instant::now(), run: run.clone() });
-            let waits = Arc::new(AtomicBool::new(false));
-            self.heard.replace(waits.clone());
-            let to = h.0 as isize;
-            // In step with the screen, which a timer is not. It ends with the glide.
-            std::thread::spawn(move || {
-                while run.load(Relaxed) {
-                    if unsafe { DwmFlush() }.is_err() {
-                        std::thread::sleep(Duration::from_millis(10));
-                    }
-                    if !waits.swap(true, Relaxed) && unsafe { PostMessageW(Some(HWND(to as _)), step(), WPARAM(0), LPARAM(0)) }.is_err() {
-                        break;
-                    }
-                }
-            });
+            *way = Some(Way { bar, at: (s.nPos - s.nMin) as f32 / 100.0, left: 0.0, most: s.nMax, shown: shown(), last: Instant::now(), beat: Beat::new(h, step()) });
         }
         if let Some(w) = way.as_mut() {
             let by = far(turn, k, w.shown);
@@ -106,8 +116,8 @@ impl Wheel {
     /// One picture further. `high` tells how high the row is that lies this many pixels below the top, if it can be seen. True when the
     /// list has just come to rest.
     pub fn go_on(&self, high: impl Fn(f32) -> Option<f32>) -> bool {
-        self.heard.borrow().store(false, Relaxed);
         let Some(mut w) = self.way.take() else { return false };
+        w.beat.heard();
         // Somebody else moves it, or it is another list by now.
         let Some(s) = crate::scrollbar::numbers(w.bar).filter(|s| s.nMax == w.most && !crate::scrollbar::held(w.bar)) else { return true };
         let ends = if w.left > 0.0 { s.nPos + s.nPage as i32 > s.nMax } else { s.nPos <= s.nMin };
