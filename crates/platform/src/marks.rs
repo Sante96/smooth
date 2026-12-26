@@ -129,7 +129,7 @@ pub(crate) fn watch(h: HWND, dark: bool, accent: Rc<Cell<Color>>, view: Option<I
 }
 
 /// Take a picture of this list in which nothing fades out, and say what should.
-pub(crate) fn plain(h: HWND, take: impl FnOnce()) -> Edge {
+pub(crate) fn plain(h: HWND, mut take: impl FnMut()) -> Edge {
     let mut p = 0;
     if !unsafe { subclass_get(h, Some(proc), 1, &mut p) }.as_bool() {
         take();
@@ -141,7 +141,12 @@ pub(crate) fn plain(h: HWND, take: impl FnOnce()) -> Edge {
         Rc::from_raw(p)
     };
     e.plain.set(true);
+    let head = e.head.get();
     take();
+    if e.head.get() != head {
+        // Only now is it known how far down the bar for scrolling begins; it lies on the names of the columns in that picture.
+        take();
+    }
     e.plain.set(false);
     e.edge(h)
 }

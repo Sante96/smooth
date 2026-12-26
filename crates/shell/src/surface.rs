@@ -7,7 +7,7 @@ use smooth_compose::glass::{fade, go, scale, zoom};
 use smooth_compose::parts::{glide, soft_edges, Caret, Frame, Lens, Marquee, Wave};
 use smooth_compose::play;
 use smooth_compose::{Gfx, Glass, GlassStyle, Layer, Shape};
-use smooth_core::color::Color;
+use smooth_core::color::{rgb, Color};
 use smooth_core::config::Edge;
 use smooth_core::{rect, Rect};
 use smooth_motion::{Motion, Spring};
@@ -231,6 +231,8 @@ pub struct Page {
     size: Rect,
     body: Option<Body>,
     hover: Option<Frame>,
+    /// The same for what closes a window, below its sign.
+    alarm: Option<Frame>,
     ring: Option<Frame>,
     slab: Option<Frame>,
     focus: Option<Frame>,
@@ -261,6 +263,7 @@ impl Page {
             size: Rect::default(),
             body: None,
             hover: None,
+            alarm: None,
             ring: None,
             slab: None,
             focus: None,
@@ -299,7 +302,7 @@ impl Page {
             glass.pin(&self.root, p.w, p.h)?;
             glass.pin(&self.above, p.w, p.h)?;
             // These are as large as the page.
-            for f in [self.hover.take(), self.ring.take(), self.slab.take(), self.focus.take()].into_iter().flatten() {
+            for f in [self.hover.take(), self.alarm.take(), self.ring.take(), self.slab.take(), self.focus.take()].into_iter().flatten() {
                 self.drop_part(&f.visual);
             }
         }
@@ -679,6 +682,20 @@ impl Page {
         let k = cx.scale;
         let glow = p.and_then(|p| self.spot(p).and_then(|s| Some((p, s.r, s.glow?))));
         let (time, spring) = (cx.motion.content_in().mul_f32(0.6), cx.motion.feedback());
+        let bad = p.and_then(|p| self.spot(p)).is_some_and(|s| s.bad);
+        if let Some((_, r, q)) = glow.filter(|_| bad) {
+            if self.alarm.is_none() {
+                let pal = &cx.st.pal;
+                let red = if pal.dark { rgb(0xc42b1c) } else { pal.bad.alpha(0.6) };
+                let f = Frame::new(cx.gfx, (self.size.w, self.size.h), 0.0, red)?;
+                self.root.Children()?.InsertBelow(&f.visual, &self.chrome.visual)?;
+                self.alarm = Some(f);
+            }
+            self.alarm.as_ref().unwrap().go(px(r, k), q * k, None, time)?;
+        } else if let Some(f) = &self.alarm {
+            f.hide(time)?;
+        }
+        let glow = glow.filter(|_| !bad);
         // Within a list the highlight slides, across the page it does not.
         let mut done = [false; 2];
         match glow {

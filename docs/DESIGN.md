@@ -212,6 +212,9 @@ The glass is made in two ways, because a list of Windows can only be drawn on bl
 - Dark: the whole window has the acrylic of Windows (`platform/backdrop.rs`) with our tint, and one looks through the list too.
 - Light, without transparency, with high contrast, or where Windows lacks what the first needs: our own glass around a list on a solid sheet.
 
+While Windows animates a window that opens or comes back from the bar, it blurs nothing behind it. So that animation is off for these moments (`sudden`),
+and what is on the glass fades in instead.
+
 The marks and the scroll bars are ours too (`platform/marks.rs`, `platform/scrollbar.rs`). With a name for its theme the list draws none of its own.
 What is selected is painted into the list itself, so that it scrolls with the files. The list paints into a picture, ours goes on top, and only
 then is it seen: otherwise what Windows draws would flash up first. The mark under the pointer glides,

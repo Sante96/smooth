@@ -9,6 +9,7 @@ use crate::ui::{g, Ctx};
 use crate::views::files::{self as view, Nothing, HEAD};
 use crate::views::topic;
 use crate::win;
+use smooth_compose::glass::fade;
 use smooth_compose::parts::Lens;
 use smooth_compose::{Backdrop, Gfx, GlassStyle, Shape};
 use smooth_core::color::{rgb, Color, Palette};
@@ -42,6 +43,7 @@ use windows::Win32::System::WinRT::Composition::ICompositorDesktopInterop;
 use windows::Win32::UI::HiDpi::*;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
+use windows::UI::Composition::ContainerVisual;
 use windows::UI::Composition::Desktop::DesktopWindowTarget;
 
 const CLASS: PCWSTR = w!("SmoothFiles");
@@ -57,6 +59,8 @@ const LOOK: usize = 2;
 const HINT: usize = 3;
 /// Nothing was typed for a while: search.
 const FIND: usize = 4;
+/// The window has come, and may be animated again.
+const CAME: usize = 5;
 /// What Windows calls "This PC".
 const THIS_PC: &str = "::{20D04FE0-3AEA-1069-A2D8-08002B30309D}";
 
@@ -148,6 +152,8 @@ struct Face {
     stage: Stage,
     /// The open menu, where it is, and the line that is lit.
     menu: Option<(FilesMenu, Rect, Option<usize>)>,
+    /// All of it, except for what is above the list.
+    root: ContainerVisual,
     _target: DesktopWindowTarget,
 }
 
@@ -198,6 +204,12 @@ fn dress(h: isize, st: &mut State) -> (Motion, Backdrop) {
     (motion, b)
 }
 
+/// Without the animation Windows has for windows that come: as long as it lasts nothing behind them is blurred.
+fn sudden(h: isize, on: bool) {
+    let v = on as i32;
+    let _ = unsafe { DwmSetWindowAttribute(hwnd(h), DWMWA_TRANSITIONS_FORCEDISABLED, &v as *const _ as _, 4) };
+}
+
 impl Face {
     fn new(h: isize, mut st: State) -> Result<Face> {
         let gfx = Gfx::new()?;
@@ -235,6 +247,7 @@ impl Face {
             marking: None,
             carry: None,
             over: Default::default(),
+            root,
             _target: target,
         })
     }
@@ -1021,6 +1034,14 @@ impl Win {
         self.folders().iter().for_each(|f| f.rest(time));
         self.fit();
     }
+    /// The window is about to be seen. What is on the glass fades in instead.
+    fn come(&self) {
+        sudden(self.h, true);
+        if let Ok(f) = self.face.try_borrow() {
+            let _ = fade(&f.root, Some(0.0), 1.0, f.motion.content_in(), Duration::ZERO);
+        }
+        unsafe { SetTimer(Some(hwnd(self.h)), CAME, 400, None) };
+    }
     /// When something has to be taken away after its animation.
     fn tick(&self) {
         let now = Instant::now();
@@ -1275,6 +1296,11 @@ impl Win {
         let h = hwnd(self.h);
         let (x, y) = ((l.0 & 0xffff) as i16 as i32, (l.0 >> 16 & 0xffff) as i16 as i32);
         match m {
+            // From the bar, where it was small.
+            WM_QUERYOPEN => {
+                self.come();
+                return None;
+            }
             WM_NCHITTEST => return Some(self.part(x, y) as isize),
             WM_SIZE if w.0 as u32 != SIZE_MINIMIZED => self.fit(),
             WM_DPICHANGED => {
@@ -1500,6 +1526,7 @@ impl Win {
                 let sys = self.face.borrow().st.look;
                 match w.0 {
                     TICK => self.tick(),
+                    CAME => sudden(self.h, false),
                     HINT => self.face.borrow_mut().hint(),
                     FIND => self.search(),
                     LOOK if sys != util::system_look() || self.face.borrow().st.files.solid != self.face.borrow().solid() => self.look(None),
@@ -1738,6 +1765,7 @@ fn open_window(to: &[Target], on: usize, accent: Option<Color>) -> Result<()> {
                     break;
                 }
             }
+            me.come();
             let _ = ShowWindow(
                 win,
                 if hands_off() {

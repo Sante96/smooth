@@ -43,7 +43,9 @@ pub fn draw(ui: &mut Ui) {
     for (i, (glyph, label, act)) in [(g::MINIMISE, tr("Minimise"), FilesAct::Min), (max.0, max.1, FilesAct::Max), (g::LEAVE, tr("Close"), FilesAct::Close)].into_iter().enumerate() {
         let r = rect(end + i as f32 * 38.0, 9.0, 36.0, 32.0);
         ui.p.icon(glyph, r, 10.0, c.text);
-        ui.spot(r, label, 10.0, Act::Files(act)).tip = Some(label.into());
+        let bad = act == FilesAct::Close;
+        let s = ui.spot(r, label, 10.0, Act::Files(act));
+        (s.bad, s.tip) = (bad, Some(label.into()));
     }
 
     if let Some(side) = p.side {
