@@ -219,6 +219,14 @@ Prossima versione (chiesto il 26/12/2026):
   di Windows resta invisibile, al suo posto c'è la nostra, e la scelta viene scritta nella sua prima di premere il suo pulsante. Prima di tutto una prova,
   perché quella vecchia non deve lampeggiare. Quella di Windows resta visibile quando ha dentro qualcosa che non capiamo (campi aggiunti dal programma),
   nei programmi avviati come amministratore e in quelli che ne disegnano una propria.
+  **Provato il 26/12/2026, funziona** (dialogo nuovo e vecchio stile, «Apri», campi aggiunti, Chrome con un profilo a parte; una ventina di aperture filmate,
+  anche con 12 processi che occupavano il processore): non si vede mai. Come si fa:
+  - `EVENT_OBJECT_CREATE` di una finestra `DUIViewWndClassName` dentro una `#32770` dice che è un dialogo di file, 130-420 ms prima che appaia. Le altre
+    `#32770` (domande, avvisi) non si toccano. `DWMWA_CLOAK` è solo per le proprie finestre: si usa `WS_EX_LAYERED` con trasparenza 0.
+  - Da fuori si leggono nome (`Edit`, 1001 in «Salva»), tipi (`ComboBox`, 1136 in «Apri»), cartella (`ToolbarWindow32` 1001, «Indirizzo: …») e pulsanti (1 e 2).
+  - Il percorso intero scritto con `WM_SETTEXT` e poi `BM_CLICK` sul pulsante 1: il programma riceve quel file.
+  - «Il file esiste già» è un'altra `#32770` di proprietà della prima, e si riconosce alla creazione, ma appare 10 ms dopo: è il margine più stretto.
+  - Da verificare costruendo: più file insieme, scelta di una cartella, tipi di file cambiati da noi, Firefox e Office, chi ha il fuoco della tastiera.
 
 Resta com'è, si può riprendere:
 - «Proprietà», «Apri con» e le finestre con un campo da riempire, come la password di un archivio;
