@@ -208,6 +208,19 @@ file dell'utente.
   (`install::everywhere`), così quella vecchia non parte e non lampeggia. Si spegne nelle impostazioni, e sparisce quando Smooth si chiude o si
   disinstalla. Chi chiama `explorer.exe` per nome apre ancora Esplora file: sostituirlo vorrebbe dire far lampeggiare la sua finestra.
 
+## Cosa resta di Windows (segnato il 26/12/2026)
+
+Non si può sostituire:
+- la richiesta di diritti di amministratore e l'avviso di SmartScreen;
+- le finestre «Apri» e «Salva» dentro gli altri programmi: servirebbe entrare in quei programmi, e Smooth non lo fa;
+- ciò che chiede Esplora file stesso, per esempio premendo Canc sul desktop o nelle sue finestre.
+
+Resta com'è, si può riprendere:
+- «Proprietà», «Apri con» e le finestre con un campo da riempire, come la password di un archivio;
+- i programmi che avviano `explorer.exe` per nome: aprono ancora Esplora file;
+- il menu sui nomi delle colonne e sull'albero a sinistra di Esplora file;
+- più operazioni di Windows insieme nella stessa finestra si vedono una alla volta.
+
 ## Lasciato a chi costruisce
 
 Suddivisione in moduli, tenere vive o no le schede nascoste, forma dei dati nelle impostazioni, larghezza minima, tempi delle
