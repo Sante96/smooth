@@ -6,7 +6,7 @@ use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Gdi::ScreenToClient;
 use windows::Win32::System::Com::*;
 use windows::Win32::System::Ole::*;
-use windows::Win32::System::SystemServices::{MODIFIERKEYS_FLAGS, SFGAO_FILESYSTEM, SFGAO_FLAGS, SFGAO_FOLDER, SFGAO_STREAM};
+use windows::Win32::System::SystemServices::{MK_RBUTTON, MODIFIERKEYS_FLAGS, SFGAO_FILESYSTEM, SFGAO_FLAGS, SFGAO_FOLDER, SFGAO_STREAM};
 use windows::Win32::UI::Shell::Common::ITEMIDLIST;
 use windows::Win32::UI::Shell::*;
 
@@ -43,6 +43,8 @@ struct Target {
     at: RefCell<(Onto, Option<IDropTarget>)>,
     /// What the other program allows.
     allowed: Cell<DROPEFFECT>,
+    /// The right button asks what to do.
+    right: Cell<bool>,
 }
 
 /// The object with which Windows does something to what has this path.
@@ -123,6 +125,7 @@ impl IDropTarget_Impl for Target_Impl {
         let d = d.ok()?;
         unsafe {
             self.allowed.set(*what);
+            self.right.set(keys.contains(MK_RBUTTON));
             self.data.replace(Some(d.clone()));
             self.folders.replace(folders(d));
             self.over(keys, at, what);
@@ -164,7 +167,15 @@ impl IDropTarget_Impl for Target_Impl {
             }
             let ((x, y), dirs) = (self.local(at), self.folders.borrow().clone());
             match self.leave() {
-                (Onto::Folder(_), Some(u)) => u.Drop(d, keys, *at, what)?,
+                (Onto::Folder(p), Some(u)) => {
+                    let to = || crate::carry::real_folder(&SHCreateItemFromParsingName::<_, _, IShellItem>(&HSTRING::from(p), None).ok()?);
+                    if !self.right.get() && crate::carry::give(|| crate::carry::dropped(d, to()?, e)) {
+                        *what = crate::carry::done(e);
+                        u.DragLeave()?;
+                    } else {
+                        u.Drop(d, keys, *at, what)?;
+                    }
+                }
                 (Onto::Note, _) => {
                     (self.ask)(Drag::Noted(x, y, &dirs));
                     *what = e;
@@ -179,7 +190,7 @@ impl IDropTarget_Impl for Target_Impl {
 pub fn accept(win: isize, ask: impl Fn(Drag) -> Onto + 'static) -> Result<()> {
     unsafe {
         let helper = CoCreateInstance(&CLSID_DragDropHelper, None, CLSCTX_INPROC_SERVER).ok();
-        let t = Target { win, ask: Box::new(ask), helper, data: Default::default(), folders: Default::default(), at: Default::default(), allowed: Default::default() };
+        let t = Target { win, ask: Box::new(ask), helper, data: Default::default(), folders: Default::default(), at: Default::default(), allowed: Default::default(), right: Default::default() };
         RegisterDragDrop(hwnd(win), &IDropTarget::from(t))
     }
 }

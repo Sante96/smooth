@@ -200,6 +200,95 @@ impl Wave {
     }
 }
 
+/// How far something is. What is done is seen up to an edge that glows, and light runs through it towards that edge.
+pub struct Way {
+    pub visual: ContainerVisual,
+    /// What is seen of the part that is done.
+    pub done: Layer,
+    clip: InsetClip,
+    head: ContainerVisual,
+    wide: f32,
+}
+impl Way {
+    /// `part` of it is done already. `live`: light runs through it.
+    pub fn new(gfx: &Rc<Gfx>, r: Rect, radius: f32, k: f32, col: Color, part: f32, live: bool) -> Result<Way> {
+        let c = &gfx.compositor;
+        let visual = c.CreateContainerVisual()?;
+        visual.SetOffset(v3(r.x, r.y))?;
+        visual.SetSize(v2(r.w, r.h))?;
+        let geo = c.CreateRoundedRectangleGeometry()?;
+        geo.SetSize(v2(r.w, r.h))?;
+        let q = radius.min(r.h / 2.0);
+        geo.SetCornerRadius(v2(q, q))?;
+        visual.SetClip(&c.CreateGeometricClipWithGeometry(&geo)?)?;
+        let inner = c.CreateContainerVisual()?;
+        inner.SetSize(v2(r.w, r.h))?;
+        let x = r.w * part.clamp(0.0, 1.0);
+        let clip = c.CreateInsetClipWithInsets(0.0, 0.0, r.w - x, 0.0)?;
+        inner.SetClip(&clip)?;
+        let done = gfx.layer()?;
+        inner.Children()?.InsertAtTop(&done.visual)?;
+        visual.Children()?.InsertAtTop(&inner)?;
+        let head = c.CreateContainerVisual()?;
+        head.SetOffset(v3(x, 0.0))?;
+        visual.Children()?.InsertAtTop(&head)?;
+        let band = |host: &ContainerVisual, x: f32, w: f32, stops: &[(f32, Color)]| -> Result<SpriteVisual> {
+            let g = c.CreateLinearGradientBrush()?;
+            for (at, col) in stops {
+                g.ColorStops()?.Append(&c.CreateColorGradientStopWithOffsetAndColor(*at, ui_color(*col))?)?;
+            }
+            let v = c.CreateSpriteVisual()?;
+            v.SetBrush(&g)?;
+            v.SetSize(v2(w, r.h))?;
+            v.SetOffset(v3(x, 0.0))?;
+            host.Children()?.InsertAtTop(&v)?;
+            Ok(v)
+        };
+        let (none, line) = (col.alpha(0.0), (2.0 * k).round());
+        if live {
+            band(&head, -120.0 * k, 120.0 * k, &[(0.0, none), (0.6, col.alpha(0.12)), (1.0, col.alpha(0.5))])?;
+            band(&head, 0.0, 34.0 * k, &[(0.0, col.alpha(0.4)), (0.4, col.alpha(0.12)), (1.0, none)])?;
+            let ever = |v: &SpriteVisual, name: &HSTRING, keys: &[(f32, f32)], time: f32| -> Result<()> {
+                let a = c.CreateScalarKeyFrameAnimation()?;
+                let even = c.CreateLinearEasingFunction()?;
+                keys.iter().try_for_each(|(t, n)| a.InsertKeyFrameWithEasingFunction(*t, *n, &even))?;
+                a.SetDuration(span(Duration::from_secs_f32(time)))?;
+                a.SetIterationBehavior(AnimationIterationBehavior::Forever)?;
+                v.StartAnimation(name, &a)
+            };
+            let (w, white) = (110.0 * k, Color::WHITE);
+            let shine = band(&inner, -w, w, &[(0.0, white.alpha(0.0)), (0.5, white.alpha(0.16)), (1.0, white.alpha(0.0))])?;
+            ever(&shine, h!("Offset.X"), &[(0.0, -w), (0.8, r.w), (1.0, r.w)], 2.2)?;
+            // Sparks need some height.
+            for i in 0..if r.h > 24.0 * k { 9 } else { 0 } {
+                let n = i as f32;
+                let size = ((3.0 + n % 3.0) * k).round();
+                let v = c.CreateSpriteVisual()?;
+                v.SetSize(v2(size, size))?;
+                v.SetBrush(&crate::play::light(c, white)?)?;
+                // Spread over the height, without a pattern one could see.
+                v.SetOffset(v3(-200.0 * k, (r.h - size) * (0.08 + 0.84 * (n * 0.618).fract())))?;
+                v.SetOpacity(0.0)?;
+                head.Children()?.InsertAtTop(&v)?;
+                let (time, from) = (1.1 + (n * 0.37).fract() * 1.3, -(90.0 + 80.0 * (n * 0.71).fract()) * k);
+                ever(&v, h!("Offset.X"), &[(0.0, from), (1.0, 0.0)], time)?;
+                ever(&v, h!("Opacity"), &[(0.0, 0.0), (0.35, 0.9), (0.8, 0.7), (1.0, 0.0)], time)?;
+            }
+        }
+        band(&head, -line, line, &[(0.0, col.mix(Color::WHITE, 0.45)), (1.0, col.mix(Color::WHITE, 0.45))])?;
+        Ok(Way { visual, done, clip, head, wide: r.w })
+    }
+    /// So much of it is done now. The edge is seen only on the way, not at an end.
+    pub fn go(&self, part: f32, on: Option<Spring>) -> Result<()> {
+        let x = self.wide * part.clamp(0.0, 1.0);
+        go(&self.clip, h!("RightInset"), None, self.wide - x, on, Duration::ZERO)?;
+        go(&self.head, h!("Offset.X"), None, x, on, Duration::ZERO)
+    }
+    pub fn over(&self, time: Duration) -> Result<()> {
+        fade(&self.head, None, 0.0, time, Duration::ZERO)
+    }
+}
+
 /// A line of text too long for its place, passing by with soft edges.
 pub struct Marquee {
     pub visual: SpriteVisual,

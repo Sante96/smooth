@@ -9,7 +9,7 @@ use crate::ui::{g, Ctx, Role, Spot, Ui};
 use crate::uia::Ask;
 use crate::views::files::{self as view, Area, Nothing, HEAD};
 use crate::views::{context, topic};
-use crate::{popup, win};
+use crate::{carry, popup, win};
 use smooth_compose::glass::{fade, go};
 use smooth_compose::parts::Lens;
 use smooth_compose::{Backdrop, Bitmap, Gfx, GlassStyle, Layer, Shape};
@@ -2705,8 +2705,10 @@ pub fn run(args: &[String]) {
             }
         }
         while let Some(e) = win::next() {
-            if let win::Ev::Ask(_, id, what) = e {
-                w.wanted(id, what);
+            if let win::Ev::Ask(h, id, what) = e {
+                if !carry::wanted(h, id, &what) {
+                    w.wanted(id, what);
+                }
             }
         }
         // Some menu may have taken the message that ends this loop.
@@ -2732,6 +2734,7 @@ pub fn run(args: &[String]) {
     }
     // The window itself stays: progress windows belong to it.
     work.wait();
+    carry::forget();
     if let Some(w) = win() {
         crate::uia::forget(w.h);
     }
@@ -2802,6 +2805,12 @@ fn open_window(to: &[Target], on: usize, accent: Option<Color>, at: Option<[i32;
             let w = Rc::downgrade(&me);
             // Without it nothing can be dropped beside the list, no more.
             let _ = onto::accept(me.h, move |d| w.upgrade().map_or(Onto::Nothing, |w| w.dragged(d)));
+            let w = Rc::downgrade(&me);
+            smooth_platform::carry::take_over(move |t| {
+                let Some(w) = w.upgrade() else { return };
+                let (k, st) = (w.brush(), carry::lend(&w.face.borrow().st));
+                carry::start(t, k, st, w.h);
+            });
             me.names();
             me.fill(&me.tab(), &to[on])?;
             // With the places from the start, if Windows does not take too long.
@@ -2826,6 +2835,10 @@ fn open_window(to: &[Target], on: usize, accent: Option<Color>, at: Option<[i32;
                 let _ = SetForegroundWindow(win);
             }
             let others = me.tabs.borrow().clone();
+            let tasks = std::env::var("SMOOTH_TASK").ok().filter(|_| hands_off());
+            for t in tasks.iter().flat_map(|t| t.lines()).filter_map(carry::trial) {
+                carry::start(t, me.brush(), carry::lend(&me.face.borrow().st), me.h);
+            }
             for (t, to) in others.iter().zip(to).filter(|(t, _)| !Rc::ptr_eq(t, &me.tab())) {
                 let _ = me.fill(t, to);
             }

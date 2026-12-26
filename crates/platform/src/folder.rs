@@ -1,11 +1,12 @@
 //! The file list of Windows, inside a window of ours. Only Windows touches the files.
+use crate::carry;
 use crate::marks::Said;
 use crate::menus::Native;
 use crate::slide::{paper, Shot, Slide, Still, Way};
 use crate::util::{hwnd, id, take};
 use crate::wheel::Beat;
 use smooth_core::color::{rgb, Color};
-use smooth_core::files::{extra, on_disk, typed, unused, By, Deed, Extra, Group, Look, Order, Target};
+use smooth_core::files::{extra, on_disk, typed, unused, By, Deed, Extra, Group, Look, Order, Target, BIN};
 use smooth_core::i18n::tr;
 use std::cell::{Cell, RefCell};
 use std::ffi::c_void;
@@ -24,7 +25,7 @@ use windows::Win32::System::DataExchange::{IsClipboardFormatAvailable, RegisterC
 use windows::Win32::System::Environment::ExpandEnvironmentStringsW;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Ole::{IOleWindow, OleFlushClipboard, OleGetClipboard};
-use windows::Win32::System::SystemServices::SFGAO_FOLDER;
+use windows::Win32::System::SystemServices::{SFGAO_CANDELETE, SFGAO_FILESYSTEM, SFGAO_FLAGS, SFGAO_FOLDER};
 use windows::Win32::System::Variant::{VARIANT, VT_UI8};
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
@@ -1130,17 +1131,20 @@ impl Folder {
         let _ = match d {
             Deed::Copy => menu(SVGIO_SELECTION, s!("copy")),
             Deed::Cut => menu(SVGIO_SELECTION, s!("cut")),
+            Deed::Delete if self.erase(false) => Ok(()),
             Deed::Delete => menu(SVGIO_SELECTION, s!("delete")),
             Deed::Rename => unsafe { list.DoRename() },
             Deed::NewFolder => self.s.create(true),
             Deed::NewText => self.s.create(false),
-            // Both are asked about, done and shown by Windows.
+            Deed::Empty if carry::give(|| Some(carry::Task::Empty)) => Ok(()),
+            // Asked about, done and shown by Windows.
             Deed::Empty => {
                 let h = id(unsafe { GetAncestor(view.GetWindow().unwrap_or_default(), GA_ROOT) });
                 crate::util::thread("empty", move || drop(unsafe { SHEmptyRecycleBinW(Some(hwnd(h)), None, 0) }));
                 Ok(())
             }
             Deed::Restore => menu(if self.counts().1 > 0 { SVGIO_SELECTION } else { SVGIO_ALLVIEW }, s!("undelete")),
+            Deed::Paste if self.put_here() => Ok(()),
             Deed::Paste if unsafe { view.GetWindow() }.is_ok_and(|h| self.paste_aside(h)) => Ok(()),
             Deed::Paste => menu(SVGIO_BACKGROUND, s!("paste")),
             Deed::All => self.mark(false),
@@ -1201,13 +1205,41 @@ impl Folder {
                 return self.s.found_enough();
             }
             // While a name is typed, it is text that is pasted.
-            if paste && !self.s.searching() && self.paste_aside(view) {
+            if paste && !self.s.searching() && (self.put_here() || self.paste_aside(view)) {
+                return true;
+            }
+            let delete = m.message == WM_KEYDOWN && (k == VK_DELETE || k == VK_D && down(VK_CONTROL)) && !down(VK_MENU);
+            // A key that is held down does it once.
+            if delete && (m.lParam.0 >> 30 & 1 == 1 || self.erase(down(VK_SHIFT))) {
                 return true;
             }
         }
         let Ok(list) = self.s.eb.cast::<IInputObject>() else { return false };
         // Not through the wrapper, which takes the `S_FALSE` of a key that was not used for a success.
         unsafe { (list.vtable().TranslateAcceleratorIO)(list.as_raw(), m) == S_OK }
+    }
+    /// What is on the clipboard goes here, if somebody shows how.
+    fn put_here(&self) -> bool {
+        let here = self.s.here.borrow().clone().filter(|_| !self.s.searching());
+        carry::give(|| carry::pasted(carry::real_folder(&here?)?))
+    }
+    /// What is selected goes into the bin, or for ever. What is in the bin can only do the latter.
+    fn erase(&self, ever: bool) -> bool {
+        carry::give(|| unsafe {
+            let all = self.s.view::<IFolderView2>()?.GetSelection(false).ok()?;
+            let bin = self.s.here.borrow().as_ref().is_some_and(|h| path(h).eq_ignore_ascii_case(BIN)) && !self.s.searching();
+            // Phones and what is in archives have ways of their own.
+            let want = SFGAO_FLAGS(SFGAO_FILESYSTEM.0 | SFGAO_CANDELETE.0);
+            if !bin && all.GetAttributes(SIATTRIBFLAGS_AND, want).ok()?.0 & want.0 != want.0 {
+                return None;
+            }
+            let all: Vec<_> = (0..all.GetCount().ok()?).map(|i| all.GetItemAt(i).ok()).collect::<Option<_>>()?;
+            if !bin && !all.iter().all(|i| on_disk(&name(i, SIGDN_FILESYSPATH))) {
+                return None;
+            }
+            let all: Vec<_> = all.iter().map(carry::Thing::new).collect::<Option<_>>()?;
+            (!all.is_empty()).then_some(if bin || ever { carry::Task::Erase(all) } else { carry::Task::Bin(all) })
+        })
     }
     /// Files whose program does not allow for it (Explorer does) are pasted by Windows on the thread that asks, and until the
     /// last one is there nothing else happens on it. So a thread of their own asks for them. It is in the count of `Work`.

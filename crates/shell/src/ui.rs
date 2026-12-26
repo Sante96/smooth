@@ -197,11 +197,45 @@ pub struct Out {
     pub slab: Option<(Rect, f32)>,
     pub sprites: Vec<Sprite>,
     pub wave: Option<(Rect, Color)>,
+    pub ways: Vec<Way>,
     pub thumbs: Vec<(isize, Rect)>,
     /// Text too long for its place: it scrolls by.
     pub marquee: Option<(Rect, String, TextStyle)>,
     /// Text fields: where the text starts, how wide it is, its size.
     pub edits: Vec<(Field, Rect, f32)>,
+}
+
+/// How far something is, in a place of its own: the edge moves without anything being painted again.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Way {
+    pub id: u32,
+    pub r: Rect,
+    pub radius: f32,
+    pub part: f32,
+    pub col: Color,
+    /// Light runs through it. Not while it waits.
+    pub live: bool,
+    pub over: bool,
+    /// How high the line is from the start to where it is known; without any all of it is filled.
+    pub line: Vec<f32>,
+}
+impl Way {
+    /// All that is done, as if it were everything: the rest is hidden by who shows it.
+    pub fn paint(&self, p: &Painter, r: Rect) {
+        if self.line.is_empty() {
+            return p.fill(r, 0.0, self.col);
+        }
+        p.fill(r, 0.0, self.col.alpha(0.1));
+        let n = self.line.len();
+        // Without the small teeth, and up to the end of the last part.
+        let calm: Vec<f32> = (0..=n).map(|i| {
+            let near = &self.line[i.saturating_sub(2)..(i + 2).min(n)];
+            near.iter().sum::<f32>() / near.len() as f32
+        }).collect();
+        let r = rect(r.x, r.y, r.w * n as f32 / smooth_core::carry::Pace::PARTS as f32, r.h);
+        p.chart(r, &calm, 7.0, self.col.alpha(0.16), false);
+        p.chart(r, &calm, 2.0, self.col, true);
+    }
 }
 
 pub struct Ui<'a, 'p> {

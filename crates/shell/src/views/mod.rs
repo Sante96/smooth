@@ -4,6 +4,7 @@ pub mod clips;
 pub mod context;
 pub mod files;
 pub mod home;
+pub mod carry;
 pub mod menu;
 pub mod quick;
 pub mod settings;
@@ -67,6 +68,7 @@ pub fn title(st: &State, w: &What) -> String {
         What::Menu(_) => tr("Menu").into(),
         What::Tip(t) => t.clone(),
         What::Island(i) | What::Widget(i) => settings::island_name(*i).into(),
+        What::Jobs => st.jobs.first().map(carry::title).unwrap_or_default(),
         What::Files => st.files.trail.last().cloned().unwrap_or_else(|| tr("Folders").into()),
     }
 }
@@ -98,7 +100,7 @@ pub fn topics(w: &What) -> u32 {
         What::Menu(_) => VIEW,
         What::Tip(_) => 0,
         What::Settings(_) | What::Welcome(_) => VIEW | EDIT | ICONS | UPDATE,
-        What::Files => VIEW,
+        What::Files | What::Jobs => VIEW,
     }
 }
 
@@ -149,6 +151,14 @@ pub fn key(st: &State, w: &What) -> Key {
         What::Start => (format!("start{}", st.draft(Field::Search).is_empty()), String::new()),
         What::Update => (format!("update{:?}", std::mem::discriminant(&st.update.stage)), String::new()),
         What::Settings(p) => ("settings".into(), format!("{p:?}")),
+        // Another question is another page; how far it is only changes the page.
+        What::Jobs => (
+            st.jobs.iter().fold("jobs".into(), |k, l| match &l.seen.stage {
+                smooth_platform::carry::Stage::Asking(q) => format!("{k} {} {:?} {}", l.id, std::mem::discriminant(q), carry::sub(l)),
+                _ => format!("{k} {}", l.id),
+            }),
+            String::new(),
+        ),
         w => (format!("{w:?}"), String::new()),
     };
     Key { shell, content }
@@ -173,6 +183,7 @@ pub fn size(st: &State, sh: &Shared, ctx: Ctx, w: &What) -> (f32, f32) {
         What::Settings(_) => (settings::W.min(ctx.w - 24.0), settings::H.min(ctx.h - 90.0)),
         What::Welcome(_) => welcome::SIZE,
         What::Files => (ctx.w, ctx.h),
+        What::Jobs => carry::size(st),
     }
 }
 
@@ -194,6 +205,7 @@ pub fn radius(w: &What, h: f32) -> f32 {
         What::Tip(_) => 11.0,
         // As round as Windows makes the window itself.
         What::Files => 8.0,
+        What::Jobs => 18.0,
         What::Widget(_) | What::Weather | What::Windows(_) => 24.0,
         _ => 28.0,
     }
@@ -223,6 +235,7 @@ pub fn draw(ui: &mut Ui, w: &What) {
         What::Settings(p) => settings::draw(ui, *p),
         What::Welcome(n) => welcome::draw(ui, *n),
         What::Files => files::draw(ui),
+        What::Jobs => carry::draw(ui),
     }
 }
 

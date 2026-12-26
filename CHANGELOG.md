@@ -31,6 +31,10 @@ those who use Smooth: what they will notice, in plain words.
   The space bar shows a file in large without opening it: it grows out of its place in the list and goes back there. Pictures can be looked at from
   closer with the wheel or a double click, and moved about. Texts and PDF documents can be read to the end, and films and music play. The arrow keys or
   the buttons at the sides go on to the next one, and space, Esc or a click beside it close it.
+  Copying, moving and deleting have a window of their own: how far it is, how fast, how long it will take and the file it is at, with a line of the
+  speed that light runs through. It can wait and go on, several share one window, and it stays when the folders are closed. It asks there too: before
+  something is deleted for ever, before the recycle bin is emptied, and when a file with the same name is there already, with both of them side by side.
+  What did not work is said at the end, with the reason, and can be tried again.
   All of it works without a mouse: Tab and F6 go from the list to the tabs, the path, the buttons and the column, the arrow keys go on from there and open
   folders in the column, Enter presses, the menu key opens the menu, and Esc goes back to the files. Screen readers can read and press everything.
   The right button opens a menu of glass: cut, copy, rename, share and delete are buttons at the top, below them is everything Windows and your

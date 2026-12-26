@@ -325,6 +325,13 @@ into rows by counting letters that are all equally wide, and both rows and pages
 when nobody wants it any more. Films are drawn by Windows straight into the compositor. Reading a PDF or playing a film makes Windows start the driver
 of the graphics card in our process: some 75 MB until the window closes. Nothing of that is loaded for anything else.
 
+Files are copied, moved and deleted by Windows alone (`IFileOperation` in `platform/carry.rs`), on a thread that also outlives the window for folders. We
+give it a progress window of our own, so it tells us how far it is, and look for files of the same name before it begins: what is free goes first, then what
+may be replaced, then what gets another name. A pause keeps Windows waiting inside a call, because it gives up when told that there is one. Only plain
+files go this way. Phones, archives, and what lies in the temporary folder of a program that may delete it are left to Windows, windows included.
+`shell/carry.rs` shows all of it in one window, and only when something takes longer than half a second or has to be asked. It looks at the state 16
+times a second while files move. The edge, the light and the sparks between two looks are moved by the compositor.
+
 ## Notification-area icons
 
 Programs send their icons to the window of class `Shell_TrayWnd`. Smooth has one of the same name in front of Explorer's, reads each request, and

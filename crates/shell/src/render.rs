@@ -157,6 +157,10 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             }
             What::Files
         }
+        "jobs" | "jobs-clash" | "jobs-erase" | "jobs-failed" | "jobs-empty" => {
+            loads(st, name.strip_prefix("jobs-").unwrap_or(""));
+            What::Jobs
+        }
         "windows" => What::Windows("Notes".into()),
         "carried" => What::Carried(61),
         "quick" => What::Quick(Quick::Main),
@@ -201,6 +205,30 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             _ => return None,
         },
     }])
+}
+
+/// Files on their way.
+pub fn loads(st: &mut State, what: &str) {
+    use os::carry::{Kind, Question, Seen, Side, Stage};
+    use smooth_core::carry::Pace;
+    let side = |name: &str, folder: bool, size, time| Side { name: name.into(), path: format!(r"C:\Users\ada\Backup\{name}"), folder, size, time };
+    let load = |id, kind, count, first: &str, stage, part: f32| {
+        let mut pace = Pace::default();
+        for i in 0..(part * 100.0) as u64 {
+            pace.step(0.4, i * 45_000_000 + (i % 9) * 6_000_000, i as f32 / 100.0);
+        }
+        let seen = Seen { stage, name: "Sunset over the lake.jpg".into(), bytes: ((part * 4.6e9) as u64, 4_600_000_000), items: ((part * 128.0) as u64, 128), part };
+        Load { id, kind, count, first: first.into(), from: "Downloads".into(), into: "Backup".into(), seen, pace, paused: false, stopping: false, all: false }
+    };
+    let some = || vec![side("Holidays", true, 0, 0), side("Budget 2026.xlsx", false, 48_000, 1_770_000_000), side("Sunset over the lake.jpg", false, 4_300_000, 1_770_000_000)];
+    let ask = |kind, count, first, q| load(1, kind, count, first, Stage::Asking(q), 0.0);
+    st.jobs = match what {
+        "clash" => vec![ask(Kind::Copy, 5, "", Question::Clash(side("Sunset.jpg", false, 4_300_000, 1_776_000_000), side("Sunset.jpg", false, 3_100_000, 1_770_000_000), 4))],
+        "erase" => vec![ask(Kind::Erase, 7, "", Question::Erase(7, some()))],
+        "failed" => vec![ask(Kind::Move, 3, "", Question::Failed(2, vec![("Budget 2026.xlsx".into(), tr("It is open in another program").into()), ("Holidays".into(), tr("There is not enough room").into())]))],
+        "empty" => vec![ask(Kind::Empty, 0, "", Question::Empty(214, 3_400_000_000))],
+        _ => vec![load(1, Kind::Copy, 128, "", Stage::Working, 0.62), load(2, Kind::Bin, 12, "", Stage::Working, 0.3)],
+    };
 }
 
 /// A folder that is open.
@@ -451,6 +479,11 @@ pub fn view(p: &mut Painter, st: &State, ctx: Ctx, w: &What, r: Rect) -> Out {
                 let h = r.h * [0.45, 0.8, 1.0, 0.6, 0.3][i];
                 p.fill(rect(r.x + i as f32 * 5.6, r.cy() - h / 2.0, 3.4, h), 1.7, c);
             }
+        }
+        for w in &out.ways {
+            p.clip(rect(w.r.x, w.r.y, w.r.w * w.part, w.r.h));
+            w.paint(p, w.r);
+            p.unclip();
         }
         if let Some((r, t, s)) = &out.marquee {
             p.text(t, *r, *s);

@@ -394,7 +394,7 @@ impl App {
             }
             Act::Quit => self.quit(),
             // These belong to the window for folders, which is a program of its own.
-            Act::Files(_) => {}
+            Act::Files(_) | Act::Jobs(..) => {}
             Act::RestartExplorer => util::thread("explorer", || {
                 let mut pids: Vec<u32> = taskbar::explorer_bars().into_iter().map(wins::pid).collect();
                 pids.dedup();

@@ -1,10 +1,10 @@
 //! A piece of glass together with what is in it. Painting happens only here; everything that
 //! moves is handed to the compositor.
 use crate::state::{Field, State, What};
-use crate::ui::{draw_sprite, Ctx, Drawn, Out, Spot, Sprite, Ui};
+use crate::ui::{draw_sprite, Ctx, Drawn, Out, Spot, Sprite, Ui, Way};
 use crate::views;
 use smooth_compose::glass::{fade, go, scale, zoom};
-use smooth_compose::parts::{glide, soft_edges, Caret, Frame, Lens, Marquee, Wave};
+use smooth_compose::parts::{self, glide, soft_edges, Caret, Frame, Lens, Marquee, Wave};
 use smooth_compose::play;
 use smooth_compose::{Gfx, Glass, GlassStyle, Layer, Shape};
 use smooth_core::color::{rgb, Color};
@@ -253,6 +253,7 @@ pub struct Page {
     caret: Option<Caret>,
     wave: Option<(Rect, Color, Wave)>,
     marquee: Option<(Rect, String, Marquee)>,
+    ways: Vec<(Way, parts::Way)>,
     sprites: HashMap<String, Live>,
     /// On their way out: from where to take them, and when.
     gone: Vec<(ContainerVisual, Visual, Instant)>,
@@ -286,6 +287,7 @@ impl Page {
             caret: None,
             wave: None,
             marquee: None,
+            ways: vec![],
             sprites: HashMap::new(),
             gone: vec![],
             turned: false,
@@ -478,6 +480,44 @@ impl Page {
                     self.drop_part(&w.2.visual);
                 }
             }
+        }
+        for w in std::mem::take(&mut self.ways) {
+            if self.out.ways.iter().any(|n| n.id == w.0.id && (n.r, n.col, n.live) == (w.0.r, w.0.col, w.0.live)) {
+                self.ways.push(w);
+            } else {
+                self.drop_part(&w.1.visual);
+            }
+        }
+        for n in &self.out.ways {
+            let moves = cx.motion.follow().map(|_| Spring::new(15.0, 1.0));
+            let i = match self.ways.iter().position(|w| w.0.id == n.id) {
+                Some(i) => i,
+                None => {
+                    let w = parts::Way::new(cx.gfx, px(n.r, k), n.radius * k, k, n.col, n.part, n.live && moves.is_some())?;
+                    kids.InsertAbove(&w.visual, &self.chrome.visual)?;
+                    w.done.paint(n.r.w, n.r.h, k, |p| n.paint(p, p.area()))?;
+                    self.ways.push((n.clone(), w));
+                    self.ways.len() - 1
+                }
+            };
+            let (was, w) = &mut self.ways[i];
+            if was.line != n.line || w.done.stale() {
+                w.done.paint(n.r.w, n.r.h, k, |p| n.paint(p, p.area()))?;
+            }
+            if was.part != n.part {
+                w.go(n.part, moves)?;
+            }
+            if n.over && !was.over {
+                let time = if moves.is_some() { Duration::from_millis(800) } else { Duration::ZERO };
+                w.over(time / 2)?;
+                if !time.is_zero() {
+                    let r = px(n.r, k);
+                    let v = play::bloom(cx.gfx, r, n.radius * k, (r.right(), r.cy()), n.col.mix(Color::WHITE, 0.3).alpha(0.75), time)?;
+                    kids.InsertAbove(&v, &w.visual)?;
+                    self.gone.push((self.root.clone(), v.cast()?, Instant::now() + time));
+                }
+            }
+            *was = n.clone();
         }
         match self.out.marquee.clone() {
             Some((r, t, s)) => {

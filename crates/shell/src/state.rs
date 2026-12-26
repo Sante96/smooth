@@ -49,6 +49,8 @@ pub enum What {
     Welcome(u8),
     /// The window for folders, around the list of Windows.
     Files,
+    /// Files on their way, in a window of their own.
+    Jobs,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -225,6 +227,34 @@ pub enum Act {
     Quit,
     RestartExplorer,
     Files(FilesAct),
+    Jobs(u32, JobAct),
+}
+
+/// What can be clicked where files are on their way.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum JobAct {
+    Pause,
+    Stop,
+    Yes,
+    No,
+    Clash(smooth_core::carry::Answer),
+    /// The same for all the others.
+    All,
+}
+/// Something that is being done with files, as it is shown.
+#[derive(Clone, Debug)]
+pub struct Load {
+    pub id: u32,
+    pub kind: os::carry::Kind,
+    pub count: usize,
+    pub first: String,
+    pub from: String,
+    pub into: String,
+    pub seen: os::carry::Seen,
+    pub pace: smooth_core::carry::Pace,
+    pub paused: bool,
+    pub stopping: bool,
+    pub all: bool,
 }
 
 /// What can be clicked in the window for folders.
@@ -562,6 +592,7 @@ pub struct State {
     pub claude_ready: bool,
     pub autostart: bool,
     pub files: FilesView,
+    pub jobs: Vec<Load>,
 }
 
 impl State {
@@ -640,6 +671,7 @@ impl State {
             claude_ready: false,
             autostart: false,
             files: FilesView::default(),
+            jobs: vec![],
         }
     }
     pub fn today(&self) -> Date {

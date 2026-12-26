@@ -192,12 +192,12 @@ file dell'utente.
 
 ## Più avanti, fuori da questo progetto
 
-- **Chiesto il 26/12/2026, da fare dopo il pezzo 4:** la finestra di avanzamento di copia, spostamento ed eliminazione nello stile di Smooth,
+- **Fatto il 26/12/2026** (`crates/platform/src/carry.rs`, `crates/shell/src/carry.rs`): la finestra di avanzamento di copia, spostamento ed eliminazione nello stile di Smooth,
   al posto di quella di Windows (percentuale, grafico, pausa, annulla, nome, tempo ed elementi rimanenti).
-- **Chiesto il 26/12/2026, da fare subito dopo quella:** tutte le finestre di conferma nello stesso stile (eliminare definitivamente, svuotare il cestino,
+- **Fatto il 26/12/2026**, nella stessa finestra: tutte le finestre di conferma nello stesso stile (eliminare definitivamente, svuotare il cestino,
   sostituire o ignorare i file con lo stesso nome, unire cartelle, file in uso, permessi, errori).
-- **Chiesto il 26/12/2026, tutto da fare:** 1) avanzamento e conferme (sopra); 2) anteprima grande più bella e animata, al posto del pannello a destra, che
-  non si fa (fatta il 26/12/2026: `crates/shell/src/glance.rs`); 3) cartelle aperte da altri programmi (sotto); 4) filtri nella ricerca. Fatto il 26/12/2026: estensioni e file nascosti, peso della selezione,
+- **Chiesto il 26/12/2026:** 1) avanzamento e conferme (sopra, fatto); 2) anteprima grande più bella e animata, al posto del pannello a destra, che
+  non si fa (fatta il 26/12/2026: `crates/shell/src/glance.rs`); 3) cartelle aperte da altri programmi (sotto), da fare; 4) filtri nella ricerca, da fare. Fatto il 26/12/2026: estensioni e file nascosti, peso della selezione,
   gruppi scelti, seleziona tutto e inverti, pulsanti per zip e foto, schede da duplicare, riaprire, staccare e che scivolano.
 - Fatto il 26/12/2026: lo stesso menu di vetro sul desktop e nelle finestre di Esplora file, con un interruttore nelle impostazioni.
 - Fatto il 26/12/2026: colonna ad albero, Aggiorna, pulsanti del cestino, cartelle e cestino del desktop nella nostra finestra.

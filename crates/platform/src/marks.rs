@@ -21,7 +21,7 @@ use windows::Win32::UI::Accessibility::*;
 use windows::Win32::UI::Controls::*;
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
-use windows::Win32::UI::Shell::{BHID_SFUIObject, IFolderView2, IShellItem, SIGDN_NORMALDISPLAY};
+use windows::Win32::UI::Shell::{BHID_SFUIObject, IFolderView2, ILFree, IPersistFolder2, IShellItem, SHCreateItemFromIDList, SIGDN_NORMALDISPLAY};
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 pub(crate) enum Said {
@@ -669,8 +669,29 @@ struct Goal {
     under: IDropTarget,
     h: HWND,
     eye: Weak<Eye>,
+    /// The right button asks what to do. And what would become of the files where they were last.
+    right: Cell<bool>,
+    effect: Cell<DROPEFFECT>,
 }
 impl Goal {
+    /// What dropping them there means, if they are plain files that go into a plain folder.
+    fn ours(&self, d: Option<&IDataObject>, at: &POINTL) -> Option<crate::carry::Task> {
+        let (e, p) = (self.eye.upgrade()?, POINT { x: at.x, y: at.y });
+        if self.right.get() {
+            return None;
+        }
+        let on = e.find(self.h, p, |a, _| role(a) == ROLE_SYSTEM_LISTITEM).map(|f| f.0);
+        let to = match on.filter(|a| e.takes(a)) {
+            Some(a) => e.file(&a)?,
+            None => unsafe {
+                let here = e.view.as_ref()?.GetFolder::<IPersistFolder2>().ok()?.GetCurFolder().ok()?;
+                let i = SHCreateItemFromIDList(here);
+                ILFree(Some(here));
+                i.ok()?
+            },
+        };
+        crate::carry::dropped(d?, crate::carry::real_folder(&to)?, self.effect.get())
+    }
     fn look(&self, at: Option<&POINTL>) {
         let Some(e) = self.eye.upgrade() else { return };
         e.dragged.set(at.is_some());
@@ -683,11 +704,13 @@ impl Goal {
         // Nothing would happen there.
         let none = r.is_err() || what.is_null() || (*what).0 & 7 == 0;
         self.look((!none).then_some(at));
+        self.effect.set(if none { DROPEFFECT_NONE } else { *what });
         r
     }
 }
 impl IDropTarget_Impl for Goal_Impl {
     fn DragEnter(&self, d: Ref<IDataObject>, keys: MODIFIERKEYS_FLAGS, at: &POINTL, what: *mut DROPEFFECT) -> Result<()> {
+        self.right.set(keys.contains(MK_RBUTTON));
         unsafe { self.then(self.under.DragEnter(d.as_ref(), keys, *at, what), at, what) }
     }
     fn DragOver(&self, keys: MODIFIERKEYS_FLAGS, at: &POINTL, what: *mut DROPEFFECT) -> Result<()> {
@@ -699,7 +722,13 @@ impl IDropTarget_Impl for Goal_Impl {
     }
     fn Drop(&self, d: Ref<IDataObject>, keys: MODIFIERKEYS_FLAGS, at: &POINTL, what: *mut DROPEFFECT) -> Result<()> {
         self.look(None);
-        unsafe { self.under.Drop(d.as_ref(), keys, *at, what) }
+        unsafe {
+            if crate::carry::give(|| self.ours(d.as_ref(), at)) {
+                *what = crate::carry::done(self.effect.get());
+                return self.under.DragLeave();
+            }
+            self.under.Drop(d.as_ref(), keys, *at, what)
+        }
     }
 }
 /// Step in front of the list where files are dropped. The name of the property is not documented: without it there is no mark, no more.
@@ -707,7 +736,7 @@ unsafe fn stand_in(h: HWND, eye: Weak<Eye>) {
     let p = GetPropW(h, w!("OleDropTargetInterface")).0;
     let Some(under) = IDropTarget::from_raw_borrowed(&p).cloned() else { return };
     if RevokeDragDrop(h).is_ok() {
-        let new: IDropTarget = Goal { under: under.clone(), h, eye }.into();
+        let new: IDropTarget = Goal { under: under.clone(), h, eye, right: Default::default(), effect: Default::default() }.into();
         if RegisterDragDrop(h, &new).is_err() {
             let _ = RegisterDragDrop(h, &under);
         }
