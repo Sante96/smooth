@@ -141,7 +141,9 @@ impl Native {
     }
     /// The menu behind the entry with this number.
     pub fn behind(&self, id: u32) -> Vec<Line> {
-        self.subs.borrow().iter().find(|s| s.0 == id).map(|s| s.1).map_or(vec![], |s| self.lines(Some(s)))
+        // On its own, or it would still be borrowed when the menus behind that one are added.
+        let sub = self.subs.borrow().iter().find(|s| s.0 == id).map(|s| s.1);
+        sub.map_or(vec![], |s| self.lines(Some(s)))
     }
     /// What is in the menu, or in the one behind an entry.
     pub fn lines(&self, within: Option<isize>) -> Vec<Line> {
@@ -332,6 +334,36 @@ mod tests {
         let p = cut_out(Pixels { w: 5, h: 5, bgra: all.concat() });
         let clear: Vec<usize> = (0..25).filter(|i| p.bgra[i * 4 + 3] == 0).collect();
         assert_eq!((clear.len(), clear.contains(&12)), (16, false));
+    }
+    #[implement(IContextMenu)]
+    struct Fake;
+    impl IContextMenu_Impl for Fake_Impl {
+        fn QueryContextMenu(&self, m: HMENU, _: u32, first: u32, _: u32, _: u32) -> HRESULT {
+            unsafe {
+                let (a, b) = (CreatePopupMenu().unwrap(), CreatePopupMenu().unwrap());
+                AppendMenuW(b, MF_STRING, first as usize, w!("In the last")).unwrap();
+                AppendMenuW(a, MF_POPUP, b.0 as usize, w!("Second")).unwrap();
+                AppendMenuW(m, MF_POPUP, a.0 as usize, w!("First")).unwrap();
+            }
+            S_OK
+        }
+        fn InvokeCommand(&self, _: *const CMINVOKECOMMANDINFO) -> Result<()> {
+            Ok(())
+        }
+        fn GetCommandString(&self, _: usize, _: u32, _: *const u32, _: PSTR, _: u32) -> Result<()> {
+            Err(E_NOTIMPL.into())
+        }
+    }
+    #[test]
+    fn menus_lie_behind_menus() {
+        let n = Native::new(HWND::default(), Fake.into(), 0).unwrap();
+        let mut now = n.lines(None);
+        let mut seen = vec![];
+        while let Some(Some(e)) = now.first().cloned() {
+            seen.push(e.text.clone());
+            now = e.sub.map_or(vec![], |_| n.behind(e.id));
+        }
+        assert_eq!(seen, ["First", "Second", "In the last"]);
     }
     #[test]
     fn the_letter_is_taken_out() {
