@@ -364,6 +364,15 @@ does, our card shows it, and the answer presses their button. What it does not u
 seen as Windows made it, and so is a box that does not go away after the answer. Nothing is put into other processes, so the boxes of Explorer itself
 stay, and those of the system for administrator rights are out of reach on purpose. The process for the desktop does the same for what its menu starts.
 
+When another program asks where to save something, a window of ours stands in for that of Windows (`platform/dialogs.rs`), and again nothing is put into
+that program. A hook hears of new windows. When the list of files in such a window is made we make the window transparent, 150 ms before it is shown: that
+takes until the program looks at its messages, so it cannot wait for more. Then the field for the name (`Edit` 1001) tells a window to save apart from one to
+open, which is seen again before Windows shows it. For the first we start `smooth --files --pick=<window>`, which reads the name, the kinds and the folder out of it. In the end the whole path goes into
+that field and its button is pressed, so the program gets its answer from Windows as always. The box “there is a file of that name” is hidden and answered in
+the same way. Whatever we do not understand shows Windows' window again: fields that the program added, a process of ours that ends early, no answer after
+five seconds. Programs with more rights than ours cannot be reached, and those that draw a window of their own never asked Windows. The list leaves out
+files of other kinds with `ICommDlgBrowser` (`folder.rs`, `Sieve`). `desk::tests::another_program_saves_with_our_window` goes through all of it.
+
 ## Notification-area icons
 
 Programs send their icons to the window of class `Shell_TrayWnd`. Smooth has one of the same name in front of Explorer's, reads each request, and

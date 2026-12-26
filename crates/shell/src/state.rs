@@ -308,6 +308,9 @@ pub enum FilesAct {
     /// Something with the files.
     Do(Deed),
     Menu(FilesMenu),
+    /// Where another program saves something: with this kind of name; and do it.
+    Kind(usize),
+    Take,
     Min,
     Max,
     Close,
@@ -327,6 +330,21 @@ pub enum FilesMenu {
     /// Of a favourite, and of a tab.
     Place(usize),
     Tab(usize),
+    /// What a file is saved as.
+    Kinds,
+}
+
+/// Another program wants to know where to save something.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Pick {
+    /// All in the words of Windows and of that program.
+    pub title: String,
+    pub kinds: Vec<&'static str>,
+    pub kind: usize,
+    pub save: String,
+    pub cancel: String,
+    /// It has the answer, and has not said yet what becomes of it.
+    pub busy: bool,
 }
 
 /// A folder in the column on the left.
@@ -411,6 +429,8 @@ pub struct FilesView {
     pub solid: bool,
     /// It fills the screen.
     pub full: bool,
+    /// The window stands in for that of another program.
+    pub pick: Option<Pick>,
 }
 
 #[derive(Clone, Debug, PartialEq)]

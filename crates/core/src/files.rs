@@ -353,6 +353,41 @@ pub fn unused(name: &str, end: &str, taken: impl Fn(&str) -> bool) -> String {
     all.into_iter().find(|n| !taken(n)).unwrap_or_default()
 }
 
+/// The path in what Windows says about the bar with the path: `Address: C:\\a`.
+pub fn address(text: &str) -> &str {
+    text.split_once(": ").map_or(text, |t| t.1)
+}
+/// The names that go with a kind of file, as programs write it: `Pictures (*.png;*.jpg)`. None for all of them.
+pub fn patterns(kind: &str) -> Vec<String> {
+    let all = kind.rfind('(').and_then(|i| kind[i + 1..].split(')').next()).unwrap_or_default();
+    let all: Vec<String> = all.split([';', ',']).map(|p| p.trim().to_lowercase()).filter(|p| p.contains(['*', '?'])).collect();
+    if all.iter().any(|p| p == "*" || p == "*.*") {
+        return vec![];
+    }
+    all
+}
+/// Whether this name is one of them.
+pub fn fits(all: &[String], name: &str) -> bool {
+    fn one(p: &[char], n: &[char]) -> bool {
+        match (p.first(), n.first()) {
+            (Some('*'), _) => one(&p[1..], n) || !n.is_empty() && one(p, &n[1..]),
+            (Some('?'), Some(_)) => one(&p[1..], &n[1..]),
+            (Some(a), Some(b)) => a == b && one(&p[1..], &n[1..]),
+            (None, None) => true,
+            _ => false,
+        }
+    }
+    let name: Vec<char> = name.to_lowercase().chars().collect();
+    all.is_empty() || all.iter().any(|p| one(&p.chars().collect::<Vec<_>>(), &name))
+}
+/// How many letters of a name come before its ending: what one wants to change of it.
+pub fn stem(name: &str) -> usize {
+    match name.rfind('.') {
+        Some(i) if i > 0 => name[..i].chars().count(),
+        _ => name.chars().count(),
+    }
+}
+
 /// The folders for which something is not the usual, the last one changed at the end.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(transparent)]
@@ -394,6 +429,8 @@ pub struct Prefs {
     pub places: Option<Vec<String>>,
     pub place: Option<[i32; 4]>,
     pub full: bool,
+    /// How large it is where another program saves something, in units of the interface.
+    pub pick: Option<[f32; 2]>,
     /// The folders on the left whose folders are shown too, each by the way to it.
     pub open: Vec<String>,
 }
@@ -430,6 +467,18 @@ pub fn placed(p: &Prefs, screens: &[[i32; 4]], here: usize) -> [i32; 4] {
 mod tests {
     use super::*;
     use crate::i18n::{set, Tongue};
+    #[test]
+    fn a_kind_of_file_has_its_names() {
+        let all = patterns("Pictures (JPEG) (*.JPG; *.jpeg)");
+        assert_eq!(all, ["*.jpg", "*.jpeg"]);
+        assert!(fits(&all, "Sea.JPEG") && fits(&all, "a.b.jpg") && !fits(&all, "jpg") && !fits(&all, "a.jpg.txt"));
+        assert!(fits(&patterns("Reports (report-??.*)"), "report-07.txt") && !fits(&patterns("Reports (report-??.*)"), "report-7.txt"));
+        for every in ["Everything (*.*)", "Everything (*)", "Pictures", "Text (old)", ""] {
+            assert!(patterns(every).is_empty() && fits(&patterns(every), "a"), "{every}");
+        }
+        assert_eq!(["a.txt", "a.tar.gz", ".git", "è à.png", "none"].map(stem), [1, 5, 4, 3, 4]);
+        assert_eq!((address(r"Indirizzo: C:\a: b"), address("Download")), (r"C:\a: b", "Download"));
+    }
     #[test]
     fn what_windows_hands_us_is_a_folder() {
         let ok = |a: &str, p: &str| assert_eq!(handed(a), Ok(Target::Folder(p.into())));

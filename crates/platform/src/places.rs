@@ -241,6 +241,7 @@ mod tests {
     use windows::Win32::System::Com::{CoInitializeEx, COINIT_MULTITHREADED};
     #[test]
     fn folders_have_names() {
+        let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
         let own = |k: &str| named(k).map(|n| n.0);
         assert_eq!(own(r"D:\gone\there"), Some("there".into()));
         assert_eq!((own("D:\\"), own(r"\\server\share\dir")), (Some("D:".into()), Some("dir".into())));

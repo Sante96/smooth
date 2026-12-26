@@ -9,6 +9,9 @@ Smooth: quello che si nota, in parole semplici. Le versioni prima della 0.5.1 so
 
 - Tieni un file trascinato su un'app della barra e la sua finestra torna in primo piano, anche se era ridotta a icona, così puoi lasciarlo lì. Se l'app ha più
   finestre prima si vedono le anteprime: fermati su quella che vuoi.
+- Quando un altro programma chiede dove salvare un file, può farlo con una finestra di Smooth: le tue cartelle e le immagini come le conosci, e sotto il nome e
+  il tipo di file. Se quel nome esiste già vedi di quale file si tratta prima di sostituirlo, oppure tieni entrambi. Arriva insieme a *Apri le cartelle con
+  Smooth* e ha un interruttore suo lì sotto. Resta la finestra di Windows dove il programma ci aggiunge qualcosa, e nei programmi avviati come amministratore.
 - Le novità di una versione si leggono in italiano, se Smooth è in italiano.
 
 ## 0.5.1

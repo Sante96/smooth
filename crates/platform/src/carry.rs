@@ -86,6 +86,8 @@ pub enum Question {
     Empty(u64, u64),
     /// What is to come, what is there, and how many more of these there are.
     Clash(Side, Side, usize),
+    /// This is there already, where another program wants to save something.
+    Over(Side),
     /// How many files, and what is wrong with the first ones.
     Failed(usize, Vec<(String, String)>),
     /// Something else, in the words of Windows.
@@ -266,7 +268,7 @@ fn weight(p: &Path) -> u64 {
         _ => p.symlink_metadata().map_or(0, |m| m.len()) + 1024,
     }
 }
-fn known(p: &Path) -> Side {
+pub(crate) fn known(p: &Path) -> Side {
     let m = p.symlink_metadata().ok();
     let time = m.as_ref().and_then(|m| m.modified().ok()).and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs() as i64);
     Side {

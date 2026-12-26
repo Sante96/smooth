@@ -4,7 +4,7 @@ use crate::state::*;
 use crate::ui::*;
 use smooth_compose::{Align, Painter, TextStyle};
 use smooth_core::color::{rgb, Color, Palette};
-use smooth_core::files::{first_shown, on_disk, parts, status, tab_width, Age, Bulk, By, Deed, Extra, Genre, Group, Look, Order, Sift, BIN, GALLERY, LINUX, NETWORK, TAB_GAP, THIS_PC};
+use smooth_core::files::{first_shown, on_disk, parts, status, tab_width, Age, Bulk, By, Deed, Extra, Genre, Group, Look, Order, Parts, Sift, BIN, GALLERY, LINUX, NETWORK, TAB_GAP, THIS_PC};
 use smooth_core::i18n::tr;
 use smooth_core::{rect, Rect};
 use smooth_platform::places::{Drive, Kid, Kind};
@@ -15,10 +15,17 @@ const ROUND: f32 = 14.0;
 /// Between two pieces of the path.
 const GAP: f32 = 16.0;
 
+/// How high the row is where one says what a file is to be called.
+pub const PICK: f32 = 64.0;
+/// Where things are in a window of this size: above that row, if there is one.
+pub fn parts_of(f: &FilesView, w: f32, h: f32) -> Parts {
+    parts(w, if f.pick.is_some() { (h - PICK).max(0.0) } else { h })
+}
+
 pub fn draw(ui: &mut Ui) {
     let (st, c) = (ui.st, ui.c);
     let (f, a) = (&st.files, ui.p.area());
-    let p = parts(a.w, a.h);
+    let p = parts_of(f, a.w, a.h);
     // Through the list one sees the glass, but it adds this light to it: the rest has to match.
     let light = Color::WHITE.alpha(0.105);
     if !f.home {
@@ -53,6 +60,9 @@ pub fn draw(ui: &mut Ui) {
     let end = a.w - 12.0 - 114.0;
     let max = if f.full { (g::RESTORE, tr("Restore")) } else { (g::MAXIMISE, tr("Maximise")) };
     for (i, (glyph, label, act)) in [(g::MINIMISE, tr("Minimise"), FilesAct::Min), (max.0, max.1, FilesAct::Max), (g::LEAVE, tr("Close"), FilesAct::Close)].into_iter().enumerate() {
+        if f.pick.is_some() && act != FilesAct::Close {
+            continue;
+        }
         let r = rect(end + i as f32 * 38.0, 9.0, 36.0, 32.0);
         ui.p.icon(glyph, r, 10.0, c.text);
         let bad = act == FilesAct::Close;
@@ -72,6 +82,10 @@ pub fn draw(ui: &mut Ui) {
         let all = column(f, area.w);
         ui.out.fold = f.fold.as_ref().and_then(|w| all.iter().find(|e| way(f, &e.0).as_ref() == Some(w))).map(|e| e.1.bottom() + 1.0);
         ui.out.body = Some((area, all.last().map_or(0.0, |b| b.1.bottom() + 2.0)));
+    }
+
+    if let Some(q) = &f.pick {
+        pick(ui, q, rect(12.0, a.h - PICK, a.w - 24.0, PICK - 12.0), if f.solid { c.card } else { light });
     }
 
     if f.home {
@@ -112,18 +126,21 @@ pub enum Area {
     /// The list, or the first page.
     Main,
     Foot,
+    /// What a file is to be called.
+    Pick,
 }
 impl Area {
-    pub const ALL: [Area; 6] = [Area::Tabs, Area::Path, Area::Tools, Area::Side, Area::Main, Area::Foot];
+    pub const ALL: [Area; 7] = [Area::Tabs, Area::Path, Area::Tools, Area::Side, Area::Main, Area::Foot, Area::Pick];
     /// Where something is in a window of this size.
-    pub fn of((w, h): (f32, f32), home: bool, r: Rect) -> Area {
-        let p = parts(w, h);
+    pub fn of((w, h): (f32, f32), f: &FilesView, r: Rect) -> Area {
+        let p = parts_of(f, w, h);
         match r.cy() {
+            y if f.pick.is_some() && y >= h - PICK => Area::Pick,
             y if y < p.bar.y => Area::Tabs,
             y if y < p.tools.y => Area::Path,
             y if y < p.card.y => Area::Tools,
             _ if p.side.is_some_and(|s| r.cx() < s.right()) => Area::Side,
-            y if y >= p.card.bottom() && !home => Area::Foot,
+            y if y >= p.card.bottom() && !f.home => Area::Foot,
             _ => Area::Main,
         }
     }
@@ -136,6 +153,7 @@ impl Area {
             Area::Side => tr("Places"),
             Area::Main => tr("Home page"),
             Area::Foot => tr("View"),
+            Area::Pick => tr("File name"),
         }
     }
 }
@@ -154,6 +172,12 @@ pub fn tabs(ui: &mut Ui) -> Vec<(u32, Rect)> {
     let (f, c) = (&ui.st.files, ui.c);
     let row = parts(ui.p.area().w, 100.0).tabs;
     let mut all = vec![];
+    if let Some(q) = &f.pick {
+        // There is one folder, and a question.
+        ui.p.icon(g::DOWNLOAD, rect(row.x + 6.0, row.y, 24.0, row.h), 15.0, c.accent);
+        ui.text(&q.title, rect(row.x + 38.0, row.y, row.w - 38.0, row.h), 14.0, 600, c.text);
+        return vec![(0, row)];
+    }
     let w = tab_width(f.tabs.len(), row.w);
     let mut x = row.x;
     for (i, (name, path)) in f.tabs.iter().enumerate() {
@@ -185,6 +209,33 @@ pub fn tabs(ui: &mut Ui) -> Vec<(u32, Rect)> {
     s.tip = Some(format!("{label}\nCtrl+T"));
     all.push((PLUS, r));
     all
+}
+
+/// What the file is to be called, of what kind it is, and that is all there is to say.
+fn pick(ui: &mut Ui, q: &Pick, r: Rect, light: Color) {
+    use crate::ui::Kind;
+    let c = ui.c;
+    ui.p.fill(r, ROUND, light);
+    let mut r = r.inset(8.0, 8.0);
+    let cut = |r: &mut Rect, w| {
+        let a = r.cut_right(w);
+        r.cut_right(8.0);
+        a
+    };
+    let wide = |s: &str| (ui.p.measure(s, 13.0, 600).ceil() + 36.0).clamp(96.0, 180.0);
+    let (save, cancel) = (cut(&mut r, wide(&q.save)), cut(&mut r, wide(&q.cancel)));
+    let w = (r.w * 0.36).min(280.0);
+    let now = q.kinds.get(q.kind).map(|k| (*k, cut(&mut r, w)));
+    // In the order one goes through them.
+    ui.field(r, Field::Name, tr("File name"), Some(g::RENAME), 13.5);
+    if let Some((now, t)) = now {
+        ui.p.fill(t, 14.0, c.well);
+        ui.text(now, rect(t.x + 14.0, t.y, t.w - 40.0, t.h), 13.0, 400, c.text);
+        ui.p.icon(g::DOWN, rect(t.right() - 24.0, t.y, 12.0, t.h), 8.0, c.dim);
+        ui.spot(t, &format!("{}: {now}", tr("Type")), 14.0, Act::Files(FilesAct::Menu(FilesMenu::Kinds))).tip = Some(now.to_string());
+    }
+    ui.button(cancel, None, &q.cancel, Kind::Normal, Act::Files(FilesAct::Close));
+    ui.button(save, None, &q.save, if q.busy { Kind::Quiet } else { Kind::Primary }, Act::Files(FilesAct::Take));
 }
 
 /// New things, what can be done with the selected ones, and how all of them are seen: the row that File Explorer has too.
@@ -393,6 +444,10 @@ pub fn lines(f: &FilesView, m: FilesMenu) -> Vec<Line> {
             }
             all
         }
+        FilesMenu::Kinds => {
+            let Some(q) = &f.pick else { return vec![] };
+            q.kinds.iter().enumerate().map(|(i, k)| Some((if i == q.kind { g::CHECK } else { ' ' }, *k, FilesAct::Kind(i)))).collect()
+        }
         FilesMenu::Sort => {
             let down = f.order.is_some_and(|o| o.down);
             let mark = |on| if on { g::CHECK } else { ' ' };
@@ -524,8 +579,8 @@ fn search(ui: &mut Ui, mut r: Rect) {
 /// Returns the parts it consists of: they come one after another.
 pub fn home(ui: &mut Ui) -> Vec<Rect> {
     let (st, c, f) = (ui.st, ui.c, &ui.st.files);
-    let p = parts(ui.p.area().w, ui.p.area().h);
-    let mut a = rect(p.card.x, p.card.y, p.card.w, (ui.p.area().h - p.card.y - 12.0).max(0.0));
+    let p = parts_of(f, ui.p.area().w, ui.p.area().h);
+    let mut a = rect(p.card.x, p.card.y, p.card.w, (p.card.h + 26.0).max(0.0));
     ui.text(&super::bar::greeting(st), rect(a.x + 6.0, p.tools.y, a.w - 12.0, p.tools.h), 20.0, 600, c.text);
     let mut all = vec![p.tools];
     let mut card = |ui: &Ui, r| {
@@ -1074,7 +1129,8 @@ mod tests {
         let _queue = crate::render::queue().unwrap();
         for home in [false, true] {
             let size = (1180.0, 740.0);
-            let of = |s: &Spot| Area::of(size, home, s.r);
+            let v = FilesView { home, ..Default::default() };
+            let of = |s: &Spot| Area::of(size, &v, s.r);
             let (spots, _) = drawn(size.0, size.1, home);
             let area = |t: fn(&FilesAct) -> bool| spots.iter().filter(|s| matches!(&s.act, Act::Files(a) if t(a))).map(of).collect::<Vec<_>>();
             assert!(area(|a| matches!(a, FilesAct::Tab(_) | FilesAct::NewTab | FilesAct::Close)).iter().all(|a| *a == Area::Tabs));
@@ -1084,6 +1140,30 @@ mod tests {
             assert_eq!(area(|a| matches!(a, FilesAct::Look(_))), if home { vec![] } else { vec![Area::Foot; 2] });
             assert!(area(|a| matches!(a, FilesAct::Open(_))).iter().all(|a| *a == Area::Main));
         }
+    }
+    /// Where another program saves something there is a row more, and none of the tabs.
+    #[test]
+    fn a_file_gets_its_name_below_the_list() {
+        let _queue = crate::render::queue().unwrap();
+        let mut st = crate::render::demo(true, None, None);
+        crate::render::folders(&mut st, false);
+        crate::render::saving(&mut st);
+        for (w, h) in [(980.0, 640.0), (640.0, 420.0)] {
+            for home in [false, true] {
+                st.files.home = home;
+                let (all, _) = spots(&st, w, h);
+                let list = parts_of(&st.files, w, h).list;
+                assert!(home || all.iter().all(|s| apart(s.r, list)));
+                assert!(list.h > 100.0 && all.iter().all(|s| s.r.x >= 0.0 && s.r.right() <= w && s.r.bottom() <= h));
+                let row: Vec<_> = all.iter().filter(|s| Area::of((w, h), &st.files, s.r) == Area::Pick).collect();
+                assert_eq!(row.len(), 4, "name, kind, save, cancel");
+                assert!(row.iter().enumerate().all(|(i, s)| s.r.w > 90.0 && row[..i].iter().all(|o| apart(o.r, s.r))));
+                assert!(row.iter().any(|s| s.role == Role::Field) && row.iter().any(|s| matches!(s.act, Act::Files(FilesAct::Take))));
+                assert!(!all.iter().any(|s| matches!(s.act, Act::Files(FilesAct::Tab(_) | FilesAct::NewTab | FilesAct::Min | FilesAct::Max))));
+            }
+        }
+        let kinds = lines(&st.files, FilesMenu::Kinds);
+        assert_eq!(kinds.iter().flatten().filter(|l| l.0 == g::CHECK).count(), 1);
     }
     #[test]
     fn the_bin_is_emptied_and_gives_back() {

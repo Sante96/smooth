@@ -7,13 +7,14 @@ use crate::slide::{paper, Morph, Shot, Slide, Still, Way};
 use crate::util::{hwnd, id, take};
 use crate::wheel::Beat;
 use smooth_core::color::{rgb, Color};
-use smooth_core::files::{extra, on_disk, typed, unused, Asked, By, Deed, Extra, Group, Look, Order, Target, BIN};
+use smooth_core::files::{extra, fits, on_disk, typed, unused, Asked, By, Deed, Extra, Group, Look, Order, Target, BIN};
 use smooth_core::i18n::tr;
 use std::cell::{Cell, RefCell};
 use std::ffi::c_void;
 use std::path::Path;
 use std::rc::{Rc, Weak};
 use std::sync::atomic::{AtomicI32, Ordering::Acquire, Ordering::Relaxed};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use windows::core::*;
 use windows::Win32::Foundation::*;
@@ -63,6 +64,8 @@ pub enum News {
     Tip(Option<(String, String, [i32; 2])>),
     /// A menu is wanted, there on the screen: for the files that are selected, or for the folder.
     Menu([i32; 2], bool),
+    /// A file was chosen, where one is.
+    Chosen,
 }
 /// A place on the way to a folder. `path` is what Windows can open again: `C:\Users`, but also `::{…}`.
 #[derive(Clone, Debug, PartialEq)]
@@ -111,6 +114,8 @@ struct Shared {
     step: Cell<Move>,
     /// How long pictures of a new list move before it is seen.
     rest: Cell<Duration>,
+    /// Files are only chosen here, those with such names. Windows may ask on any thread.
+    sieve: RefCell<Option<Arc<Mutex<Vec<String>>>>>,
     /// Of the marks in the list.
     accent: Rc<Cell<Color>>,
     /// How a folder is to look, by its path.
@@ -952,6 +957,7 @@ impl Folder {
                 way: Default::default(),
                 step: Default::default(),
                 rest: Default::default(),
+                sieve: Default::default(),
                 accent: Rc::new(Cell::new(rgb(0x808080))),
                 looks: RefCell::new(Rc::new(|_| Default::default())),
                 dressing: Default::default(),
@@ -988,6 +994,23 @@ impl Folder {
             f.s.cover(true);
             f.s.eb.SetRect(None, rect(r))?;
             Ok(f)
+        }
+    }
+    /// Nothing is opened in it from now on but folders, and only files with these names are seen; see `smooth_core::files::patterns`.
+    pub fn choose(&self, names: Vec<String>) {
+        let was = self.s.sieve.borrow().clone();
+        match was {
+            Some(s) => {
+                *s.lock().unwrap() = names;
+                self.refresh();
+            }
+            None => {
+                let s = Arc::new(Mutex::new(names));
+                self.s.sieve.replace(Some(s.clone()));
+                let site: IServiceProvider = Sieve(s).into();
+                // Without it all files are seen, no more.
+                let _ = unsafe { IUnknown_SetSite(&self.s.eb, &site) };
+            }
         }
     }
     /// What does not exist or does not open is replaced by the first folder above that does, and at last by "This PC".
@@ -1640,6 +1663,52 @@ impl IExplorerBrowserEvents_Impl for Events_Impl {
         Ok(())
     }
 }
+/// Which files are seen where one is chosen: Windows asks whoever stands around the list.
+#[implement(IServiceProvider, ICommDlgBrowser)]
+struct Sieve(Arc<Mutex<Vec<String>>>);
+impl IServiceProvider_Impl for Sieve_Impl {
+    fn QueryService(&self, _: *const GUID, what: *const GUID, out: *mut *mut c_void) -> Result<()> {
+        unsafe {
+            *out = std::ptr::null_mut();
+            if *what == ICommDlgBrowser::IID {
+                *out = self.to_interface::<ICommDlgBrowser>().into_raw();
+                return Ok(());
+            }
+        }
+        Err(E_NOINTERFACE.into())
+    }
+}
+impl ICommDlgBrowser_Impl for Sieve_Impl {
+    fn OnDefaultCommand(&self, _: Ref<IShellView>) -> Result<()> {
+        // The list says so itself.
+        Err(S_FALSE.into())
+    }
+    fn OnStateChange(&self, _: Ref<IShellView>, _: u32) -> Result<()> {
+        Err(E_NOTIMPL.into())
+    }
+    fn IncludeObject(&self, v: Ref<IShellView>, i: *const ITEMIDLIST) -> Result<()> {
+        let all = self.0.lock().map(|a| a.clone()).unwrap_or_default();
+        let fits = || unsafe {
+            let f: IShellFolder = v.ok()?.cast::<IFolderView>()?.GetFolder()?;
+            let mut is = (SFGAO_FOLDER | SFGAO_STREAM | SFGAO_LINK).0;
+            f.GetAttributesOf(&[i], &mut is)?;
+            let is = SFGAO_FLAGS(is);
+            if is.contains(SFGAO_LINK) || is.contains(SFGAO_FOLDER) && !is.contains(SFGAO_STREAM) {
+                return Ok(true);
+            }
+            let (mut s, mut b) = (STRRET::default(), [0u16; 1024]);
+            f.GetDisplayNameOf(i, SHGDNF(SHGDN_INFOLDER.0 | SHGDN_FORPARSING.0), &mut s)?;
+            StrRetToBufW(&mut s, Some(i), &mut b)?;
+            Ok::<_, Error>(fits(&all, &crate::util::text(&b)))
+        };
+        // What cannot be told is seen.
+        if all.is_empty() || fits().unwrap_or(true) {
+            Ok(())
+        } else {
+            Err(S_FALSE.into())
+        }
+    }
+}
 #[implement(DShellFolderViewEvents)]
 struct Changes(Weak<Shared>);
 impl DShellFolderViewEvents_Impl for Changes_Impl {}
@@ -1659,6 +1728,17 @@ impl IDispatch_Impl for Changes_Impl {
             if let (false, Move::Still, Some(l)) = (s.dressing.get(), s.step.get(), s.look()) {
                 s.say(News::Look(l));
             }
+        }
+        let picks = self.0.upgrade().filter(|s| id as u32 == DISPID_DEFAULTVERBINVOKED && s.sieve.borrow().is_some());
+        if let Some(s) = picks {
+            match s.way() {
+                Some(i) => s.open(i, None),
+                None => s.say(News::Chosen),
+            }
+            if !out.is_null() {
+                unsafe { out.write(false.into()) };
+            }
+            return Ok(());
         }
         // With Ctrl one asks for another window.
         let here = id as u32 == DISPID_DEFAULTVERBINVOKED && unsafe { GetKeyState(VK_CONTROL.0 as i32) } >= 0;

@@ -53,6 +53,7 @@ attiva al primo avvio oppure in *Impostazioni → Generali → Apri le cartelle 
 ![Una cartella con le schede, il menu del tasto destro e due operazioni in corso](docs/images/folders.jpg)
 
 - Schede da trascinare in un altro ordine o fuori dalla finestra, e una pagina iniziale con le tue cartelle, i dischi e i file usati di recente.
+- Anche gli altri programmi chiedono con questa finestra dove salvare un file.
 - Una colonna di posti che si apre ad albero. Trascinaci le cartelle per tenerle lì.
 - <kbd>Spazio</kbd> mostra un file in grande: immagini, testi, PDF, film e musica, uno dopo l'altro con le frecce.
 - Ricerca mentre scrivi, da restringere per tipo, data e dimensione.

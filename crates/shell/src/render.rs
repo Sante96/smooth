@@ -163,11 +163,14 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             What::Home
         }
         "switcher" => What::Switcher,
-        "files" | "files-solid" | "files-home" | "files-home-solid" | "files-find" => {
+        "files" | "files-solid" | "files-home" | "files-home-solid" | "files-find" | "files-pick" | "files-pick-solid" => {
             folders(st, name.ends_with("solid"));
             if name.contains("home") {
                 let v = &mut st.files;
                 (v.home, v.here, v.trail, v.tabs[0]) = (true, THIS_PC.into(), vec![tr("Home page").into()], (tr("Home page").into(), THIS_PC.into()));
+            }
+            if name.contains("pick") {
+                saving(st);
             }
             if name.ends_with("find") {
                 (st.files.finding, st.files.sift) = (true, Sift { genre: Some(Genre::Picture), age: None, bulk: Some(Bulk::Large) });
@@ -175,7 +178,7 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             }
             What::Files
         }
-        "jobs" | "jobs-clash" | "jobs-erase" | "jobs-failed" | "jobs-empty" | "jobs-box" => {
+        "jobs" | "jobs-clash" | "jobs-erase" | "jobs-failed" | "jobs-empty" | "jobs-box" | "jobs-over" => {
             loads(st, name.strip_prefix("jobs-").unwrap_or(""));
             What::Jobs
         }
@@ -242,7 +245,11 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
         "tip" => What::Tip("Visual Studio Code".into()),
         "welcome0" => What::Welcome(0),
         "welcome1" => What::Welcome(1),
-        "welcome2" => What::Welcome(2),
+        "welcome2" => {
+            // With all its rows.
+            st.cfg.files.ours = true;
+            What::Welcome(2)
+        }
         "welcome3" => What::Welcome(3),
         _ => match name.split_once('-') {
             Some(("settings", p)) => What::Settings(page(p)?),
@@ -294,6 +301,7 @@ pub fn loads(st: &mut State, what: &str) {
     st.jobs = match what {
         "clash" => vec![ask(Kind::Copy, 5, "", Question::Clash(side("Sunset.jpg", false, 4_300_000, 1_776_000_000), side("Sunset.jpg", false, 3_100_000, 1_770_000_000), 4))],
         "erase" => vec![ask(Kind::Erase, 7, "", Question::Erase(7, some()))],
+        "over" => vec![ask(Kind::Box, 1, "Sunset.jpg", Question::Over(side("Sunset.jpg", false, 3_100_000, 1_770_000_000)))],
         "failed" => {
             vec![ask(Kind::Move, 3, "", Question::Failed(2, vec![("Budget 2026.xlsx".into(), tr("It is open in another program").into()), ("Holidays".into(), tr("There is not enough room").into())]))]
         }
@@ -312,6 +320,12 @@ pub fn loads(st: &mut State, what: &str) {
     };
 }
 
+/// The same window where another program saves a picture.
+pub fn saving(st: &mut State) {
+    let words = |s: &str| s.to_string();
+    st.files.pick = Some(Pick { title: words("Save as"), kinds: vec!["JPEG (*.jpg;*.jpeg)", "PNG (*.png)"], kind: 0, save: words("Save"), cancel: words("Cancel"), busy: false });
+    st.drafts.insert(Field::Name, TextBox::new("Sunset over the lake.jpg"));
+}
 /// A folder that is open.
 pub fn folders(st: &mut State, solid: bool) {
     let place = |name: &str, glyph| Favourite { key: name.into(), name: name.into(), glyph, path: format!(r"C:\Users\ada\{name}") };
@@ -372,6 +386,7 @@ pub fn folders(st: &mut State, solid: bool) {
         gap: None,
         solid,
         full: false,
+        pick: None,
     };
 }
 
@@ -616,7 +631,7 @@ fn listed(p: &Painter, st: &State) {
         ("Hills.jpg", r"ThemeA\img23"),
         ("Last day.jpg", r"ThemeB\img26"),
     ];
-    let r = smooth_core::files::parts(p.area().w, p.area().h).list;
+    let r = views::files::parts_of(&st.files, p.area().w, p.area().h).list;
     for (i, (name, from)) in all.into_iter().enumerate() {
         let a = rect(r.x + 18.0 + (i % 6) as f32 * 150.0, r.y + 14.0 + (i / 6) as f32 * 136.0, 142.0, 128.0);
         if (3..3 + st.files.selected as usize).contains(&i) {

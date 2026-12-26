@@ -136,7 +136,7 @@ impl Win {
         p.flags &= !(SWP_NOMOVE | SWP_NOSIZE);
         if let Some(f) = self.folder().filter(|_| !self.tab().home()) {
             let k = self.face.borrow().scale;
-            f.lift(room((to[2] as f32 / k, to[3] as f32 / k), k));
+            f.lift(self.room_for((to[2] as f32 / k, to[3] as f32 / k), k));
             // A smaller list is quick. A larger one takes as long as some pictures, so it waits until nobody sees that the window stands still.
             if to[2] < w {
                 self.settle(to);
@@ -292,7 +292,7 @@ impl Win {
     fn settle(&self, to: [i32; 4]) {
         if let Some(f) = self.folder().filter(|_| !self.tab().home()) {
             let k = self.face.borrow().scale;
-            f.settle(room((to[2] as f32 / k, to[3] as f32 / k), k), (LIST_ROUND * k).ceil() as i32);
+            f.settle(self.room_for((to[2] as f32 / k, to[3] as f32 / k), k), (LIST_ROUND * k).ceil() as i32);
         }
         if let Some(f) = self.flight.borrow_mut().as_mut() {
             f.settled = Some(Instant::now());
@@ -308,7 +308,7 @@ impl Win {
         if let Some(f) = self.folder() {
             // The old arrangement of the files is gone before the window has arrived.
             let k = self.face.borrow().scale;
-            f.glide(room((now[2] as f32 / k, now[3] as f32 / k), k), self.mixed());
+            f.glide(self.room_for((now[2] as f32 / k, now[3] as f32 / k), k), self.mixed());
         }
     }
     /// Wherever it is on its way: be there.

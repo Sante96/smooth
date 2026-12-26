@@ -43,6 +43,7 @@ fn high(l: &Load) -> f32 {
     let inside = match &l.seen.stage {
         Stage::Asking(Question::Clash(_, _, more)) => SIDES + if *more > 0 { 12.0 + 36.0 } else { 0.0 } + GAP + FOOT,
         Stage::Asking(Question::Bin(n, s) | Question::Erase(n, s)) => rows(*n, s.len(), ROW) + GAP + FOOT,
+        Stage::Asking(Question::Over(_)) => SIDES + GAP + FOOT,
         Stage::Asking(Question::Failed(n, s)) => rows(*n, s.len(), TALL) + GAP + FOOT,
         Stage::Asking(Question::Empty(..)) => FOOT,
         Stage::Asking(Question::Box(s)) => {
@@ -68,7 +69,7 @@ pub fn title(l: &Load) -> String {
             Question::Bin(..) => one("Move {} to the bin?"),
             Question::Erase(..) => one("Delete {} for ever?"),
             Question::Empty(..) => tr("Empty the bin?").into(),
-            Question::Clash(..) => tr("A file with this name is there already").into(),
+            Question::Clash(..) | Question::Over(_) => tr("A file with this name is there already").into(),
             Question::Box(s) => s.title.clone(),
             Question::Failed(n, _) => tr("This did not work for {}").replace("{}", &items(*n as u64)),
         },
@@ -90,7 +91,7 @@ pub fn sub(l: &Load) -> String {
             Question::Erase(..) => tr("There is no way back").into(),
             Question::Empty(0, _) => tr("There is nothing in it").into(),
             Question::Empty(n, size) => format!("{}, {}. {}", items(*n), bytes(*size), tr("There is no way back")),
-            Question::Clash(new, _, _) => tr("{1} in {2}").replace("{1}", &new.name).replace("{2}", &folder(&l.now_in())),
+            Question::Clash(new, _, _) | Question::Over(new) => tr("{1} in {2}").replace("{1}", &new.name).replace("{2}", &folder(&l.now_in())),
             Question::Box(s) => s.text.clone(),
             Question::Failed(..) => tr("What worked is done").into(),
         },
@@ -110,7 +111,7 @@ impl Load {
     /// The folder with the file that is in the way.
     fn now_in(&self) -> String {
         match &self.seen.stage {
-            Stage::Asking(Question::Clash(_, old, _)) => old.path.rsplit_once('\\').map_or(String::new(), |p| p.0.into()),
+            Stage::Asking(Question::Clash(_, old, _) | Question::Over(old)) => old.path.rsplit_once('\\').map_or(String::new(), |p| p.0.into()),
             _ => String::new(),
         }
     }
@@ -142,7 +143,7 @@ fn one(ui: &mut Ui, l: &Load, mut a: Rect) {
     a.cut_top(GAP);
     let (glyph, ink) = match (&l.seen.stage, l.kind) {
         (Stage::Asking(Question::Failed(..)), _) => (g::INFO, c.warn),
-        (Stage::Asking(Question::Clash(..)), _) => (g::COPY, c.accent),
+        (Stage::Asking(Question::Clash(..) | Question::Over(_)), _) => (g::COPY, c.accent),
         (Stage::Over, _) => (g::CHECK, c.good),
         (_, Task::Copy | Task::Theirs) => (g::COPY, c.accent),
         (_, Task::Move) => (g::FORWARD, c.accent),
@@ -314,6 +315,12 @@ fn ask(ui: &mut Ui, l: &Load, q: &Question, mut a: Rect) {
             choice(ui, &mut foot, if ever { tr("Delete") } else { tr("Move to the bin") }, Kind::Primary, ever, act(JobAct::Yes));
             choice(ui, &mut foot, tr("Cancel"), Kind::Normal, false, act(JobAct::No));
         }
+        Question::Over(old) => {
+            side(ui, tr("The one there now"), old, old, a.cut_top(SIDES));
+            choice(ui, &mut foot, tr("Keep both"), Kind::Primary, false, act(JobAct::Clash(Answer::Both)));
+            choice(ui, &mut foot, tr("Replace"), Kind::Normal, false, act(JobAct::Yes));
+            choice(ui, &mut foot, tr("Cancel"), Kind::Normal, false, act(JobAct::No));
+        }
         Question::Empty(n, _) => {
             if *n > 0 {
                 choice(ui, &mut foot, tr("Empty"), Kind::Primary, true, act(JobAct::Yes));
@@ -398,6 +405,7 @@ mod tests {
             ("clash", &clash[..]),
             ("erase", &[Stop, No, Yes]),
             ("failed", &[Stop, No, Yes]),
+            ("over", &[Stop, No, Yes, Clash(Answer::Both)]),
             ("box", &[Stop, All, Press(0), Press(1)]),
             ("empty", &[Stop, No, Yes]),
             ("", &[Stop, Pause, Stop, Pause]),

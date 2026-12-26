@@ -226,7 +226,9 @@ Prossima versione (chiesto il 26/12/2026):
   - Da fuori si leggono nome (`Edit`, 1001 in «Salva»), tipi (`ComboBox`, 1136 in «Apri»), cartella (`ToolbarWindow32` 1001, «Indirizzo: …») e pulsanti (1 e 2).
   - Il percorso intero scritto con `WM_SETTEXT` e poi `BM_CLICK` sul pulsante 1: il programma riceve quel file.
   - «Il file esiste già» è un'altra `#32770` di proprietà della prima, e si riconosce alla creazione, ma appare 10 ms dopo: è il margine più stretto.
-  - Da verificare costruendo: più file insieme, scelta di una cartella, tipi di file cambiati da noi, Firefox e Office, chi ha il fuoco della tastiera.
+  - **«Salva con nome» fatto il 26/12/2026** (`crates/platform/src/dialogs.rs`, interruttore `[files] save`). Provato con Chrome (profilo a parte), un
+    programma .NET e uno in Python. Del file nuovo non si sa niente finché non è salvato: la domanda mostra solo quello che c'è già.
+  - Da fare: «Apri», con più file insieme e la scelta di una cartella. Da provare: Firefox e Office, che su questo PC non ci sono.
 
 Resta com'è, si può riprendere:
 - «Proprietà», «Apri con» e le finestre con un campo da riempire, come la password di un archivio;

@@ -132,7 +132,7 @@ pub struct Config {
     pub files: Files,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Files {
     /// Folders open in our window instead of Explorer's.
@@ -141,9 +141,19 @@ pub struct Files {
     pub all: bool,
     /// The right button opens our menu on the desktop and in Explorer's windows.
     pub menu: bool,
+    /// Where other programs save something is asked in our window too.
+    pub save: bool,
 }
 
+impl Default for Files {
+    fn default() -> Self {
+        Files { ours: false, all: false, menu: false, save: true }
+    }
+}
 impl Files {
+    pub fn asks(&self) -> bool {
+        self.ours && self.save
+    }
     pub fn everywhere(&self) -> bool {
         self.ours && self.all
     }
@@ -580,6 +590,8 @@ mod tests {
         assert!(Config::parse("[files]\nours = true").files.ours);
         assert!(!Config::parse("[files]\nours = true").files.menu);
         let all = |s: &str| Config::parse(s).files.everywhere();
+        let asks = |s: &str| Config::parse(s).files.asks();
+        assert!(!asks("") && asks("[files]\nours = true") && !asks("[files]\nours = true\nsave = false"));
         assert!(all("[files]\nours = true\nall = true") && !all("[files]\nours = true") && !all("[files]\nall = true"));
     }
 }

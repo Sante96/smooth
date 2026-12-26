@@ -33,7 +33,7 @@ struct Hands {
     check: Option<isize>,
 }
 
-type Tell = dyn Fn(Arc<Job>) -> bool + Send + Sync;
+pub(crate) type Tell = dyn Fn(Arc<Job>) -> bool + Send + Sync;
 thread_local! {
     static TELL: RefCell<Option<Arc<Tell>>> = const { RefCell::new(None) };
     /// Those that were hidden before they were seen.
@@ -79,7 +79,7 @@ unsafe extern "system" fn hook(_: HWINEVENTHOOK, e: u32, h: HWND, object: i32, c
             let ours = HIDDEN.with_borrow_mut(|a| a.iter().position(|b| *b == h).map(|i| a.swap_remove(i)).is_some());
             if let Some(tell) = TELL.with_borrow(|t| t.clone()).filter(|_| ours) {
                 crate::util::thread("box", move || {
-                    if !if files { follow(h, &*tell).unwrap_or(!there(h)) } else { stand_in(h, &*tell) } {
+                    if !if files { follow(h, &*tell).unwrap_or(!there(h)) } else { stand_in(h, &*tell, &|s| Question::Box(s.clone())).0 } {
                         cloak(h, false);
                     }
                 });
@@ -92,28 +92,28 @@ fn there(h: isize) -> bool {
     unsafe { IsWindow(Some(hwnd(h))) }.as_bool()
 }
 
-/// Ask instead of this box, and press what was chosen. `false` if it has to be seen after all.
-fn stand_in(h: isize, tell: &Tell) -> bool {
+/// Ask instead of this box, in the way of `what`, and press what was chosen. `false` if it has to be seen after all.
+pub(crate) fn stand_in(h: isize, tell: &Tell, what: &dyn Fn(&Say) -> Question) -> (bool, Option<Reply>) {
     let begun = Instant::now();
     // What is in it comes a moment after it.
     let (say, hands) = loop {
         match read(h) {
             Some(s) => break s,
-            None if !there(h) => return true,
-            None if begun.elapsed() > Duration::from_millis(700) => return false,
+            None if !there(h) => return (true, None),
+            None if begun.elapsed() > Duration::from_millis(700) => return (false, None),
             None => std::thread::sleep(Duration::from_millis(15)),
         }
     };
-    let ask = Question::Box(say.clone());
+    let ask = what(&say);
     let job = Arc::new(Job::new(Kind::Box, 0, String::new(), [String::new(), String::new()], h, Stage::Asking(ask.clone())));
     if !tell(job.clone()) {
-        return false;
+        return (false, None);
     }
     let reply = job.ask_while(ask, || there(h));
     job.over();
     if !there(h) {
         // Windows does not need it any more.
-        return true;
+        return (true, None);
     }
     let press = |b: isize| drop(unsafe { PostMessageW(Some(hwnd(b)), BM_CLICK, WPARAM(0), LPARAM(0)) });
     match reply {
@@ -125,6 +125,7 @@ fn stand_in(h: isize, tell: &Tell) -> bool {
             }
             press(hands.buttons[i]);
         }
+        Some(Reply::Yes) => press(hands.buttons[0]),
         // The last one is what does nothing: "No", "Cancel", or all there is.
         _ => press(*hands.buttons.last().unwrap()),
     }
@@ -133,7 +134,7 @@ fn stand_in(h: isize, tell: &Tell) -> bool {
         std::thread::sleep(Duration::from_millis(20));
     }
     // Windows may take a while to do it, but then its box is hidden by itself.
-    !unsafe { IsWindowVisible(hwnd(h)) }.as_bool()
+    (!unsafe { IsWindowVisible(hwnd(h)) }.as_bool(), reply)
 }
 
 /// What the window says in which Windows copies.
@@ -317,7 +318,7 @@ fn read(h: isize) -> Option<(Say, Hands)> {
     Some((say, hands))
 }
 /// The name of a button without the sign for its key.
-fn plain(s: &str) -> String {
+pub(crate) fn plain(s: &str) -> String {
     s.replace("&&", "\u{1}").replace('&', "").replace('\u{1}', "&")
 }
 /// The texts in a box that Windows draws itself. Nothing if there is more than texts, pictures and what are windows of their own.

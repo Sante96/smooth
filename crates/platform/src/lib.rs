@@ -9,6 +9,7 @@ pub mod backdrop;
 pub mod boxes;
 pub mod carry;
 pub mod clipboard;
+pub mod dialogs;
 pub mod files;
 mod find;
 pub mod folder;

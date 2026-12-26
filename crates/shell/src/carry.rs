@@ -441,6 +441,10 @@ impl Face {
         if let Stage::Asking(os::Question::Box(s)) = &l.seen.stage {
             return Some((l.id, if yes { JobAct::Press(s.usual) } else { JobAct::Stop }));
         }
+        if let (Stage::Asking(os::Question::Over(_)), true) = (&l.seen.stage, yes) {
+            // Whoever has just saved with Enter may press it twice: nothing is lost by it.
+            return Some((l.id, JobAct::Clash(Answer::Both)));
+        }
         let clash = matches!(l.seen.stage, Stage::Asking(os::Question::Clash(..)));
         Some((
             l.id,
