@@ -241,6 +241,8 @@ pub enum FilesAct {
     NewTab,
     Tab(usize),
     Shut(usize),
+    /// A file, with whatever opens it.
+    Open(String),
     /// Open a favourite in a tab of its own, or take it off the list.
     Aside(usize),
     Forget(usize),
@@ -279,6 +281,16 @@ pub struct Favourite {
     pub path: String,
 }
 
+/// A file that was used, and when that was.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Recent {
+    pub name: String,
+    /// The folder it is in.
+    pub from: String,
+    pub path: String,
+    pub at: i64,
+}
+
 /// What that window shows around the list.
 #[derive(Clone, Debug, Default)]
 pub struct FilesView {
@@ -302,6 +314,13 @@ pub struct FilesView {
     pub paste: bool,
     pub places: Vec<Favourite>,
     pub drives: Vec<Drive>,
+    /// What else File Explorer has there: clouds, phones, the network.
+    pub tree: Vec<Favourite>,
+    /// The first page is shown instead of a list.
+    pub home: bool,
+    /// For that page: folders that are used a lot, and the files used last.
+    pub often: Vec<Favourite>,
+    pub recent: Vec<Recent>,
     /// Files are being dragged over what does this.
     pub onto: Option<FilesAct>,
     /// A folder is being dragged between the favourites, to before this one.

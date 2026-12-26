@@ -284,7 +284,12 @@ impl Shared {
     }
     /// The list is about to go elsewhere. A picture of it stands before it until the new one is ready.
     fn leave(&self, way: Way) {
-        if self.hidden.get() || self.rest.get().is_zero() || self.step.get() == Move::Still && self.covered.get() {
+        if self.hidden.get() {
+            // It may be seen before the new one has anything to show.
+            self.cover(true);
+            return self.later(WAIT);
+        }
+        if self.rest.get().is_zero() || self.step.get() == Move::Still && self.covered.get() {
             return;
         }
         if self.step.get() == Move::Coming {
@@ -729,7 +734,8 @@ impl Folder {
             // How a folder looks here is not to change how it looks in Explorer.
             eb.SetOptions(OPTIONS)?;
             let look = FOLDERSETTINGS { ViewMode: FVM_ICON.0 as u32, fFlags: (FWF_NOCLIENTEDGE.0 | FWF_NOHEADERINALLVIEWS.0) as u32 };
-            eb.Initialize(hwnd(parent), &rect(r), Some(&look))?;
+            // Out of sight: it is an empty white sheet at first.
+            eb.Initialize(hwnd(parent), &rect([-r[2] - 100, r[1], r[2], r[3]]), Some(&look))?;
             let s = Shared {
                 eb,
                 ears: Default::default(),
@@ -776,6 +782,7 @@ impl Folder {
             let on: IExplorerBrowserEvents = Events(Rc::downgrade(&f.s)).into();
             f.events = f.s.eb.Advise(&on)?;
             f.s.cover(true);
+            f.s.eb.SetRect(None, rect(r))?;
             Ok(f)
         }
     }
@@ -913,19 +920,27 @@ impl Folder {
     }
     /// Of several lists in the same place only one is seen.
     pub fn show(&self, on: bool) {
-        self.s.hidden.set(!on);
-        if !on && self.s.step.get() != Move::Still {
-            self.s.seen();
+        if self.s.hidden.replace(!on) != on {
+            return;
         }
         if let Some(h) = self.s.window() {
-            let flags = SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | if on { SWP_SHOWWINDOW } else { SWP_HIDEWINDOW };
+            let flags = SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE;
             unsafe {
-                let _ = SetWindowPos(h, Some(HWND_TOP), 0, 0, 0, 0, flags);
                 if on {
+                    let _ = SetWindowPos(h, Some(HWND_TOP), 0, 0, 0, 0, flags | SWP_SHOWWINDOW);
                     // Now, before the other one goes.
                     let _ = RedrawWindow(Some(h), None, None, RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN | RDW_UPDATENOW);
+                } else {
+                    // At once with what stands before it, or one of them is seen alone.
+                    let away = |all, h| DeferWindowPos(all, h, None, 0, 0, 0, 0, flags | SWP_NOZORDER | SWP_HIDEWINDOW);
+                    let _ = BeginDeferWindowPos(2).and_then(|all| away(all, h)).and_then(|all| away(all, self.s.curtain.get())).and_then(|all| EndDeferWindowPos(all));
+                    // What they had drawn stays on the glass until something else is.
+                    let _ = RedrawWindow(GetParent(h).ok(), None, None, RDW_INVALIDATE | RDW_ERASE | RDW_UPDATENOW);
                 }
             }
+        }
+        if !on && self.s.step.get() != Move::Still {
+            self.s.seen();
         }
     }
     /// Give the list the keyboard.

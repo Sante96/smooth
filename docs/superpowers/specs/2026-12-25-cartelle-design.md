@@ -90,9 +90,17 @@ Non sono stati provati: tasto destro, trascinamento, scorciatoie, ridimensioname
   prendono il posto dell'elenco; Esc o il campo vuoto tornano alla cartella com'era. Dove Windows non ha un indice si cerca nei nomi,
   se non si chiede altro (`size:>10mb`): leggere tutto di ogni file richiede dieci volte tanto.
 
+### Schermata Home (aggiunta il 26/12/2026)
+
+- Si vede quando la finestra si apre senza una cartella, in ogni nuova scheda, e al posto di "Questo PC".
+- È fatta di card: saluto, preferiti con la loro icona, un riquadro per ogni disco, file usati di recente e cartelle usate spesso.
+- Recenti e cartelle usate sono quelli dell'Accesso rapido di Windows: se lì sono spenti, qui non c'è niente.
+- Non scorre: in una finestra piccola si vede solo ciò che ci sta. Cercando da qui, i risultati arrivano nell'elenco normale.
+
 ### Colonna a sinistra
 
-- **Preferiti:** all'inizio Desktop, Download, Documenti, Immagini, Musica e Video. Si aggiunge una cartella trascinandola lì, si
+- In cima Home e Galleria; poi preferiti, cloud, dischi, telefoni, Linux e Rete, come nella barra di Esplora file.
+- **Preferiti:** all'inizio le cartelle bloccate nell'Accesso rapido di Windows. Si aggiunge una cartella trascinandola lì, si
   riordina trascinando, si toglie col tasto destro. Togliere un preferito non tocca la cartella. L'elenco è di Smooth e non cambia
   l'Accesso rapido di Windows.
 - **Dischi:** nome, spazio libero e barra. Chiavette e dischi compaiono e spariscono da soli. Quelli di rete si vedono subito e

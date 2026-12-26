@@ -87,6 +87,9 @@ pub mod g {
     pub const SPEED: char = '\u{EC4A}';
     pub const CODE: char = '\u{E943}';
     pub const HOME: char = '\u{E80F}';
+    pub const PHOTOS: char = '\u{E91B}';
+    pub const CLOUD: char = '\u{E753}';
+    pub const PHONE: char = '\u{E8EA}';
     pub const HIDE: char = '\u{ED1A}';
     pub const WINDOW: char = '\u{E8A7}';
     pub const FOCUS: char = '\u{F272}';

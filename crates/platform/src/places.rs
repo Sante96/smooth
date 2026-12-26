@@ -1,6 +1,6 @@
 //! What the window for folders needs to know besides the folder: where to go from it, and where it can be.
 use crate::util::hwnd;
-use smooth_core::files::ID;
+use smooth_core::files::{ID, KNOWN, THIS_PC};
 use std::path::Path;
 use windows::core::*;
 use windows::Win32::Foundation::*;
@@ -9,6 +9,7 @@ use windows::Win32::Storage::EnhancedStorage::PKEY_AppUserModel_ID;
 use windows::Win32::Storage::FileSystem::*;
 use windows::Win32::System::Com::StructuredStorage::PROPVARIANT;
 use windows::Win32::System::Diagnostics::Debug::{SetThreadErrorMode, SEM_FAILCRITICALERRORS};
+use windows::Win32::System::SystemServices::{SFGAO_FLAGS, SFGAO_FOLDER, SFGAO_STREAM};
 use windows::Win32::UI::Accessibility::{HCF_HIGHCONTRASTON, HIGHCONTRASTW};
 use windows::Win32::UI::Shell::PropertiesSystem::*;
 use windows::Win32::UI::Shell::*;
@@ -26,6 +27,88 @@ pub fn named(key: &str) -> Option<(String, String)> {
         let name = |how| i.GetDisplayName(how).map(crate::util::take).ok();
         Some((name(SIGDN_NORMALDISPLAY)?, name(SIGDN_FILESYSPATH)?))
     }
+}
+
+/// What to remember of this folder: the name Windows has for it, if there is one, or its path.
+pub fn key(path: &str) -> String {
+    KNOWN.iter().find(|k| named(k).is_some_and(|n| n.1.eq_ignore_ascii_case(path))).map_or(path.into(), |k| k.to_string())
+}
+
+/// A property of Windows by its name.
+fn property(name: PCWSTR) -> PROPERTYKEY {
+    let mut k = PROPERTYKEY::default();
+    let _ = unsafe { PSGetPropertyKeyFromName(name, &mut k) };
+    k
+}
+/// Everything in a place of Windows, one after the other.
+fn each(place: Result<IShellItem>, mut f: impl FnMut(&IShellItem2)) -> Result<()> {
+    unsafe {
+        let i = place?;
+        let all: IEnumShellItems = i.BindToHandler(None, &BHID_EnumItems)?;
+        let mut one = [None];
+        while all.Next(&mut one, None).is_ok() {
+            let Some(i) = one[0].take() else { break };
+            if let Ok(i) = i.cast() {
+                f(&i);
+            }
+        }
+    }
+    Ok(())
+}
+fn at(path: &str) -> Result<IShellItem> {
+    unsafe { SHCreateItemFromParsingName(&HSTRING::from(path), None) }
+}
+fn words(i: &IShellItem2, how: SIGDN) -> Option<String> {
+    unsafe { i.GetDisplayName(how) }.map(crate::util::take).ok()
+}
+
+/// What Windows remembers of the folders and files that were used.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Used {
+    /// Folders that somebody pinned, and others that are used a lot. Paths.
+    pub pinned: Vec<String>,
+    pub often: Vec<String>,
+    /// Files, the last one first, and when that was.
+    pub files: Vec<(String, i64)>,
+}
+/// Takes a moment. Empty where Windows was told to remember nothing.
+pub fn used() -> Used {
+    let mut u = Used::default();
+    let (pinned, when) = (property(w!("System.Home.IsPinned")), property(w!("System.DateAccessed")));
+    let _ = each(at("shell:::{679f85cb-0220-4080-b29b-5540cc05aab6}"), |i| unsafe {
+        let Some(path) = words(i, SIGDN_FILESYSPATH) else { return };
+        let kind = i.GetAttributes(SFGAO_FOLDER | SFGAO_STREAM).unwrap_or(SFGAO_FLAGS(0));
+        if i.GetBool(&pinned).is_ok_and(|b| b.as_bool()) {
+            u.pinned.push(path);
+        } else if kind == SFGAO_FOLDER {
+            u.often.push(path);
+        } else {
+            let t = i.GetFileTime(&when).map_or(0, |t| (t.dwHighDateTime as i64) << 32 | t.dwLowDateTime as i64);
+            u.files.push((path, t / 10_000_000 - 11_644_473_600));
+        }
+    });
+    u.files.sort_by_key(|f| -f.1);
+    u
+}
+/// The name and the path of everything else that File Explorer has on the left, such as clouds and the network, and of what is
+/// connected without a letter, such as phones.
+pub fn tree() -> Vec<(String, String)> {
+    const HOMES: [&str; 3] = [THIS_PC, "::{F874310E-B6B7-47DC-BC84-B9E6B38F5903}", "::{679F85CB-0220-4080-B29B-5540CC05AAB6}"];
+    let (mut v, pinned) = (vec![], property(w!("System.IsPinnedToNameSpaceTree")));
+    // Some drives are there too, but those are known already.
+    let new = |p: &(String, String)| !p.1.ends_with(":\\") && !HOMES.iter().any(|h| h.eq_ignore_ascii_case(&p.1));
+    let mut add = |i: &IShellItem2| v.extend(words(i, SIGDN_NORMALDISPLAY).zip(words(i, SIGDN_DESKTOPABSOLUTEPARSING)).filter(new));
+    let _ = each(unsafe { SHGetKnownFolderItem(&FOLDERID_Desktop, KF_FLAG_DEFAULT, None) }, |i| {
+        if unsafe { i.GetBool(&pinned) }.is_ok_and(|b| b.as_bool()) {
+            add(i);
+        }
+    });
+    let _ = each(at(THIS_PC), |i| {
+        if words(i, SIGDN_FILESYSPATH).is_none() {
+            add(i);
+        }
+    });
+    v
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -118,6 +201,7 @@ pub fn dress(h: isize) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use windows::Win32::System::Com::{CoInitializeEx, COINIT_MULTITHREADED};
     #[test]
     fn folders_have_names() {
         let own = |k: &str| named(k).map(|n| n.0);
@@ -127,6 +211,23 @@ mod tests {
         for k in smooth_core::files::KNOWN {
             assert!(named(k).is_some_and(|(n, p)| !n.is_empty() && Path::new(&p).is_absolute()), "{k}");
         }
+    }
+    #[test]
+    fn windows_tells_what_was_used_and_what_there_is() {
+        std::thread::spawn(|| unsafe {
+            let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+            let t = std::time::Instant::now();
+            let u = used();
+            let a = t.elapsed();
+            let all = tree();
+            // Only how many: whose they are is nobody's business.
+            println!("{} pinned, {} often, {} files in {a:?}; {} more in {:?}", u.pinned.len(), u.often.len(), u.files.len(), all.len(), t.elapsed() - a);
+            assert!(u.files.windows(2).all(|f| f[0].1 >= f[1].1) && u.pinned.iter().chain(&u.often).all(|p| Path::new(p).is_absolute()));
+            assert!(all.iter().all(|(n, p)| !n.is_empty() && !p.is_empty() && !p.eq_ignore_ascii_case(THIS_PC)));
+            assert!(named(KNOWN[0]).is_some_and(|n| key(&n.1) == KNOWN[0]) && key(r"C:\gone") == r"C:\gone");
+        })
+        .join()
+        .unwrap();
     }
     #[test]
     fn the_disk_of_windows_has_room() {

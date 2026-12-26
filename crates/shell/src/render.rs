@@ -10,7 +10,7 @@ use smooth_core::config::{Agents, Config, Island};
 use smooth_core::date::Date;
 use smooth_core::edit::TextBox;
 use smooth_core::feeds::{Sky, Town, Weather};
-use smooth_core::files::{By, Look, Order};
+use smooth_core::files::{By, Look, Order, GALLERY, NETWORK, THIS_PC};
 use smooth_core::i18n::{tr, Tongue};
 use smooth_core::ics::Event;
 use smooth_core::release::{Note, Release, Version};
@@ -149,8 +149,12 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             What::Home
         }
         "switcher" => What::Switcher,
-        "files" | "files-solid" => {
+        "files" | "files-solid" | "files-home" | "files-home-solid" => {
             folders(st, name.ends_with("solid"));
+            if name.contains("home") {
+                let v = &mut st.files;
+                (v.home, v.here, v.trail, v.tabs[0]) = (true, THIS_PC.into(), vec![tr("Home page").into()], (tr("Home page").into(), THIS_PC.into()));
+            }
             What::Files
         }
         "windows" => What::Windows("Notes".into()),
@@ -223,6 +227,21 @@ pub fn folders(st: &mut State, solid: bool) {
             drive('E', Kind::Stick, "Holiday", Some((21 << 30, 58 << 30))),
             drive('N', Kind::Far, "", None),
         ],
+        tree: [(tr("Gallery"), g::PHOTOS, GALLERY), ("OneDrive", g::CLOUD, r"C:\Users\ada\OneDrive"), (tr("Network"), g::NETWORK, NETWORK)]
+            .map(|(n, glyph, p)| Favourite { key: p.into(), name: n.into(), glyph, path: p.into() })
+            .into(),
+        home: false,
+        often: vec![place("Projects", g::FOLDER), place("Tide tables", g::FOLDER), place("Holiday", g::FOLDER)],
+        recent: [
+            ("Tide table.xlsx", "Harbour", 400),
+            ("Pier at dusk.jpg", "Pictures", 4000),
+            ("Letter to the office.docx", "Documents", 9000),
+            ("Boat.mp4", "Videos", 90_000),
+            ("notes.txt", "Desktop", 180_000),
+            ("Second pier.png", "Pictures", 400_000),
+        ]
+        .map(|(name, from, ago)| Recent { name: name.into(), from: from.into(), path: format!(r"C:\Users\ada\{from}\{name}"), at: os::util::now() - ago })
+        .into(),
         onto: None,
         gap: None,
         solid,
@@ -491,7 +510,7 @@ fn paint(gfx: &Rc<Gfx>, st: &State, list: &[What], scale: f32) -> Result<(u32, u
                 glass(p, st, r, views::radius(x, r.h));
                 view(p, st, ctx, x, r);
                 if *x == What::Files {
-                    p.inner(r, |p| listed(p, st));
+                    p.inner(r, |p| if st.files.home { views::files::home(&mut Ui::new(p, st, ctx)) } else { listed(p, st) });
                 }
             }
         }

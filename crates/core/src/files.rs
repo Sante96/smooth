@@ -5,12 +5,26 @@ use crate::{rect, Rect};
 use serde::{Deserialize, Serialize};
 
 pub const ID: &str = "Smooth.Files";
+/// What Windows calls "This PC". Here it is the first page.
+pub const THIS_PC: &str = "::{20D04FE0-3AEA-1069-A2D8-08002B30309D}";
+/// And what it calls all pictures, the network, Linux and the recycle bin.
+pub const GALLERY: &str = "::{E88865EA-0E1C-4E20-9AA6-EDCD0212C87C}";
+pub const NETWORK: &str = "::{F02C1A0D-BE21-4350-88B0-7367FC96EF3C}";
+pub const LINUX: &str = "::{B2B4A4D1-2754-4140-A2EB-9A76D9D7CDC6}";
+pub const BIN: &str = "::{645FF040-5081-101B-9F08-00AA002F954E}";
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Target {
     ThisPc,
     Folder(String),
     Select(String),
+}
+
+impl Target {
+    /// Whether that is the first page.
+    pub fn home(&self) -> bool {
+        matches!(self, Target::ThisPc) || matches!(self, Target::Folder(p) if p.eq_ignore_ascii_case(THIS_PC))
+    }
 }
 
 /// `args` is what follows `--files`.
@@ -298,6 +312,7 @@ mod tests {
         is("C:/Users/ada", r"C:\Users\ada");
         is(r"\\server\share", r"\\server\share");
         assert_eq!(typed(" "), Target::ThisPc);
+        assert!(typed(" ").home() && typed(THIS_PC).home() && !typed("d:").home());
     }
     #[test]
     fn where_to_go() {

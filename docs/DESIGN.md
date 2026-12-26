@@ -261,8 +261,14 @@ Every tab has a list of its own (`Tab` in `shell/files.rs`), and only one is sho
 pictures. A tab that is closed is taken apart in the loop of the program and nowhere else, as its list may be in the middle of something. After an
 update a window opens again with all of its tabs: `--files --tab=1 <folder> <folder>`.
 
-The favourites are kept in `files.json`, those of Windows by name (`shell:Desktop`), so that they are found when they are moved. All windows are told
-when the list changes. Whether another favourite is still there is not looked up: it may be on a stick, or on a server that does not answer. Drives far
+The first page is our view of “This PC”: to Windows it is a folder like any other, so back, up, tabs and the search know it without being told. While
+it is open its list is hidden, and `home` in `views/files.rs` is drawn instead, in a layer of its own that can fade. What was used last and often comes
+from the quick access of Windows (`platform/places.rs`, `used`), so it is empty where Windows was told to remember nothing. The pictures of files are
+made on threads and asked for once. The page does not scroll: what there is no room for is left out.
+
+The favourites are kept in `files.json`, those of Windows by name (`shell:Desktop`), so that they are found when they are moved. Until somebody changes
+them they are the folders pinned in Windows. The rest of the column is what File Explorer has in its tree (`tree`): clouds, phones, Linux, the network.
+All windows are told when the list changes. Whether another favourite is still there is not looked up: it may be on a stick, or on a server that does not answer. Drives far
 away are asked last and never twice at a time; until they answer they are shown without their room.
 
 What we draw takes files too (`platform/onto.rs`): one drop target for the window asks what is under the pointer, and hands everything on to the target

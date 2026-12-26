@@ -3,7 +3,7 @@ use crate::state::*;
 use crate::ui::*;
 use smooth_compose::{Align, Painter, TextStyle};
 use smooth_core::color::{rgb, Color, Palette};
-use smooth_core::files::{first_shown, on_disk, parts, status, tab_width, By, Deed, Look, Order, TAB_GAP};
+use smooth_core::files::{first_shown, on_disk, parts, status, tab_width, By, Deed, Look, Order, BIN, GALLERY, LINUX, NETWORK, TAB_GAP, THIS_PC};
 use smooth_core::i18n::tr;
 use smooth_core::{rect, Rect};
 use smooth_platform::places::{Drive, Kind};
@@ -20,16 +20,21 @@ pub fn draw(ui: &mut Ui) {
     let p = parts(a.w, a.h);
     // Through the list one sees the glass, but it adds this light to it: the rest has to match.
     let light = Color::WHITE.alpha(0.105);
-    ui.p.fill(p.card, ROUND, if !f.solid { light } else { list_color(c.dark) });
+    if !f.home {
+        ui.p.fill(p.card, ROUND, if !f.solid { light } else { list_color(c.dark) });
+    }
 
     let mut x = a.x + 12.0;
     for (glyph, label, keys, act) in
         [(g::BACK, tr("Back"), "Alt+\u{2190}", FilesAct::Back), (g::FORWARD, tr("Forward"), "Alt+\u{2192}", FilesAct::Forward), (g::UP, tr("One folder up"), "Alt+\u{2191}", FilesAct::Up)]
     {
         let r = rect(x, p.bar.y, 34.0, p.bar.h);
-        ui.p.icon(glyph, r, 13.0, c.text);
-        ui.spot(r, label, 10.0, Act::Files(act)).tip = Some(format!("{label}\n{keys}"));
         x += 36.0;
+        let on = !(f.home && act == FilesAct::Up);
+        ui.p.icon(glyph, r, 13.0, if on { c.text } else { c.faint });
+        if on {
+            ui.spot(r, label, 10.0, Act::Files(act)).tip = Some(format!("{label}\n{keys}"));
+        }
     }
     let x = p.card.x.max(x + 8.0);
     let wide = if a.w >= 900.0 { 240.0 } else { 170.0 };
@@ -54,6 +59,13 @@ pub fn draw(ui: &mut Ui) {
         ui.out.body = Some((area, column(f, area).last().map_or(0.0, |b| b.1.bottom() + 2.0)));
     }
 
+    if f.home {
+        // Seen is a layer of its own, that can fade; from here comes only what can be clicked.
+        ui.p.clip(Rect::default());
+        home(ui);
+        ui.p.unclip();
+        return;
+    }
     let foot = rect(p.card.x + 8.0, p.card.bottom() + 3.0, p.card.w - 8.0, 30.0);
     let views = [(g::TILES, tr("Icons"), Look::default()), (g::LIST, tr("Details"), Look::Details)];
     for (i, (glyph, label, look)) in views.into_iter().enumerate() {
@@ -96,7 +108,7 @@ fn tabs(ui: &mut Ui, row: Rect) {
         lit(ui, r, 10.0, &FilesAct::Tab(i));
         let (wide, cross) = (w >= 80.0, w >= 80.0 || on && w >= 44.0);
         if wide {
-            ui.p.icon(g::FOLDER, rect(r.x + 8.0, r.y, 20.0, r.h), 13.0, if on { c.accent } else { c.dim });
+            ui.p.icon(if path == THIS_PC { g::HOME } else { g::FOLDER }, rect(r.x + 8.0, r.y, 20.0, r.h), 13.0, if on { c.accent } else { c.dim });
         }
         let from = r.x + if wide { 34.0 } else { 8.0 };
         ui.text(name, rect(from, r.y, (r.right() - if cross { 30.0 } else { 6.0 } - from).max(0.0), r.h), 13.0, if on { 600 } else { 400 }, if on { c.text } else { c.dim });
@@ -321,116 +333,265 @@ fn search(ui: &mut Ui, mut r: Rect) {
     }
 }
 
+/// The first page: where one can go from here, and what was used last. It takes the place of the list.
+pub fn home(ui: &mut Ui) {
+    let (st, c, f) = (ui.st, ui.c, &ui.st.files);
+    let p = parts(ui.p.area().w, ui.p.area().h);
+    let mut a = rect(p.card.x, p.card.y, p.card.w, (ui.p.area().h - p.card.y - 12.0).max(0.0));
+    ui.text(&super::bar::greeting(st), rect(a.x + 6.0, p.tools.y, a.w - 12.0, p.tools.h), 20.0, 600, c.text);
+    let card = |ui: &Ui, r| ui.p.fill(r, ROUND, if f.solid { c.card } else { Color::WHITE.alpha(0.105) });
+
+    // shortcut: what there is no room for is left out, the page does not scroll. With many drives in a small window it should.
+    let across = ((a.w + GUTTER) / 157.0).max(1.0) as usize;
+    let rows = f.drives.len().div_ceil(across).min(if a.h < 400.0 { 1 } else { 2 });
+    if a.h >= 500.0 && !f.places.is_empty() {
+        let r = a.cut_top(112.0);
+        a.cut_top(GUTTER);
+        card(ui, r);
+        let r = r.inset(8.0, 8.0);
+        let n = f.places.len().min((r.w / 96.0) as usize);
+        let w = (r.w / n as f32).min(152.0);
+        for (i, p) in f.places[..n].iter().enumerate() {
+            let t = rect(r.x + i as f32 * w, r.y, w, r.h);
+            let act = FilesAct::Place(p.path.clone());
+            lit(ui, t, 10.0, &act);
+            picture(ui, &p.path, p.glyph, rect(t.x, t.y + 9.0, t.w, 48.0).center(48.0, 48.0));
+            ui.center(&p.name, rect(t.x + 6.0, t.y + 64.0, t.w - 12.0, 22.0), 12.5, 400, c.text);
+            thing(ui, t, &p.name, &p.path, act);
+        }
+    }
+    if rows > 0 {
+        let cols = across.min(f.drives.len());
+        let w = (a.w + GUTTER) / cols as f32 - GUTTER;
+        for line in f.drives.chunks(cols).take(rows) {
+            let y = a.cut_top(78.0).y;
+            a.cut_top(GUTTER);
+            for (i, d) in line.iter().enumerate() {
+                let r = rect(a.x + i as f32 * (w + GUTTER), y, w, 78.0);
+                card(ui, r);
+                let (name, path) = (called(d), format!("{}:\\", d.letter));
+                let act = FilesAct::Place(path.clone());
+                lit(ui, r, ROUND, &act);
+                let sign = rect(r.x + 12.0, r.y + 13.0, 34.0, 34.0);
+                ui.p.fill(sign, 10.0, c.accent.alpha(0.16));
+                ui.p.icon(glyph(d), sign, 16.0, c.accent);
+                let t = rect(sign.right() + 10.0, r.y, r.right() - sign.right() - 20.0, r.h);
+                ui.text(&name, rect(t.x, r.y + 12.0, t.w, 19.0), 13.0, 600, c.text);
+                let detail = room(d);
+                ui.text(&detail, rect(t.x, r.y + 30.0, t.w, 17.0), 11.5, 400, c.dim);
+                if let Some(v) = d.room {
+                    load(ui, rect(r.x + 12.0, r.bottom() - 17.0, r.w - 24.0, 5.0), v);
+                }
+                let s = thing(ui, r, &name, &path, act);
+                (s.glow, s.detail) = (Some(ROUND), detail);
+            }
+        }
+    }
+    if a.h < HEADING + ROW + 8.0 {
+        return;
+    }
+    let (n, mut left) = (((a.h - HEADING - 8.0) / ROW) as usize, a);
+    if !f.often.is_empty() && a.w >= 560.0 {
+        let r = left.cut_right((a.w * 0.36).round());
+        left.cut_right(GUTTER);
+        card(ui, r);
+        ui.text(tr("Used often"), rect(r.x + 16.0, r.y + 6.0, r.w - 32.0, HEADING - 8.0), 13.0, 600, c.text);
+        for (i, o) in f.often.iter().take(n).enumerate() {
+            let r = rect(r.x + 8.0, r.y + HEADING + i as f32 * ROW, r.w - 16.0, ROW);
+            let act = FilesAct::Place(o.path.clone());
+            lit(ui, r, 10.0, &act);
+            let up = o.path.rsplit('\\').nth(1).unwrap_or_default();
+            entry(ui, r, (&o.path, o.glyph), &o.name, up, "");
+            thing(ui, r, &o.name, &o.path, act);
+        }
+    }
+    card(ui, left);
+    ui.text(tr("Used last"), rect(left.x + 16.0, left.y + 6.0, left.w - 32.0, HEADING - 8.0), 13.0, 600, c.text);
+    if f.recent.is_empty() {
+        ui.center(tr("Nothing here yet"), left, 12.5, 400, c.faint);
+    }
+    for (i, o) in f.recent.iter().take(n).enumerate() {
+        let r = rect(left.x + 8.0, left.y + HEADING + i as f32 * ROW, left.w - 16.0, ROW);
+        entry(ui, r, (&o.path, g::FILE), &o.name, &o.from, &super::home::ago(st, o.at));
+        thing(ui, r, &o.name, &o.path, FilesAct::Open(o.path.clone()));
+    }
+}
+/// Between two cards.
+const GUTTER: f32 = 12.0;
+/// A card with lines: how high the space for its name is, and each line.
+const HEADING: f32 = 40.0;
+const ROW: f32 = 44.0;
+/// Something with a menu of Windows, that says where it is.
+fn thing<'u>(ui: &'u mut Ui, r: Rect, name: &str, path: &str, act: FilesAct) -> &'u mut Spot {
+    let s = ui.spot(r, name, 10.0, Act::Files(act));
+    (s.alt, s.tip) = (Act::Files(FilesAct::Native(path.into())), Some(if on_disk(path) { format!("{name}\n{path}") } else { name.into() }));
+    s
+}
+/// What the file looks like, or a sign until that is known.
+fn picture(ui: &Ui, path: &str, glyph: char, r: Rect) {
+    match ui.st.icon(path) {
+        Some(b) => ui.p.image_fit(&b, r, 1.0),
+        None => ui.p.icon(glyph, r, r.h * 0.6, ui.c.accent),
+    }
+}
+fn entry(ui: &Ui, r: Rect, (path, glyph): (&str, char), name: &str, from: &str, when: &str) {
+    let c = ui.c;
+    picture(ui, path, glyph, rect(r.x + 8.0, r.y, 30.0, r.h).center(30.0, 30.0));
+    let end = if when.is_empty() { 0.0 } else { 72.0 };
+    let t = rect(r.x + 50.0, r.y, (r.w - 58.0 - end).max(0.0), r.h);
+    ui.text(name, rect(t.x, r.y + 5.0, t.w, 18.0), 13.0, 400, c.text);
+    ui.text(from, rect(t.x, r.y + 22.0, t.w, 16.0), 11.5, 400, c.dim);
+    ui.right(when, rect(r.right() - 8.0 - end, r.y, end, r.h), 11.5, 400, c.dim);
+}
+
 /// What is in the column on the left.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Entry {
+    Home,
+    /// What the next ones are.
+    Head(&'static str),
     /// There are no favourites.
     Hint,
     Place(usize),
-    Line,
+    Tree(usize),
     Drive(usize),
+    Line,
     Bin,
 }
-/// What Windows calls the recycle bin.
-pub const BIN: &str = "::{645FF040-5081-101B-9F08-00AA002F954E}";
+const LOW: f32 = 32.0;
+/// From one favourite to the next.
+const STEP: f32 = LOW + 1.0;
 /// Where everything is in the column, if it is seen through this window. The bin is always at the end.
 fn column(f: &FilesView, a: Rect) -> Vec<(Entry, Rect)> {
     let (mut v, mut y) = (vec![], 2.0);
-    let mut put = |e, h: f32, gap| {
+    let mut put = |e, h: f32| {
         v.push((e, rect(0.0, y, a.w, h)));
-        y += h + gap;
-        y
+        y += h + 1.0;
     };
+    let is = |i: &usize, all: &[&str]| all.iter().any(|p| f.tree[*i].path.eq_ignore_ascii_case(p));
+    let (top, rest): (Vec<_>, Vec<_>) = (0..f.tree.len()).partition(|i| is(i, &[GALLERY]));
+    let (end, rest): (Vec<_>, Vec<_>) = rest.into_iter().partition(|i| is(i, &[NETWORK, LINUX]));
+    let (phones, clouds): (Vec<_>, Vec<_>) = rest.into_iter().partition(|i| f.tree[*i].path.starts_with(THIS_PC));
+    put(Entry::Home, LOW);
+    top.into_iter().for_each(|i| put(Entry::Tree(i), LOW));
+    put(Entry::Head(tr("Favourites")), 23.0);
     if f.places.is_empty() {
-        put(Entry::Hint, 36.0, 2.0);
+        put(Entry::Hint, LOW);
     }
-    for i in 0..f.places.len() {
-        put(Entry::Place(i), 36.0, 2.0);
+    (0..f.places.len()).for_each(|i| put(Entry::Place(i), LOW));
+    if !clouds.is_empty() {
+        put(Entry::Head(tr("Cloud")), 23.0);
+        clouds.into_iter().for_each(|i| put(Entry::Tree(i), LOW));
     }
-    let mut end = put(Entry::Line, 11.0, 2.0);
+    put(Entry::Head(tr("This PC")), 23.0);
     for (i, d) in f.drives.iter().enumerate() {
-        end = put(Entry::Drive(i), if d.room.is_some() { 52.0 } else { 36.0 }, 2.0);
+        put(Entry::Drive(i), if d.room.is_some() { 40.0 } else { LOW });
     }
-    let y = (end + 13.0).max(a.h - 38.0);
-    v.push((Entry::Line, rect(0.0, y - 13.0, a.w, 11.0)));
-    v.push((Entry::Bin, rect(0.0, y, a.w, 36.0)));
+    phones.into_iter().chain(end).for_each(|i| put(Entry::Tree(i), LOW));
+    let y = (y + 8.0).max(a.h - LOW - 2.0);
+    v.push((Entry::Line, rect(0.0, y - 8.0, a.w, 7.0)));
+    v.push((Entry::Bin, rect(0.0, y, a.w, LOW)));
     v
+}
+/// Where the favourites begin.
+fn first(f: &FilesView) -> f32 {
+    column(f, Rect::default()).iter().find(|e| matches!(e.0, Entry::Place(0) | Entry::Hint)).map_or(0.0, |e| e.1.y)
 }
 /// Before which favourite something would come that is let go at this height of the column; `None` if it is on one, or somewhere else.
 pub fn between(f: &FilesView, y: f32) -> Option<usize> {
+    let at = (y - first(f)) / STEP;
     if f.places.is_empty() {
-        return (y < 40.0).then_some(0);
+        return (0.0..1.0).contains(&at).then_some(0);
     }
-    let (i, part) = (((y - 1.0) / 38.0).max(0.0), ((y - 1.0) / 38.0).max(0.0).fract());
-    match (i as usize, part) {
-        (i, p) if i < f.places.len() && p < 0.25 => Some(i),
-        (i, p) if i < f.places.len() && p > 0.75 => Some(i + 1),
-        (i, p) if i == f.places.len() && p < 0.3 => Some(i),
+    let (i, part) = (at.floor(), at - at.floor());
+    match (i as isize, part, f.places.len() as isize) {
+        (-1, p, _) if p > 0.7 => Some(0),
+        (i, p, n) if (0..n).contains(&i) && p < 0.25 => Some(i as usize),
+        (i, p, n) if (0..n).contains(&i) && p > 0.75 => Some(i as usize + 1),
+        (i, p, n) if i == n && p < 0.3 => Some(n as usize),
         _ => None,
     }
 }
 /// Which favourite is at this height, or the nearest one.
 pub fn nearest(f: &FilesView, y: f32) -> usize {
-    (((y - 1.0) / 38.0).max(0.0) as usize).min(f.places.len().saturating_sub(1))
+    (((y - first(f)) / STEP).max(0.0) as usize).min(f.places.len().saturating_sub(1))
 }
 
 pub fn body(ui: &mut Ui) {
     let (f, c) = (&ui.st.files, ui.c);
+    let native = |p: &str| Act::Files(FilesAct::Native(p.into()));
     for (e, r) in column(f, ui.p.area()) {
         match e {
+            Entry::Home => {
+                row(ui, r, g::HOME, tr("Home page"), THIS_PC, "").alt = native(THIS_PC);
+            }
+            Entry::Head(name) => ui.text(name, rect(r.x + 10.0, r.y + 3.0, r.w - 20.0, r.h - 3.0), 11.5, 600, c.dim),
             Entry::Hint => ui.center(tr("Drag folders here"), r, 12.0, 400, c.faint),
             Entry::Line => ui.p.fill(rect(r.x + 10.0, r.cy(), r.w - 20.0, 1.0), 0.0, c.line),
             Entry::Place(i) => {
                 let p = &f.places[i];
-                row(ui, r, p.glyph, &p.name, &p.path).alt = Act::Files(FilesAct::Menu(FilesMenu::Place(i)));
+                row(ui, r, p.glyph, &p.name, &p.path, "").alt = Act::Files(FilesAct::Menu(FilesMenu::Place(i)));
+            }
+            Entry::Tree(i) => {
+                let p = &f.tree[i];
+                row(ui, r, p.glyph, &p.name, &p.path, "").alt = native(&p.path);
             }
             Entry::Bin => {
-                row(ui, r, g::DELETE, tr("Recycle Bin"), BIN).alt = Act::Files(FilesAct::Native(BIN.into()));
+                row(ui, r, g::DELETE, tr("Recycle Bin"), BIN, "").alt = native(BIN);
             }
-            Entry::Drive(i) => drive(ui, r, &f.drives[i]),
+            Entry::Drive(i) => {
+                let d = &f.drives[i];
+                let (name, path) = (called(d), format!("{}:\\", d.letter));
+                let s = row(ui, r, glyph(d), &name, &path, &d.room.map(|r| bytes(r.0)).unwrap_or_default());
+                (s.alt, s.detail) = (native(&path), room(d));
+                s.tip = d.room.map(|_| format!("{name}\n{}", room(d)));
+                if let Some(v) = d.room {
+                    load(ui, rect(r.x + 38.0, r.y + 32.0, r.w - 46.0, 3.0), v);
+                }
+            }
         }
     }
     if let Some(i) = f.gap {
-        ui.p.fill(rect(8.0, 38.0 * i as f32, ui.p.area().w - 16.0, 2.0), 1.0, c.accent);
+        ui.p.fill(rect(8.0, first(f) + STEP * i as f32 - 1.5, ui.p.area().w - 16.0, 2.0), 1.0, c.accent);
     }
 }
-fn drive(ui: &mut Ui, r: Rect, d: &Drive) {
-    let c = ui.c;
-    let glyph = match d.kind {
+fn glyph(d: &Drive) -> char {
+    match d.kind {
         Kind::Fixed => g::DISK,
         Kind::Stick => g::STICK,
         Kind::Disc => g::DISC,
         Kind::Far => g::NETWORK,
-    };
-    let name = match d.label.as_str() {
+    }
+}
+fn called(d: &Drive) -> String {
+    match d.label.as_str() {
         "" if d.kind == Kind::Far => format!("{}:", d.letter),
         "" => format!("{} ({}:)", tr("Disk"), d.letter),
         l => format!("{l} ({}:)", d.letter),
-    };
-    let path = format!("{}:\\", d.letter);
-    let detail = d.room.map(|(free, _)| format!("{} {}", bytes(free), tr("free"))).unwrap_or_default();
-    let s = row(ui, r, glyph, &name, &path);
-    (s.alt, s.detail) = (Act::Files(FilesAct::Native(path)), detail.clone());
-    if let Some((free, total)) = d.room {
-        let t = rect(r.x + 38.0, r.y + 24.0, r.w - 46.0, 14.0);
-        ui.text(&detail, t, 10.5, 400, c.dim);
-        let v = 1.0 - free as f32 / total.max(1) as f32;
-        let b = rect(t.x, r.y + 42.0, t.w, 3.0);
-        ui.p.fill(b, 1.5, c.track);
-        ui.p.fill(rect(b.x, b.y, (b.w * v).max(3.0), b.h), 1.5, super::bar::load_color(&c, v));
     }
 }
-/// The sign and the name are at the top, whatever is below them.
-fn row<'u>(ui: &'u mut Ui, r: Rect, glyph: char, name: &str, path: &str) -> &'u mut Spot {
+/// How much room is left on it.
+fn room(d: &Drive) -> String {
+    d.room.map(|(free, total)| format!("{} {} {} {}", bytes(free), tr("free"), tr("of"), bytes(total))).unwrap_or_default()
+}
+/// How full it is.
+fn load(ui: &Ui, r: Rect, (free, total): (u64, u64)) {
+    let v = 1.0 - free as f32 / total.max(1) as f32;
+    ui.p.fill(r, r.h / 2.0, ui.c.track);
+    ui.p.fill(rect(r.x, r.y, (r.w * v).max(r.h), r.h), r.h / 2.0, super::bar::load_color(&ui.c, v));
+}
+/// The sign and the name are at the top, whatever is below them. `end` is on the right.
+fn row<'u>(ui: &'u mut Ui, r: Rect, glyph: char, name: &str, path: &str, end: &str) -> &'u mut Spot {
     let (c, act) = (ui.c, FilesAct::Place(path.into()));
     let on = !path.is_empty() && ui.st.files.here.eq_ignore_ascii_case(path);
     if on {
         ui.p.fill(r, 10.0, c.slab());
     }
     lit(ui, r, 10.0, &act);
-    let h = r.h.min(if r.h > 36.0 { 32.0 } else { 36.0 });
-    ui.p.icon(glyph, rect(r.x + 8.0, r.y, 22.0, h), 15.0, if on { c.text } else { c.accent });
-    ui.text(name, rect(r.x + 38.0, r.y, r.w - 44.0, h), 13.0, if on { 600 } else { 400 }, c.text);
+    ui.p.icon(glyph, rect(r.x + 8.0, r.y, 22.0, LOW), 15.0, if on { c.text } else { c.accent });
+    let w = if end.is_empty() { 0.0 } else { ui.p.measure(end, 11.0, 400).ceil() + 8.0 };
+    ui.text(name, rect(r.x + 38.0, r.y, r.w - 44.0 - w, LOW), 13.0, if on { 600 } else { 400 }, c.text);
+    ui.right(end, rect(r.right() - 8.0 - w, r.y, w, LOW), 11.0, 400, c.dim);
     ui.spot(r, name, 10.0, Act::Files(act))
 }
 
@@ -448,11 +609,15 @@ mod tests {
         assert_eq!((at(2.0), at(6.0), at(5.0 + 32.0 * 4.0 + 4.0), at(5.0 + 32.0 * 4.0 + 10.0), at(900.0)), (None, Some(0), None, Some(5), None));
         assert_eq!(menu_at(&all, 200.0, 199.0, 6.0), None);
     }
+    fn apart(a: Rect, b: Rect) -> bool {
+        a.right() <= b.x + 0.01 || b.right() <= a.x + 0.01 || a.bottom() <= b.y + 0.01 || b.bottom() <= a.y + 0.01
+    }
     /// What can be clicked around the list, and in the column.
-    fn drawn(w: f32, h: f32) -> (Vec<Spot>, Vec<Spot>) {
+    fn drawn(w: f32, h: f32, home: bool) -> (Vec<Spot>, Vec<Spot>) {
         let gfx = Gfx::new().unwrap();
         let mut st = crate::render::demo(true, None, None);
         crate::render::folders(&mut st, false);
+        st.files.home = home;
         let (mut out, mut inner) = (Out::default(), Out::default());
         gfx.offscreen(w as u32, h as u32, 1.0, |p| {
             let mut ui = Ui::new(p, &st, Ctx { apps: 0, monitor: 0, w, h });
@@ -483,16 +648,35 @@ mod tests {
             // The same again when only its whole height is known.
             assert_eq!(all, column(f, rect(0.0, 0.0, 200.0, r.bottom() + 2.0)));
         }
-        let at = |i: usize| column(f, rect(0.0, 0.0, 200.0, 100.0))[i].1;
+        let at = |i: usize| column(f, rect(0.0, 0.0, 200.0, 100.0)).into_iter().find(|e| e.0 == Entry::Place(i)).unwrap().1;
         assert_eq!((between(f, at(0).y + 1.0), between(f, at(0).cy()), between(f, at(1).y - 1.0), between(f, at(5).bottom() + 1.0)), (Some(0), None, Some(1), Some(6)));
-        assert_eq!((between(f, at(7).cy()), nearest(f, -9.0), nearest(f, at(2).cy()), nearest(f, 999.0)), (None, 0, 2, 5));
+        assert_eq!((between(f, at(0).y - 3.0), between(f, at(0).y - 40.0), between(f, at(5).bottom() + 40.0)), (Some(0), None, None));
+        assert_eq!((nearest(f, -9.0), nearest(f, at(2).cy()), nearest(f, 999.0)), (0, 2, 5));
         f.places.clear();
-        assert_eq!((between(f, 10.0), between(f, 60.0)), (Some(0), None));
+        assert_eq!((between(f, first(f) + 10.0), between(f, first(f) + 60.0), between(f, 5.0)), (Some(0), None, None));
+    }
+    #[test]
+    fn the_first_page_fits_and_leads_somewhere() {
+        let _queue = crate::render::queue().unwrap();
+        for (w, h) in [(1180.0, 740.0), (640.0, 420.0), (720.0, 500.0), (2560.0, 1400.0)] {
+            let (spots, _) = drawn(w, h, true);
+            let has = |t: fn(&FilesAct) -> bool| spots.iter().filter(|s| matches!(&s.act, Act::Files(a) if t(a))).count();
+            assert_eq!((has(|a| matches!(a, FilesAct::Do(_) | FilesAct::Look(_) | FilesAct::Up)), has(|a| *a == FilesAct::NewTab)), (0, 1));
+            assert!(has(|a| matches!(a, FilesAct::Open(_))) > 1 && has(|a| matches!(a, FilesAct::Place(p) if p == "D:\\")) == 1, "{w}");
+            for (i, s) in spots.iter().enumerate().filter(|s| matches!(&s.1.act, Act::Files(FilesAct::Place(_) | FilesAct::Open(_)))) {
+                assert!(s.r.x >= 12.0 && s.r.right() <= w - 11.9 && s.r.bottom() <= h - 11.9, "{} {:?} {w}", s.label, s.r);
+                assert!(spots[..i].iter().all(|o| apart(o.r, s.r)), "{} {w}", s.label);
+            }
+        }
+        // Everything at once in a large one.
+        let (spots, _) = drawn(1180.0, 740.0, true);
+        let n = |t: fn(&FilesAct) -> bool| spots.iter().filter(|s| matches!(&s.act, Act::Files(a) if t(a)) && !matches!(s.alt, Act::None)).count();
+        assert_eq!((n(|a| matches!(a, FilesAct::Place(_))), n(|a| matches!(a, FilesAct::Open(_)))), (6 + 4 + 3, 6));
     }
     #[test]
     fn everything_can_be_clicked_and_the_list_is_free() {
         let _queue = crate::render::queue().unwrap();
-        let (spots, inner) = drawn(1180.0, 740.0);
+        let (spots, inner) = drawn(1180.0, 740.0, false);
         let count = |t: fn(&FilesAct) -> bool| spots.iter().filter(|s| matches!(&s.act, Act::Files(a) if t(a))).count();
         for one in [
             count(|a| matches!(a, FilesAct::Back)),
@@ -515,9 +699,8 @@ mod tests {
         }
         assert_eq!(count(|a| matches!(a, FilesAct::Crumb(_))), 4);
         assert_eq!((count(|a| matches!(a, FilesAct::Tab(_))), count(|a| matches!(a, FilesAct::Shut(_))), count(|a| matches!(a, FilesAct::NewTab))), (3, 3, 1));
-        // The favourites, the drives and the bin. All of them have a menu.
-        assert_eq!(inner.iter().filter(|s| matches!(s.act, Act::Files(FilesAct::Place(_))) && !matches!(s.alt, Act::None)).count(), 6 + 4 + 1);
-        let apart = |a: Rect, b: Rect| a.right() <= b.x || b.right() <= a.x || a.bottom() <= b.y || b.bottom() <= a.y;
+        // The first page, the favourites, the drives, the rest and the bin. All of them have a menu.
+        assert_eq!(inner.iter().filter(|s| matches!(s.act, Act::Files(FilesAct::Place(_))) && !matches!(s.alt, Act::None)).count(), 1 + 6 + 4 + 3 + 1);
         for s in &spots {
             assert!(!s.label.is_empty() && apart(s.r, parts(1180.0, 740.0).list), "{}", s.label);
         }
@@ -527,7 +710,7 @@ mod tests {
             assert!(spots[..i].iter().all(|o| free(s, o)), "{}", s.label);
         }
 
-        let (small, none) = drawn(640.0, 420.0);
+        let (small, none) = drawn(640.0, 420.0, false);
         assert!(none.is_empty());
         assert!(small.iter().any(|s| matches!(s.act, Act::Files(FilesAct::Crumb(3)))));
         for (i, s) in small.iter().enumerate() {

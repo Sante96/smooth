@@ -3,27 +3,28 @@
 use crate::app::file;
 use crate::input::{field_key, NOTCH};
 use crate::stage::{self, Stage};
-use crate::state::{Act, Favourite, Field, FilesAct, FilesMenu, State, What};
+use crate::state::{Act, Favourite, Field, FilesAct, FilesMenu, Recent, State, What};
 use crate::surface::{Cx, Place, Surface};
-use crate::ui::{g, Ctx};
+use crate::ui::{g, Ctx, Ui};
 use crate::views::files::{self as view, Nothing, HEAD};
 use crate::views::topic;
 use crate::win;
 use smooth_compose::glass::fade;
 use smooth_compose::parts::Lens;
-use smooth_compose::{Backdrop, Gfx, GlassStyle, Shape};
+use smooth_compose::{Backdrop, Bitmap, Gfx, GlassStyle, Layer, Shape};
 use smooth_core::color::{rgb, Color, Palette};
 use smooth_core::config::{Config, Glass};
 use smooth_core::edit::TextBox;
-use smooth_core::files::{self as core, parts, placed, tab_width, targets, Deed, Look, Order, Prefs, Target, LIST_ROUND, TAB_GAP};
+use smooth_core::files::{self as core, parts, placed, tab_width, targets, Deed, Look, Order, Prefs, Target, GALLERY, LINUX, LIST_ROUND, NETWORK, TAB_GAP, THIS_PC};
 use smooth_core::i18n::tr;
 use smooth_core::{rect, store, Rect};
 use smooth_motion::Motion;
 use smooth_platform::folder::{can_paste, way_to, Folder, News, Step, Work};
+use smooth_platform::image::Pixels;
 use smooth_platform::onto::{self, Chosen, Drag, Onto};
 use smooth_platform::places::{Drive, Kind};
 use smooth_platform::util::{self, hwnd, id};
-use smooth_platform::{backdrop, clipboard, places, wallpaper, wins};
+use smooth_platform::{apps, backdrop, clipboard, places, wallpaper, wins};
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::process::{Child, Command};
@@ -61,12 +62,15 @@ const HINT: usize = 3;
 const FIND: usize = 4;
 /// The window has come, and may be animated again.
 const CAME: usize = 5;
-/// What Windows calls "This PC".
-const THIS_PC: &str = "::{20D04FE0-3AEA-1069-A2D8-08002B30309D}";
 
 /// What was found out on other threads.
 enum Late {
     Places(Vec<Favourite>),
+    /// Who is here, the folders used often, and the files used last.
+    Used(String, Vec<Favourite>, Vec<Recent>),
+    Tree(Vec<Favourite>),
+    /// What a file looks like.
+    Pic(String, Option<Pixels>),
     Drives(Vec<Drive>),
     /// One of them has answered at last.
     Drive(Drive),
@@ -87,8 +91,19 @@ impl Mail {
         let _ = self.tx.send(l);
         post(self.to.load(SeqCst), LATE);
     }
-    /// How much room there is may take a sleeping disk seconds.
+    /// What else is in the column, and how much room there is; that may take a sleeping disk seconds.
     fn drives(&self) {
+        let me = self.clone();
+        util::thread("tree", move || {
+            let sign = |p: &str| match p {
+                p if p.eq_ignore_ascii_case(GALLERY) => g::PHOTOS,
+                p if p.eq_ignore_ascii_case(NETWORK) => g::NETWORK,
+                p if p.eq_ignore_ascii_case(LINUX) => g::CODE,
+                p if p.starts_with(THIS_PC) => g::PHONE,
+                _ => g::CLOUD,
+            };
+            me.send(Late::Tree(places::tree().into_iter().map(|(name, path)| Favourite { key: path.clone(), name, glyph: sign(&path), path }).collect()));
+        });
         let me = self.clone();
         util::thread("drives", move || {
             let (far, near): (Vec<_>, Vec<_>) = places::drives().into_iter().partition(|d| d.kind == Kind::Far);
@@ -102,18 +117,44 @@ impl Mail {
             }
         });
     }
-    /// The names of the favourites, and where they are.
+    /// The names of the favourites, and where they are; and what was used last.
     fn places(&self) {
         let me = self.clone();
         util::thread("places", move || {
             const GLYPHS: [char; 6] = [g::DESKTOP, g::DOWNLOAD, g::FILE, g::PICTURE, g::MUSIC, g::VIDEO];
-            let all = store::load::<Prefs>(&file("files.json")).places().into_iter().filter_map(|key| {
+            let one = |key: String| {
                 let (name, path) = places::named(&key)?;
                 let glyph = core::KNOWN.iter().position(|k| *k == key).map_or(g::FOLDER, |i| GLYPHS[i]);
                 Some(Favourite { key, name, glyph, path })
-            });
-            me.send(Late::Places(all.collect()));
+            };
+            let own = store::load::<Prefs>(&file("files.json")).places;
+            let chosen = own.is_some();
+            let send = |keys: Vec<String>| me.send(Late::Places(keys.into_iter().filter_map(one).collect()));
+            own.into_iter().for_each(send);
+            let used = places::used();
+            if !chosen {
+                // Those pinned in Windows, until somebody changes them here.
+                send(if used.pinned.is_empty() { core::KNOWN.map(String::from).into() } else { used.pinned.iter().map(|p| places::key(p)).collect() });
+            }
+            let file = |(path, at): (String, i64)| {
+                let p = std::path::Path::new(&path);
+                let name = |p: &std::path::Path| p.file_name().map_or_else(|| p.to_string_lossy(), |n| n.to_string_lossy()).into_owned();
+                Recent { name: name(p), from: p.parent().map(name).unwrap_or_default(), at, path }
+            };
+            me.send(Late::Used(util::user_name(), used.often.into_iter().filter_map(one).collect(), used.files.into_iter().map(file).collect()));
         });
+    }
+    /// What these look like. Some take seconds, so that others go on meanwhile.
+    fn pictures(&self, all: Vec<String>, px: i32) {
+        for i in 0..4.min(all.len()) {
+            let (me, some) = (self.clone(), all.iter().skip(i).step_by(4).cloned().collect::<Vec<_>>());
+            util::thread("pictures", move || {
+                for p in some {
+                    let pic = apps::preview(&p, px);
+                    me.send(Late::Pic(p, pic));
+                }
+            });
+        }
     }
 }
 fn post(h: isize, m: u32) {
@@ -148,6 +189,10 @@ struct Face {
     carry: Option<Carry>,
     /// What files are being dragged over, or before which favourite they are.
     over: (Option<FilesAct>, Option<usize>),
+    /// The first page, and whether it is seen.
+    home: Layer,
+    homely: bool,
+    mail: Mail,
     /// What is above the list.
     stage: Stage,
     /// The open menu, where it is, and the line that is lit.
@@ -211,7 +256,7 @@ fn sudden(h: isize, on: bool) {
 }
 
 impl Face {
-    fn new(h: isize, mut st: State) -> Result<Face> {
+    fn new(h: isize, mut st: State, mail: Mail) -> Result<Face> {
         let gfx = Gfx::new()?;
         let (motion, b) = dress(h, &mut st);
         let scale = scale(h, &st);
@@ -226,9 +271,15 @@ impl Face {
         let surface = Surface::new(&cx, &style, (pw as f32, ph as f32), &What::Files, rect(0.0, 0.0, size.0, size.1), (0.0, 0.0))?;
         root.Children()?.InsertAtTop(&surface.glass.root)?;
         surface.glass.show()?;
+        let home = gfx.layer()?;
+        home.visual.SetOpacity(0.0)?;
+        root.Children()?.InsertAtTop(&home.visual)?;
         let stage = Stage::new(h, &gfx, st.pal.accent)?;
         Ok(Face {
             menu: None,
+            home,
+            homely: false,
+            mail,
             stage,
             gfx,
             st,
@@ -326,9 +377,10 @@ impl Face {
             s.glass.move_to(Shape { radius: if flat { 0.0 } else { to.radius }, ..to }, None)
         });
         let list = crate::surface::px(parts(w, h).list, self.scale);
+        let done = done.and_then(|_| self.page());
         let f = &self.st.files;
         // What is no real folder, the bin for one, takes no new files.
-        let empty = f.empty.then_some(match () {
+        let empty = (f.empty && !f.home).then_some(match () {
             _ if f.finding => Nothing::Search,
             _ if f.here.starts_with("::") => Nothing::Place,
             _ => Nothing::Folder,
@@ -337,6 +389,26 @@ impl Face {
             self.recover();
         }
         self.hover(true);
+    }
+    /// The first page, instead of a list.
+    fn page(&mut self) -> Result<()> {
+        let on = self.st.files.home;
+        if on {
+            let (st, (w, h)) = (&self.st, self.size);
+            self.home.paint(w, h, self.scale, |p| view::home(&mut Ui::new(p, st, Ctx { apps: 0, monitor: 0, w, h })))?;
+            // Asked for once, whatever comes of it.
+            let new: Vec<_> = st.wanted.take().into_iter().collect();
+            if !new.is_empty() {
+                st.icons.borrow_mut().extend(new.iter().map(|k| (k.clone(), None)));
+                self.mail.pictures(new, (48.0 * self.scale).round() as i32);
+            }
+        }
+        if std::mem::replace(&mut self.homely, on) != on {
+            // At once when it goes: it would shine through the list that comes.
+            let (to, time) = if on { (1.0, self.motion.content_in()) } else { (0.0, Duration::ZERO) };
+            fade(&self.home.visual, None, to, time, Duration::ZERO)?;
+        }
+        Ok(())
     }
     /// The graphics card may have been taken away or replaced.
     fn recover(&mut self) {
@@ -470,6 +542,14 @@ impl Tab {
     fn here(&self) -> String {
         self.trail.borrow().last().map(|s| s.path.clone()).unwrap_or_default()
     }
+    /// Whether it shows the first page. What is found there is a list again.
+    fn home(&self) -> bool {
+        self.here().eq_ignore_ascii_case(THIS_PC) && self.folder().is_none_or(|f| f.finding().is_none())
+    }
+}
+/// The way to the first page, with our name for it.
+fn homeward() -> Step {
+    Step { name: tr("Home page").into(), path: THIS_PC.into() }
 }
 
 struct Win {
@@ -533,7 +613,7 @@ impl Win {
         })?);
         t.folder.replace(Some(f.clone()));
         self.put(&f);
-        if !Rc::ptr_eq(t, &self.tab()) {
+        if !Rc::ptr_eq(t, &self.tab()) || to.home() {
             f.show(false);
         }
         let prefs = self.prefs.clone();
@@ -551,9 +631,9 @@ impl Win {
     /// One more tab, at the end.
     fn add(self: &Rc<Self>, to: &Target, front: bool) {
         let t = Rc::new(Tab::default());
-        if *to == Target::Folder(self.here()) {
+        if to.home() {
             // It is known already what that is called.
-            t.trail.replace(self.tab().trail.borrow().clone());
+            t.trail.replace(vec![homeward()]);
         }
         self.tabs.borrow_mut().push(t.clone());
         if self.fill(&t, to).is_err() {
@@ -583,7 +663,7 @@ impl Win {
         }
         if let Some(f) = t.folder() {
             self.put(&f);
-            f.show(true);
+            f.show(!t.home());
         }
         if let Some(f) = was.folder() {
             f.show(false);
@@ -662,7 +742,8 @@ impl Win {
     fn change(&self, how: impl FnOnce(&mut Vec<String>)) {
         let path = file("files.json");
         let mut p: Prefs = store::load(&path);
-        let mut all = p.places();
+        // The first time it starts from what is seen.
+        let mut all = p.places.take().unwrap_or_else(|| self.face.borrow().st.files.places.iter().map(|p| p.key.clone()).collect());
         how(&mut all);
         p.places = Some(all);
         let _ = store::save(&path, &p);
@@ -704,10 +785,8 @@ impl Win {
                 f.drag(x, y, true);
                 let gap = f.over.1;
                 drop(f);
-                // Those that Windows has a name for keep it.
-                let known = |p: &String| core::KNOWN.iter().find(|k| places::named(k).is_some_and(|n| n.1.eq_ignore_ascii_case(p))).map_or(p.clone(), |k| k.to_string());
                 if let Some(i) = gap {
-                    self.note(&dirs.iter().map(known).collect::<Vec<_>>(), i);
+                    self.note(&dirs.iter().map(|p| places::key(p)).collect::<Vec<_>>(), i);
                 }
             }
         }
@@ -776,7 +855,10 @@ impl Win {
             }
             let _ = store::save(&path, &p);
         }
-        if let Some(new) = trail {
+        if let Some(mut new) = trail {
+            if let Some(s) = new.iter_mut().find(|s| s.path.eq_ignore_ascii_case(THIS_PC)) {
+                *s = homeward();
+            }
             t.trail.replace(new);
         }
         let was = t.sought.replace(folder.finding().unwrap_or_default());
@@ -795,7 +877,10 @@ impl Win {
         let busy = finding && !folder.whole();
         let kept = self.prefs.borrow().looks.of(&t.here());
         let look = if finding { folder.look().unwrap_or(kept) } else { kept };
-        let mut title = None;
+        let (mut title, home) = (None, t.home());
+        if home {
+            folder.show(false);
+        }
         {
             let mut f = self.face.borrow_mut();
             // One went back to a search, or away from one; unless something else is being typed already.
@@ -803,7 +888,13 @@ impl Win {
             if other {
                 f.st.drafts.insert(Field::Find, TextBox::new(&words));
             }
+            if home && !f.st.files.home {
+                let _ = f.mark(None, false);
+                f.tip(None);
+                self.mail.places();
+            }
             let v = &mut f.st.files;
+            let other = other || std::mem::replace(&mut v.home, home) != home;
             if !moved && !other && (v.count, v.selected, v.empty, v.look, v.order, v.finding, v.busy) == (count, selected, empty, look, order, finding, busy) {
                 return;
             }
@@ -815,6 +906,9 @@ impl Win {
                 self.name(&mut f);
             }
             f.paint();
+        }
+        if !home {
+            folder.show(true);
         }
         if let Some(t) = title {
             let _ = unsafe { SetWindowTextW(hwnd(self.h), &HSTRING::from(t)) };
@@ -937,9 +1031,18 @@ impl Win {
     }
     fn focus(&self) {
         if unsafe { GetForegroundWindow() } == hwnd(self.h) {
-            if let Some(f) = self.folder() {
+            if self.tab().home() {
+                // There is no list that could have it.
+                let _ = unsafe { SetFocus(Some(hwnd(self.h))) };
+            } else if let Some(f) = self.folder() {
                 f.focus();
             }
+        }
+    }
+    /// One folder up. Above the first page there is nothing.
+    fn up(&self) {
+        if let Some(f) = self.folder().filter(|_| !self.tab().home()) {
+            f.up();
         }
     }
     /// Take in what the threads found. Whether the places were among it.
@@ -952,7 +1055,27 @@ impl Win {
             match l {
                 Late::Places(p) => {
                     had = true;
+                    if p == st.files.places {
+                        continue;
+                    }
                     st.files.places = p;
+                }
+                Late::Used(name, often, recent) => {
+                    // It also says how long ago that was.
+                    let same = !st.files.home || st.user == name && st.files.often == often && st.files.recent == recent && st.now / 60 == util::local_now() / 60;
+                    (st.user, st.now) = (name, util::local_now());
+                    (st.files.often, st.files.recent) = (often, recent);
+                    if same {
+                        continue;
+                    }
+                }
+                Late::Tree(all) if all == st.files.tree => continue,
+                Late::Tree(all) => st.files.tree = all,
+                Late::Pic(path, pic) => {
+                    st.icons.borrow_mut().insert(path, pic.map(|p| Bitmap::new(p.w, p.h, p.bgra)));
+                    if !st.files.home {
+                        continue;
+                    }
                 }
                 Late::Drives(mut all) => {
                     // What is far away has not answered yet: until then as it was.
@@ -1059,7 +1182,8 @@ impl Win {
                 return;
             }
             FilesAct::Close => return post(self.h, WM_CLOSE),
-            FilesAct::NewTab => return self.add(&Target::Folder(self.here()), true),
+            FilesAct::NewTab => return self.add(&Target::ThisPc, true),
+            FilesAct::Open(p) => return util::thread("open", move || _ = util::open(&p)),
             FilesAct::Tab(i) => return self.turn(i),
             FilesAct::Shut(i) => return self.shut(i),
             FilesAct::Forget(i) => {
@@ -1092,7 +1216,7 @@ impl Win {
             }
             FilesAct::Back => f.back(),
             FilesAct::Forward => f.forward(),
-            FilesAct::Up => f.up(),
+            FilesAct::Up => self.up(),
             FilesAct::Crumb(i) => {
                 let to = self.tab().trail.borrow().get(i).map(|s| s.path.clone());
                 if let Some(p) = to {
@@ -1131,6 +1255,7 @@ impl Win {
                 let _ = unsafe { ClientToScreen(h, &mut p) };
                 // What goes wrong is said by Windows.
                 match onto::menu(self.h, &path, p.x, p.y) {
+                    Ok(Some(Chosen::Open)) if self.face.borrow().st.files.recent.iter().any(|r| r.path == path) => return self.act(FilesAct::Open(path)),
                     Ok(Some(Chosen::Open)) => f.go_to(&path),
                     Ok(Some(Chosen::Tab)) => self.add(&Target::Folder(path), false),
                     Ok(Some(Chosen::Window)) => drop(spawn(&[Target::Folder(path)], 0, Some(self.face.borrow().st.accent))),
@@ -1225,11 +1350,11 @@ impl Win {
             WM_SYSKEYDOWN if m.lParam.0 >> 29 & 1 == 1 => match k {
                 VK_LEFT => f.back(),
                 VK_RIGHT => f.forward(),
-                VK_UP => f.up(),
+                VK_UP => self.up(),
                 VK_F4 => post(self.h, WM_CLOSE),
                 _ => return false,
             },
-            WM_KEYDOWN if k == VK_BACK => f.up(),
+            WM_KEYDOWN if k == VK_BACK => self.up(),
             WM_KEYDOWN if k == VK_N && held(VK_CONTROL) && held(VK_SHIFT) && !held(VK_MENU) => f.act(Deed::NewFolder),
             WM_KEYDOWN if held(VK_CONTROL) && !held(VK_MENU) && !held(VK_SHIFT) => match k {
                 VK_N => drop(spawn(&[Target::Folder(self.here())], 0, Some(self.face.borrow().st.accent))),
@@ -1487,6 +1612,7 @@ impl Win {
                 return Some(1);
             }
             WM_SETFOCUS if self.face.try_borrow().is_ok_and(|f| f.st.field.is_some()) => {}
+            WM_SETFOCUS if self.tab().home() => {}
             WM_SETFOCUS => self.folder()?.focus(),
             // To the list, not to another program.
             WM_KILLFOCUS if unsafe { IsChild(h, HWND(w.0 as _)) }.as_bool() => self.unwrite(),
@@ -1509,6 +1635,7 @@ impl Win {
             WM_ACTIVATE => {
                 if w.0 & 0xffff != WA_INACTIVE as usize {
                     self.mail.drives();
+                    self.mail.places();
                 }
                 return None;
             }
@@ -1722,6 +1849,10 @@ fn open_window(to: &[Target], on: usize, accent: Option<Color>) -> Result<()> {
     let mut st = State::new(cfg, util::system_look());
     st.accent = accent.unwrap_or(st.accent);
     st.files.paste = can_paste();
+    st.files.home = to[on].home();
+    if st.files.home {
+        (st.files.here, st.files.trail) = (THIS_PC.into(), vec![homeward().name]);
+    }
     let mut p: Prefs = store::load(&file("files.json"));
     let [x, y, w, h] = place(&mut p, st.cfg.general.size.factor());
     crate::app::look(&mut st);
@@ -1738,8 +1869,8 @@ fn open_window(to: &[Target], on: usize, accent: Option<Color>) -> Result<()> {
             SetWindowPos(win, None, 0, 0, 0, 0, SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE)?;
             let me = Rc::new(Win {
                 h: id(win),
-                face: RefCell::new(Face::new(id(win), st)?),
-                tabs: RefCell::new(to.iter().map(|_| Default::default()).collect()),
+                face: RefCell::new(Face::new(id(win), st, mail.clone())?),
+                tabs: RefCell::new(to.iter().map(|to| Rc::new(Tab { trail: RefCell::new(if to.home() { vec![homeward()] } else { vec![] }), ..Default::default() })).collect()),
                 on: Cell::new(on),
                 gone: Default::default(),
                 held: Default::default(),
@@ -1996,7 +2127,7 @@ mod tests {
             // A file is no favourite: also there it goes into the folder.
             to.DragOver(MK_LBUTTON, spot(b.clone(), true), &mut any()).unwrap();
             assert_eq!(seen(), (Some(b.clone()), None));
-            for a in [FilesAct::Place(view::BIN.into()), FilesAct::Crumb(w.tab().trail.borrow().len() - 1), FilesAct::Tab(1)] {
+            for a in [FilesAct::Place(core::BIN.into()), FilesAct::Crumb(w.tab().trail.borrow().len() - 1), FilesAct::Tab(1)] {
                 let mut e = any();
                 to.DragOver(MK_LBUTTON, spot(a.clone(), false), &mut e).unwrap();
                 assert!(e != DROPEFFECT_NONE && seen().0 == Some(a.clone()), "{a:?} {e:?}");
