@@ -34,13 +34,15 @@ those who use Smooth: what they will notice, in plain words.
   Copying, moving and deleting have a window of their own: how far it is, how fast, how long it will take and the file it is at, with a line of the
   speed that light runs through. It can wait and go on, several share one window, and it stays when the folders are closed. It asks there too: before
   something is deleted for ever, before the recycle bin is emptied, and when a file with the same name is there already, with both of them side by side.
-  What did not work is said at the end, with the reason, and can be tried again.
+  What did not work is said at the end, with the reason, and can be tried again. What Windows wants to know by itself, when a file gets another kind or
+  a name that is taken for instance, comes up in the same window, and so does the progress of what only Windows can do: undoing, putting things back
+  from the bin, archives and phones. *Extract all* unpacks into a folder beside the archive at once, without an assistant.
   All of it works without a mouse: Tab and F6 go from the list to the tabs, the path, the buttons and the column, the arrow keys go on from there and open
   folders in the column, Enter presses, the menu key opens the menu, and Esc goes back to the files. Screen readers can read and press everything.
   The right button opens a menu of glass: cut, copy, rename, share and delete are buttons at the top, below them is everything Windows and your
   programs offer, and what is hardly ever needed is behind *More*. The menus of the row at the top look the same.
 - The same menu can open on the desktop and in the windows of File Explorer. Switch it on under *Settings → General → Smooth menu on the right
-  button*. The names of the columns and the folders on the left of File Explorer keep the menu of Windows, and so does everything during a game.
+  button*. Deleting, pasting and unpacking from it have the same window as in our folders. The names of the columns and the folders on the left of File Explorer keep the menu of Windows, and so does everything during a game.
 
 ### Better
 

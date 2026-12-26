@@ -240,6 +240,8 @@ pub enum JobAct {
     Clash(smooth_core::carry::Answer),
     /// The same for all the others.
     All,
+    /// One of the buttons that Windows has for its question.
+    Press(usize),
 }
 /// Something that is being done with files, as it is shown.
 #[derive(Clone, Debug)]
@@ -255,6 +257,8 @@ pub struct Load {
     pub paused: bool,
     pub stopping: bool,
     pub all: bool,
+    /// How high the title and the text of a question of Windows are, and whether its buttons are too long to stand side by side.
+    pub tall: (f32, f32, bool),
 }
 
 /// What can be clicked in the window for folders.

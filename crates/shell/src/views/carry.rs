@@ -6,6 +6,8 @@ use smooth_core::color::Color;
 use smooth_core::date::{clock, minutes, span, Date};
 use smooth_core::i18n::{plural, tr};
 use smooth_core::{rect, Rect};
+use smooth_compose::painter::{Align, TextStyle};
+use smooth_platform::boxes::Say;
 use smooth_platform::carry::{Kind as Task, Question, Side, Stage};
 use smooth_platform::util::to_local;
 
@@ -18,13 +20,21 @@ const WAY: f32 = 60.0;
 const ROW: f32 = 38.0;
 const TALL: f32 = 48.0;
 const SIDES: f32 = 112.0;
+const CHOICE: f32 = 42.0;
+/// Text that Windows wrote gets this much room.
+pub const TEXT: f32 = W - 2.0 * PAD;
+pub const TITLE: f32 = TEXT - HEAD - 12.0 - 38.0;
+/// Whether these buttons are too long for one row. `measure` tells how wide a name is.
+pub fn stacked(buttons: &[String], measure: impl Fn(&str) -> f32) -> bool {
+    buttons.iter().map(|b| (measure(b) + 32.0).max(96.0) + 8.0).sum::<f32>() > TEXT + 8.0
+}
 
 fn items(n: u64) -> String {
     plural(n, "item", "items", ["element", "elementy", "elementów"], ["elemento", "elementi"])
 }
 /// Whether bytes go somewhere, so that there is a speed.
 fn flows(l: &Load) -> bool {
-    matches!(l.kind, Task::Copy | Task::Move)
+    matches!(l.kind, Task::Copy | Task::Move | Task::Theirs)
 }
 fn rows(n: usize, shown: usize, each: f32) -> f32 {
     shown as f32 * each + if n > shown { 24.0 } else { 0.0 }
@@ -35,6 +45,11 @@ fn high(l: &Load) -> f32 {
         Stage::Asking(Question::Bin(n, s) | Question::Erase(n, s)) => rows(*n, s.len(), ROW) + GAP + FOOT,
         Stage::Asking(Question::Failed(n, s)) => rows(*n, s.len(), TALL) + GAP + FOOT,
         Stage::Asking(Question::Empty(..)) => FOOT,
+        Stage::Asking(Question::Box(s)) => {
+            let (title, text, stacked) = l.tall;
+            let foot = if stacked { s.buttons.len() as f32 * CHOICE } else { FOOT };
+            return 2.0 * PAD + title.max(HEAD) + 10.0 + text + if s.check.is_some() { 46.0 } else { 0.0 } + GAP + foot;
+        }
         _ if flows(l) => 34.0 + 8.0 + WAY + 10.0 + 18.0,
         _ => 6.0 + 10.0 + 18.0,
     };
@@ -54,6 +69,7 @@ pub fn title(l: &Load) -> String {
             Question::Erase(..) => one("Delete {} for ever?"),
             Question::Empty(..) => tr("Empty the bin?").into(),
             Question::Clash(..) => tr("A file with this name is there already").into(),
+            Question::Box(s) => s.title.clone(),
             Question::Failed(n, _) => tr("This did not work for {}").replace("{}", &items(*n as u64)),
         },
         _ => match l.kind {
@@ -62,6 +78,8 @@ pub fn title(l: &Load) -> String {
             Task::Bin => one("Moving {} to the bin"),
             Task::Erase => one("Deleting {}"),
             Task::Empty => tr("Emptying the bin").into(),
+            Task::Box => String::new(),
+            Task::Theirs => l.first.clone(),
         },
     }
 }
@@ -73,11 +91,13 @@ pub fn sub(l: &Load) -> String {
             Question::Empty(0, _) => tr("There is nothing in it").into(),
             Question::Empty(n, size) => format!("{}, {}. {}", items(*n), bytes(*size), tr("There is no way back")),
             Question::Clash(new, _, _) => tr("{1} in {2}").replace("{1}", &new.name).replace("{2}", &folder(&l.now_in())),
+            Question::Box(s) => s.text.clone(),
             Question::Failed(..) => tr("What worked is done").into(),
         },
         Stage::Over => tr("Finished").into(),
         _ if l.stopping => tr("Stopping…").into(),
         _ if l.paused => tr("Paused").into(),
+        _ if l.kind == Task::Theirs => String::new(),
         _ if flows(l) => tr("From {1} to {2}").replace("{1}", &l.from).replace("{2}", &l.into),
         _ if l.from.is_empty() => String::new(),
         _ => tr("From {}").replace("{}", &l.from),
@@ -114,6 +134,9 @@ pub fn draw(ui: &mut Ui) {
 }
 fn one(ui: &mut Ui, l: &Load, mut a: Rect) {
     let c = ui.c;
+    if let Stage::Asking(Question::Box(s)) = &l.seen.stage {
+        return said(ui, l, s, a);
+    }
     let asking = matches!(l.seen.stage, Stage::Asking(_));
     let mut head = a.cut_top(HEAD);
     a.cut_top(GAP);
@@ -121,7 +144,7 @@ fn one(ui: &mut Ui, l: &Load, mut a: Rect) {
         (Stage::Asking(Question::Failed(..)), _) => (g::INFO, c.warn),
         (Stage::Asking(Question::Clash(..)), _) => (g::COPY, c.accent),
         (Stage::Over, _) => (g::CHECK, c.good),
-        (_, Task::Copy) => (g::COPY, c.accent),
+        (_, Task::Copy | Task::Theirs) => (g::COPY, c.accent),
         (_, Task::Move) => (g::FORWARD, c.accent),
         (_, Task::Bin) => (g::DELETE, c.accent),
         _ => (g::DELETE, c.bad),
@@ -139,12 +162,59 @@ fn one(ui: &mut Ui, l: &Load, mut a: Rect) {
     }
     head.cut_right(8.0);
     let under = sub(l);
-    let top = if under.is_empty() { head.center(head.w, 22.0) } else { rect(head.x, head.y, head.w, 22.0) };
-    ui.text(&title(l), top, 15.0, 600, c.text);
+    let long = title(l);
+    if under.is_empty() && ui.p.measure(&long, 15.0, 600) > head.w {
+        // Windows says all of it in one sentence.
+        let style = TextStyle { size: 14.0, weight: 600, align: Align::Left, color: c.text, wrap: true };
+        let room = if ui.p.measure(&long, 14.0, 600) > head.w { HEAD } else { 20.0 };
+        ui.p.text(&long, head.center(head.w, room), style);
+    } else {
+        let top = if under.is_empty() { head.center(head.w, 22.0) } else { rect(head.x, head.y, head.w, 22.0) };
+        ui.text(&long, top, 15.0, 600, c.text);
+    }
     ui.text(&under, rect(head.x, head.y + 21.0, head.w, 18.0), 12.5, 400, c.dim);
     match &l.seen.stage {
         Stage::Asking(q) => ask(ui, l, q, a),
         _ => way(ui, l, a),
+    }
+}
+
+/// What Windows would have asked in a box of its own.
+fn said(ui: &mut Ui, l: &Load, s: &Say, mut a: Rect) {
+    let c = ui.c;
+    let act = |a| Act::Jobs(l.id, a);
+    let (title, text, stacked) = l.tall;
+    let mut head = a.cut_top(title.max(HEAD));
+    let tile = head.cut_left(HEAD);
+    let tile = rect(tile.x, tile.y, HEAD, HEAD);
+    ui.p.fill(tile, 12.0, c.warn.alpha(0.16));
+    ui.p.icon(g::INFO, tile, 18.0, c.warn);
+    head.cut_left(12.0);
+    let close = head.cut_right(30.0);
+    ui.icon_button(rect(close.x, head.y - 2.0, 30.0, 30.0), g::CLOSE, tr("Cancel"), act(JobAct::Stop)).tip = Some(tr("Cancel").into());
+    let wrapped = |r: Rect, t: &str, size, weight, color| ui.p.text(t, r, TextStyle { size, weight, align: Align::Left, color, wrap: true });
+    wrapped(rect(head.x, tile.y + (HEAD - title).max(0.0) / 2.0, TITLE, title + 1.0), &s.title, 15.0, 600, c.text);
+    a.cut_top(10.0);
+    wrapped(rect(a.x, a.y, TEXT, text + 1.0), &s.text, 13.0, 400, c.dim);
+    a.cut_top(text);
+    if let Some((label, _)) = &s.check {
+        a.cut_top(10.0);
+        let r = a.cut_top(36.0);
+        ui.text(label, rect(r.x + 4.0, r.y, r.w - 60.0, r.h), 13.0, 400, c.text);
+        ui.toggle(r, 4.0, 10.0, l.all, label, act(JobAct::All));
+    }
+    a.cut_top(GAP);
+    if stacked {
+        for (i, b) in s.buttons.iter().enumerate() {
+            let r = a.cut_top(CHOICE);
+            ui.button(rect(r.x, r.y, r.w, CHOICE - 6.0), None, b, if i == s.usual { Kind::Primary } else { Kind::Normal }, act(JobAct::Press(i)));
+        }
+        return;
+    }
+    // The first one is at the right, like in all of our questions.
+    let mut foot = a.cut_top(FOOT);
+    for (i, b) in s.buttons.iter().enumerate() {
+        choice(ui, &mut foot, b, if i == s.usual { Kind::Primary } else { Kind::Normal }, false, act(JobAct::Press(i)));
     }
 }
 
@@ -163,7 +233,7 @@ fn way(ui: &mut Ui, l: &Load, mut a: Rect) {
             _ => String::new(),
         };
         ui.right(&left, rect(top.x, top.y + 17.0, top.w, 17.0), 12.5, 400, c.dim);
-        if l.pace.now > 0.0 && !l.paused && !over {
+        if l.pace.now > 0.0 && !l.paused && !over && l.kind != Task::Theirs {
             ui.right(&format!("{}/s", bytes(l.pace.now as u64)), rect(top.x, top.y - 1.0, top.w, 18.0), 13.0, 600, c.text);
         }
         a.cut_top(8.0);
@@ -189,7 +259,7 @@ fn way(ui: &mut Ui, l: &Load, mut a: Rect) {
     if count {
         far.push(two(s.items.0.to_string(), items(s.items.1)));
     }
-    if flows(l) && s.bytes.1 > 0 {
+    if flows(l) && s.bytes.1 > 0 && l.kind != Task::Theirs {
         far.push(two(bytes(s.bytes.0), bytes(s.bytes.1)));
     }
     let far = far.join(" · ");
@@ -250,6 +320,7 @@ fn ask(ui: &mut Ui, l: &Load, q: &Question, mut a: Rect) {
             }
             choice(ui, &mut foot, if *n > 0 { tr("Cancel") } else { tr("Close") }, Kind::Normal, false, act(JobAct::No));
         }
+        Question::Box(_) => {}
         Question::Failed(n, some) => {
             let c = ui.c;
             for (name, why) in some {
@@ -323,7 +394,7 @@ mod tests {
         let _queue = crate::render::queue().unwrap();
         let gfx = smooth_compose::Gfx::new().unwrap();
         let clash = [Stop, Clash(Answer::Skip), Clash(Answer::Both), Clash(Answer::Replace), All];
-        for (what, all) in [("clash", &clash[..]), ("erase", &[Stop, No, Yes]), ("failed", &[Stop, No, Yes]), ("empty", &[Stop, No, Yes]), ("", &[Stop, Pause, Stop, Pause])] {
+        for (what, all) in [("clash", &clash[..]), ("erase", &[Stop, No, Yes]), ("failed", &[Stop, No, Yes]), ("box", &[Stop, All, Press(0), Press(1)]), ("empty", &[Stop, No, Yes]), ("", &[Stop, Pause, Stop, Pause])] {
             let mut st = crate::render::demo(true, None, None);
             crate::render::loads(&mut st, what);
             let (w, h) = size(&st);

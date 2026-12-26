@@ -315,7 +315,8 @@ menu of Windows is back.
 
 What lies under the pointer comes from accessibility, the list from `IShellWindows` (`platform/theirs.rs`). The menu of files is made in our process, that
 of the folder by Explorer, because only there does it know how to sort. Of that one, names arrive as their first letter and pictures without what is
-transparent; `menus.rs` makes up for both. Cutting, copying, deleting and renaming are done by Explorer, so they look and end as always.
+transparent; `menus.rs` makes up for both. Cutting, copying and renaming are done by Explorer, so they look and end as always. Deleting, pasting and unpacking plain files are ours, and the process
+stays until they are done.
 
 The acrylic and the dark lists are not documented. If a function is missing, the second way is used.
 
@@ -328,9 +329,15 @@ of the graphics card in our process: some 75 MB until the window closes. Nothing
 Files are copied, moved and deleted by Windows alone (`IFileOperation` in `platform/carry.rs`), on a thread that also outlives the window for folders. We
 give it a progress window of our own, so it tells us how far it is, and look for files of the same name before it begins: what is free goes first, then what
 may be replaced, then what gets another name. A pause keeps Windows waiting inside a call, because it gives up when told that there is one. Only plain
-files go this way. Phones, archives, and what lies in the temporary folder of a program that may delete it are left to Windows, windows included.
+files go this way. Phones, archives, and what lies in the temporary folder of a program that may delete it are left to Windows.
 `shell/carry.rs` shows all of it in one window, and only when something takes longer than half a second or has to be asked. It looks at the state 16
 times a second while files move. The edge, the light and the sparks between two looks are moved by the compositor.
+
+What Windows still does by itself in our process has windows of its own. `platform/boxes.rs` hears of them as they are made, before they are seen, and
+keeps them cloaked: simple boxes (`#32770`) and the window for its progress (`OperationStatusWindow`). It reads what they say the way a screen reader
+does, our card shows it, and the answer presses their button. What it does not understand, a box with a field to write in for one, is uncloaked and
+seen as Windows made it, and so is a box that does not go away after the answer. Nothing is put into other processes, so the boxes of Explorer itself
+stay, and those of the system for administrator rights are out of reach on purpose. The process for the desktop does the same for what its menu starts.
 
 ## Notification-area icons
 

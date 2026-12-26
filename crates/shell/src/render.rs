@@ -157,7 +157,7 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             }
             What::Files
         }
-        "jobs" | "jobs-clash" | "jobs-erase" | "jobs-failed" | "jobs-empty" => {
+        "jobs" | "jobs-clash" | "jobs-erase" | "jobs-failed" | "jobs-empty" | "jobs-box" => {
             loads(st, name.strip_prefix("jobs-").unwrap_or(""));
             What::Jobs
         }
@@ -209,6 +209,7 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
 
 /// Files on their way.
 pub fn loads(st: &mut State, what: &str) {
+    use os::boxes::Say;
     use os::carry::{Kind, Question, Seen, Side, Stage};
     use smooth_core::carry::Pace;
     let side = |name: &str, folder: bool, size, time| Side { name: name.into(), path: format!(r"C:\Users\ada\Backup\{name}"), folder, size, time };
@@ -218,7 +219,7 @@ pub fn loads(st: &mut State, what: &str) {
             pace.step(0.4, i * 45_000_000 + (i % 9) * 6_000_000, i as f32 / 100.0);
         }
         let seen = Seen { stage, name: "Sunset over the lake.jpg".into(), bytes: ((part * 4.6e9) as u64, 4_600_000_000), items: ((part * 128.0) as u64, 128), part };
-        Load { id, kind, count, first: first.into(), from: "Downloads".into(), into: "Backup".into(), seen, pace, paused: false, stopping: false, all: false }
+        Load { id, kind, count, first: first.into(), from: "Downloads".into(), into: "Backup".into(), seen, pace, paused: false, stopping: false, all: false, tall: (22.0, 34.0, false) }
     };
     let some = || vec![side("Holidays", true, 0, 0), side("Budget 2026.xlsx", false, 48_000, 1_770_000_000), side("Sunset over the lake.jpg", false, 4_300_000, 1_770_000_000)];
     let ask = |kind, count, first, q| load(1, kind, count, first, Stage::Asking(q), 0.0);
@@ -226,6 +227,10 @@ pub fn loads(st: &mut State, what: &str) {
         "clash" => vec![ask(Kind::Copy, 5, "", Question::Clash(side("Sunset.jpg", false, 4_300_000, 1_776_000_000), side("Sunset.jpg", false, 3_100_000, 1_770_000_000), 4))],
         "erase" => vec![ask(Kind::Erase, 7, "", Question::Erase(7, some()))],
         "failed" => vec![ask(Kind::Move, 3, "", Question::Failed(2, vec![("Budget 2026.xlsx".into(), tr("It is open in another program").into()), ("Holidays".into(), tr("There is not enough room").into())]))],
+        "box" => {
+            let say = Say { title: "Rename".into(), text: "If you change how the name ends, the file may not be usable any more. Do you want to change it?".into(), check: Some(("Do not ask again".into(), false)), buttons: vec!["Yes".into(), "No".into()], usual: 0 };
+            vec![ask(Kind::Box, 0, "", Question::Box(say))]
+        }
         "empty" => vec![ask(Kind::Empty, 0, "", Question::Empty(214, 3_400_000_000))],
         _ => vec![load(1, Kind::Copy, 128, "", Stage::Working, 0.62), load(2, Kind::Bin, 12, "", Stage::Working, 0.3)],
     };

@@ -1,5 +1,6 @@
 //! The lists of files that belong to Explorer: the desktop, and those in its windows. Everything here goes through what Windows offers to
 //! other programs for it (`IShellWindows`); nothing of ours runs inside Explorer.
+use crate::carry::{self, Task};
 use crate::marks::{role, state, up};
 use crate::menus::Native;
 use crate::places::property;
@@ -170,6 +171,20 @@ impl Theirs {
             r
         }
     }
+    /// What it takes to delete what is selected.
+    pub fn erase(&self) -> Option<Task> {
+        let here: IShellItem = unsafe { self.list.GetFolder() }.ok()?;
+        let bin = unsafe { here.GetDisplayName(SIGDN_DESKTOPABSOLUTEPARSING) }.map(take).is_ok_and(|p| p.eq_ignore_ascii_case(smooth_core::files::BIN));
+        carry::erased(&self.selected().ok()?, false, bin)
+    }
+    /// What it takes to put here what is on the clipboard.
+    pub fn paste(&self) -> Option<Task> {
+        carry::pasted(carry::real_folder(&unsafe { self.list.GetFolder::<IShellItem>() }.ok()?)?)
+    }
+    /// The archives that are selected.
+    pub fn unpack(&self, owner: isize) -> Result<()> {
+        carry::unpack(&self.selected()?, owner)
+    }
     /// Let the user type another name.
     pub fn rename(&self) -> Result<()> {
         unsafe { self.list.DoRename() }
@@ -208,6 +223,7 @@ mod tests {
             for v in ["view", "arrange", "refresh", "new", "display", "personalize"] {
                 assert_eq!(verbs.iter().filter(|a| *a == v).count(), 1, "{v} in {verbs:?}");
             }
+            assert!(carry::real_folder(&d.list.GetFolder::<IShellItem>().unwrap()).is_some_and(|p| p.is_dir()));
             // Asked for between the two clicks of a double click.
             let t = std::time::Instant::now();
             let _ = Theirs::of(id(list)).unwrap().way();

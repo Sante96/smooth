@@ -196,6 +196,9 @@ file dell'utente.
   al posto di quella di Windows (percentuale, grafico, pausa, annulla, nome, tempo ed elementi rimanenti).
 - **Fatto il 26/12/2026**, nella stessa finestra: tutte le finestre di conferma nello stesso stile (eliminare definitivamente, svuotare il cestino,
   sostituire o ignorare i file con lo stesso nome, unire cartelle, file in uso, permessi, errori).
+- **Fatto il 26/12/2026** (`crates/platform/src/boxes.rs`): nessuna finestra di Windows nemmeno per ciò che fa da solo (avvisi sui nomi, annulla, ripristino, zip,
+  telefoni): resta invisibile e al suo posto c'è la nostra. «Estrai tutto» estrae subito accanto all'archivio. Restano di Windows: la richiesta di diritti di
+  amministratore, Proprietà, e ciò che chiede Esplora file nelle finestre sue.
 - **Chiesto il 26/12/2026:** 1) avanzamento e conferme (sopra, fatto); 2) anteprima grande più bella e animata, al posto del pannello a destra, che
   non si fa (fatta il 26/12/2026: `crates/shell/src/glance.rs`); 3) cartelle aperte da altri programmi (sotto), da fare; 4) filtri nella ricerca, da fare. Fatto il 26/12/2026: estensioni e file nascosti, peso della selezione,
   gruppi scelti, seleziona tutto e inverti, pulsanti per zip e foto, schede da duplicare, riaprire, staccare e che scivolano.

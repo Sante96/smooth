@@ -92,11 +92,17 @@ thread_local! {
 
 /// Do this. `st`: with the colours and the settings it is drawn with.
 pub fn start(t: Task, k: Look, st: State, owner: isize) {
-    let Some(job) = os::begin(t, owner) else { return };
+    if let Some(job) = os::begin(t, owner) {
+        adopt(job, k, st, owner);
+    }
+}
+/// Show what somebody else has begun.
+pub fn adopt(job: Arc<Job>, k: Look, st: State, owner: isize) {
+    let all = matches!(job.seen().stage, Stage::Asking(os::Question::Box(s)) if s.check.as_ref().is_some_and(|c| c.1));
     let now = Instant::now();
     ALL.with_borrow_mut(|a| {
         a.next += 1;
-        a.runs.push(Run { id: a.next, job, since: now, last: now, pace: Pace::default(), all: false, over: None });
+        a.runs.push(Run { id: a.next, job, since: now, last: now, pace: Pace::default(), all, over: None });
         (a.look, a.owner) = (Some((k, st)), owner);
     });
     every(FAST);
@@ -131,10 +137,18 @@ pub fn forget() {
     ALL.with_borrow_mut(|a| a.look = None);
 }
 
-fn load(r: &Run, seen: Seen) -> Load {
+fn load(r: &Run, seen: Seen, k: Option<&Look>) -> Load {
+    let tall = match (&seen.stage, k) {
+        (Stage::Asking(os::Question::Box(s)), Some(k)) => {
+            let sh = &k.gfx.shared;
+            let high = |t: &str, size, weight, w| sh.measure(t, size, weight, Some(w)).1.ceil();
+            (high(&s.title, 15.0, 600, view::TITLE), high(&s.text, 13.0, 400, view::TEXT), view::stacked(&s.buttons, |b| sh.measure(b, 13.0, 600, None).0))
+        }
+        _ => Default::default(),
+    };
     let j = &r.job;
     let (first, from, into) = (j.first.clone(), j.from.clone(), j.into.clone());
-    Load { id: r.id, kind: j.kind, count: j.count, first, from, into, seen, pace: r.pace.clone(), paused: j.paused(), stopping: j.stopping(), all: r.all }
+    Load { id: r.id, kind: j.kind, count: j.count, first, from, into, seen, pace: r.pace.clone(), paused: j.paused(), stopping: j.stopping(), all: r.all, tall }
 }
 fn tick() {
     let now = Instant::now();
@@ -142,6 +156,7 @@ fn tick() {
     let mut busy = false;
     let shown: Vec<Load> = ALL.with_borrow_mut(|a| {
         let mut shown = vec![];
+        let look = a.look.as_ref().map(|l| &l.0);
         a.runs.retain_mut(|r| {
             let mut seen = r.job.seen();
             let step = std::mem::replace(&mut r.last, now);
@@ -158,7 +173,7 @@ fn tick() {
                 busy = true;
             }
             if open || now - r.since > PATIENCE || matches!(seen.stage, Stage::Asking(_)) {
-                shown.push(load(r, seen));
+                shown.push(load(r, seen, look));
             } else {
                 busy = true;
             }
@@ -186,7 +201,7 @@ fn leave() {
         Some((h, time, true)) if !LEAVING.replace(true) => {
             // The keyboard goes back to the folders at once.
             let owner = ALL.with_borrow(|a| a.owner);
-            if unsafe { GetForegroundWindow() } == hwnd(h) {
+            if unsafe { GetForegroundWindow() == hwnd(h) && IsWindowVisible(hwnd(owner)).as_bool() } {
                 let _ = unsafe { SetForegroundWindow(hwnd(owner)) };
             }
             every(time.as_millis() as u32 + 40);
@@ -269,7 +284,16 @@ impl Face {
         let room = (ROOM * s).round() as i32;
         let (pw, ph) = ((size.0 * s).round() as i32 + 2 * room, (size.1 * s).round() as i32 + 2 * room);
         let mut o = RECT::default();
-        let _ = unsafe { GetWindowRect(hwnd(owner), &mut o) };
+        if unsafe { IsWindowVisible(hwnd(owner)) }.as_bool() {
+            let _ = unsafe { GetWindowRect(hwnd(owner), &mut o) };
+        } else {
+            // On behalf of the desktop: on the screen where the pointer is.
+            let (x, y) = util::cursor();
+            let on = util::monitor_at(x, y);
+            if let Some(m) = util::monitors().iter().find(|m| m.id == on) {
+                o = RECT { left: m.x, top: m.y, right: m.x + m.w, bottom: m.y + m.h };
+            }
+        }
         let m = util::monitor_at((o.left + o.right) / 2, (o.top + o.bottom) / 2);
         let free = places::free(m).or_else(|| util::monitors().iter().find(|a| a.id == m).map(|m| [m.x, m.y, m.w, m.h])).unwrap_or([0, 0, 1280, 720]);
         // In the middle of the folders, a little higher.
@@ -410,6 +434,9 @@ impl Face {
     fn usual(&self, yes: bool) -> Option<(u32, JobAct)> {
         use smooth_core::carry::Answer;
         let l = self.st.jobs.iter().find(|l| asking(l))?;
+        if let Stage::Asking(os::Question::Box(s)) = &l.seen.stage {
+            return Some((l.id, if yes { JobAct::Press(s.usual) } else { JobAct::Stop }));
+        }
         let clash = matches!(l.seen.stage, Stage::Asking(os::Question::Clash(..)));
         Some((l.id, match (yes, clash) {
             (true, true) => JobAct::Clash(Answer::Replace),
@@ -459,6 +486,7 @@ fn act(what: Option<(u32, JobAct)>) {
             JobAct::No => r.job.answer(Reply::No),
             JobAct::Clash(c) => r.job.answer(Reply::Clash(c, std::mem::take(&mut r.all))),
             JobAct::All => r.all = !r.all,
+            JobAct::Press(i) => r.job.answer(Reply::Press(i, r.all)),
         }
     });
     every(FAST);

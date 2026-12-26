@@ -25,7 +25,7 @@ use windows::Win32::System::DataExchange::{IsClipboardFormatAvailable, RegisterC
 use windows::Win32::System::Environment::ExpandEnvironmentStringsW;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Ole::{IOleWindow, OleFlushClipboard, OleGetClipboard};
-use windows::Win32::System::SystemServices::{SFGAO_CANDELETE, SFGAO_FILESYSTEM, SFGAO_FLAGS, SFGAO_FOLDER};
+use windows::Win32::System::SystemServices::SFGAO_FOLDER;
 use windows::Win32::System::Variant::{VARIANT, VT_UI8};
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
@@ -1149,7 +1149,7 @@ impl Folder {
             Deed::Paste => menu(SVGIO_BACKGROUND, s!("paste")),
             Deed::All => self.mark(false),
             Deed::Others => self.mark(true),
-            Deed::Unpack => menu(SVGIO_SELECTION, s!("extract")),
+            Deed::Unpack => unsafe { list.GetSelection(false).and_then(|all| carry::unpack(&all, id(GetAncestor(view.GetWindow()?, GA_ROOT)))) },
             Deed::Left => menu(SVGIO_SELECTION, s!("rotate270")),
             Deed::Right => menu(SVGIO_SELECTION, s!("rotate90")),
             Deed::Wallpaper => menu(SVGIO_SELECTION, s!("setdesktopwallpaper")),
@@ -1228,17 +1228,7 @@ impl Folder {
         carry::give(|| unsafe {
             let all = self.s.view::<IFolderView2>()?.GetSelection(false).ok()?;
             let bin = self.s.here.borrow().as_ref().is_some_and(|h| path(h).eq_ignore_ascii_case(BIN)) && !self.s.searching();
-            // Phones and what is in archives have ways of their own.
-            let want = SFGAO_FLAGS(SFGAO_FILESYSTEM.0 | SFGAO_CANDELETE.0);
-            if !bin && all.GetAttributes(SIATTRIBFLAGS_AND, want).ok()?.0 & want.0 != want.0 {
-                return None;
-            }
-            let all: Vec<_> = (0..all.GetCount().ok()?).map(|i| all.GetItemAt(i).ok()).collect::<Option<_>>()?;
-            if !bin && !all.iter().all(|i| on_disk(&name(i, SIGDN_FILESYSPATH))) {
-                return None;
-            }
-            let all: Vec<_> = all.iter().map(carry::Thing::new).collect::<Option<_>>()?;
-            (!all.is_empty()).then_some(if bin || ever { carry::Task::Erase(all) } else { carry::Task::Bin(all) })
+            carry::erased(&all, ever, bin)
         })
     }
     /// Files whose program does not allow for it (Explorer does) are pasted by Windows on the thread that asks, and until the
@@ -1351,7 +1341,7 @@ unsafe extern "system" fn paste(what: *mut c_void) -> u32 {
     0
 }
 /// What a click in a menu of Windows does.
-fn order(menu: &IContextMenu, h: HWND, verb: PCSTR) -> Result<()> {
+pub(crate) fn order(menu: &IContextMenu, h: HWND, verb: PCSTR) -> Result<()> {
     unsafe {
         let m = CreatePopupMenu()?;
         let what = CMINVOKECOMMANDINFO { cbSize: size_of::<CMINVOKECOMMANDINFO>() as u32, hwnd: h, lpVerb: verb, nShow: SW_SHOWNORMAL.0, ..Default::default() };
@@ -1995,6 +1985,61 @@ mod tests {
         until("goes up", || at(&f) == text(temp.0.parent().unwrap()));
     }
 
+    /// What Windows would ask in boxes of its own is heard instead, and answered: nobody sees one.
+    #[test]
+    #[ignore = "needs a desktop"]
+    fn boxes_of_windows_are_answered() {
+        use crate::boxes::Say;
+        use crate::carry::{Question, Reply, Stage};
+        use std::os::windows::fs::OpenOptionsExt;
+        let (tx, said) = std::sync::mpsc::channel::<Say>();
+        let yes = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let agree = yes.clone();
+        crate::boxes::watch(move |job| {
+            let Stage::Asking(Question::Box(say)) = job.seen().stage else { panic!() };
+            let i = if agree.load(std::sync::atomic::Ordering::SeqCst) { 0 } else { say.buttons.len() - 1 };
+            let _ = tx.send(say);
+            // As somebody would, a little later.
+            crate::util::thread("answer", move || {
+                std::thread::sleep(Duration::from_millis(80));
+                job.answer(Reply::Press(i, false));
+            });
+            true
+        });
+        let (host, temp) = (Host::new(), Temp::new("box"));
+        for n in ["one.txt", "two.txt", "held.txt"] {
+            std::fs::write(temp.0.join(n), "1").unwrap();
+        }
+        let _ = unsafe { ShowWindow(hwnd(host.0), SW_SHOWNOACTIVATE) };
+        let f = Folder::new(host.0, [0, 0, 800, 500], false, |_| ()).unwrap();
+        let held = std::fs::OpenOptions::new().read(true).share_mode(0).open(temp.0.join("held.txt")).unwrap();
+        let there = |n: &str| temp.0.join(n).exists();
+        for (n, to, ok) in [("one.txt", "one.jpg", false), ("one.txt", "two.txt", false), ("held.txt", "free.txt", false), ("one.txt", "one.jpg", true)] {
+            yes.store(ok, std::sync::atomic::Ordering::SeqCst);
+            f.go(&Target::Select(text(&temp.0.join(n))));
+            // A list that is just being opened gives the name up again.
+            let t = Instant::now();
+            until("selects", || f.counts().1 == 1 && focused().0 == "DirectUIHWND" && t.elapsed() > Duration::from_millis(500));
+            unsafe { f.s.view::<IFolderView2>().unwrap().DoRename() }.unwrap();
+            until("asks for a name", || focused() == ("Edit".into(), n.into()));
+            unsafe {
+                let field = GetFocus();
+                let new = HSTRING::from(to);
+                SendMessageW(field, windows::Win32::UI::Controls::EM_SETSEL, Some(WPARAM(0)), Some(LPARAM(-1)));
+                SendMessageW(field, windows::Win32::UI::Controls::EM_REPLACESEL, Some(WPARAM(1)), Some(LPARAM(new.as_ptr() as isize)));
+            }
+            press(&f, VK_RETURN);
+            let say = RefCell::new(None);
+            until("is asked", || {
+                say.borrow_mut().is_some() || said.try_recv().is_ok_and(|s| say.replace(Some(s)).is_none())
+            });
+            let say = say.take().unwrap();
+            assert!(!say.title.is_empty() && !say.text.is_empty() && say.usual < say.buttons.len(), "{say:?}");
+            until("is answered", || focused().0 != "#32770" && !ok || there(to));
+            assert_eq!((there("one.txt"), there("two.txt"), there("held.txt")), (!ok, true, true), "{to}");
+        }
+        drop(held);
+    }
     #[test]
     #[ignore = "needs a desktop"]
     fn a_new_folder_waits_for_its_name() {

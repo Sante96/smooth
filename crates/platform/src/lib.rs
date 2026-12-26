@@ -6,6 +6,7 @@ pub mod agents;
 pub mod apps;
 pub mod audio;
 pub mod backdrop;
+pub mod boxes;
 pub mod carry;
 pub mod clipboard;
 pub mod files;

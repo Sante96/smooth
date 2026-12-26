@@ -1,14 +1,19 @@
 //! Our menu on the desktop and in the windows of File Explorer, and folders on the desktop that open in our window. It is a process of its own: the parts of other programs that fill the menu
 //! of a file may do there what they want, and if it ever ends, the hook goes with it and Windows shows its own menu again.
 use crate::app::file;
+use crate::carry;
 use crate::files;
 use crate::popup;
 use crate::state::State;
 use crate::views::context;
+use crate::win;
 use smooth_compose::Gfx;
 use smooth_core::color::Color;
 use smooth_core::config::{Config, Glass};
 use smooth_core::files::Target;
+use smooth_platform::boxes;
+use smooth_platform::carry::Job;
+use smooth_platform::folder::Work;
 use smooth_platform::right::Want;
 use smooth_platform::theirs::{desktop_at, list_at, Hit, Theirs};
 use smooth_platform::util::{self, hwnd, id};
@@ -17,7 +22,7 @@ use std::cell::{Cell, RefCell};
 use std::process::{Child, Command};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use windows::core::*;
 use windows::Win32::Foundation::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -35,6 +40,9 @@ const CLICK: u32 = WM_APP + 3;
 const TWICE: u32 = WM_APP + 4;
 /// The Enter key was pressed in this list, the desktop.
 const ENTER: u32 = WM_APP + 5;
+/// Windows wants to know something: see `ASKS`.
+const ASKED: u32 = WM_APP + 6;
+static ASKS: Mutex<Vec<Arc<Job>>> = Mutex::new(vec![]);
 
 fn number(c: Color) -> u32 {
     u32::from_str_radix(&c.hex()[1..], 16).unwrap_or_default()
@@ -143,6 +151,15 @@ impl Desk {
         }
         self.open.set(false);
     }
+    /// With what something is drawn there.
+    fn brush(&self, (x, y): (i32, i32)) -> popup::Look {
+        let l = self.look.borrow();
+        let scale = util::monitors().iter().find(|m| m.id == util::monitor_at(x, y)).map_or(1.0, |m| m.scale) * l.0.cfg.general.size.factor();
+        popup::Look { gfx: self.gfx.clone(), pal: l.0.pal, motion: l.1, scale, solid: !l.0.look.transparency || l.0.cfg.look.glass == Glass::Solid }
+    }
+    fn lend(&self) -> State {
+        carry::lend(&self.look.borrow().0)
+    }
     fn show(&self, (x, y): (i32, i32)) {
         let Some(h) = list_at(x, y) else { return };
         // Windows can have it, unless the pointer has gone elsewhere since.
@@ -174,11 +191,7 @@ impl Desk {
             util::earn_foreground();
             let _ = unsafe { SetForegroundWindow(hwnd(self.h)) };
         }
-        let look = {
-            let l = self.look.borrow();
-            let scale = util::monitors().iter().find(|m| m.id == util::monitor_at(x, y)).map_or(1.0, |m| m.scale) * l.0.cfg.general.size.factor();
-            popup::Look { gfx: self.gfx.clone(), pal: l.0.pal, motion: l.1, scale, solid: !l.0.look.transparency || l.0.cfg.look.glass == Glass::Solid }
-        };
+        let look = self.brush((x, y));
         let mut more = |id: usize| if id == context::MORE { rest.clone() } else { context::plain(menu.behind(id as u32)) };
         right::ASKED.store(0, Relaxed);
         let chosen = popup::ask(&look, self.h, [x, y, x, y], first, &mut more);
@@ -196,11 +209,26 @@ impl Desk {
         wins::let_forward();
         right::BUSY.store(true, Relaxed);
         let run = || menu.run(id, (x, y));
+        // The desktop is as large as all screens.
+        let owner = if list.desktop { self.h } else { list.root };
+        // What Explorer does itself it also asks itself, in boxes of its own.
+        let ours = |t, verb| match t {
+            Some(t) => {
+                carry::start(t, look.clone(), self.lend(), owner);
+                Ok(())
+            }
+            None => list.order(verb),
+        };
         // What goes wrong is said by Windows.
         let _ = match menu.name(id).as_str() {
             "cut" => list.order(s!("cut")),
             "copy" => list.order(s!("copy")),
-            "delete" => list.order(s!("delete")),
+            "delete" => ours(list.erase(), s!("delete")),
+            "paste" if hit == Hit::Folder => match list.paste() {
+                Some(t) => ours(Some(t), s!("paste")),
+                None => run(),
+            },
+            "extract" => list.unpack(owner).or_else(|_| run()),
             "rename" => list.rename(),
             "open" if !list.desktop && list.folder().is_some() => list.enter(),
             "open" if list.desktop => match list.way().filter(|_| self.look.borrow().0.cfg.files.ours) {
@@ -224,6 +252,10 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
         (CLICK, Some(d)) => d.click(l.0 as i16 as i32, (l.0 >> 16) as i16 as i32, w.0 as u32),
         (TWICE, Some(d)) => d.twice(),
         (ENTER, Some(d)) => d.enter(Theirs::of(w.0 as isize).and_then(|l| l.way()), right::enter_back),
+        (ASKED, Some(d)) => {
+            let all = ASKS.lock().map(|mut a| std::mem::take(&mut *a)).unwrap_or_default();
+            all.into_iter().for_each(|job| carry::adopt(job, d.brush(util::cursor()), d.lend(), d.h));
+        }
         // The size of the screens is asked for every time.
         (WM_DISPLAYCHANGE, Some(d)) => drop(d.gfx.recover()),
         (WM_CLOSE, _) => {
@@ -251,6 +283,16 @@ pub fn run(args: &[String]) {
         Ok::<_, Error>(id(h))
     })();
     let Ok(h) = made else { return };
+    let work = Work::watch();
+    boxes::watch(move |job| {
+        let Ok(mut a) = ASKS.lock() else { return false };
+        a.push(job);
+        let told = unsafe { PostMessageW(Some(hwnd(h)), ASKED, WPARAM(0), LPARAM(0)) }.is_ok();
+        if !told {
+            a.pop();
+        }
+        told
+    });
     // When the bar goes, however that happens, so does this.
     util::thread("owner", move || unsafe {
         if let Ok(p) = OpenProcess(PROCESS_SYNCHRONIZE, false, owner) {
@@ -276,8 +318,17 @@ pub fn run(args: &[String]) {
             let _ = TranslateMessage(&m);
             DispatchMessageW(&m);
         }
+        while let Some(e) = win::next() {
+            if let win::Ev::Ask(h, id, what) = e {
+                carry::wanted(h, id, &what);
+            }
+        }
     }
     right::stop();
+    // Nobody is to find it any more, but files on their way arrive.
+    win::destroy(h);
+    work.wait();
+    carry::forget();
     // What is drawn has to go before the queue it is drawn with.
     popup::forget();
     DESK.take();

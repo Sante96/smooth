@@ -57,6 +57,10 @@ pub enum Kind {
     Bin,
     Erase,
     Empty,
+    /// Not files at all: Windows wants to know something.
+    Box,
+    /// Something Windows does in its own way, such as taking files out of an archive. `first` says what, and bytes are not counted.
+    Theirs,
 }
 /// One of the files a question is about.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -79,6 +83,8 @@ pub enum Question {
     Clash(Side, Side, usize),
     /// How many files, and what is wrong with the first ones.
     Failed(usize, Vec<(String, String)>),
+    /// Something else, in the words of Windows.
+    Box(crate::boxes::Say),
 }
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Reply {
@@ -86,6 +92,8 @@ pub enum Reply {
     No,
     /// For this one, or for all that are left too.
     Clash(Answer, bool),
+    /// This button, and whether the box has a tick.
+    Press(usize, bool),
 }
 #[derive(Clone, Debug, PartialEq)]
 pub enum Stage {
@@ -126,6 +134,18 @@ pub struct Job {
     told: Condvar,
 }
 impl Job {
+    pub(crate) fn new(kind: Kind, count: usize, first: String, [from, into]: [String; 2], owner: isize, stage: Stage) -> Job {
+        let seen = Seen { stage, name: first.clone(), bytes: (0, 0), items: (0, 0), part: 0.0 };
+        Job { kind, count, first, from, into, owner, seen: Mutex::new(seen), wish: AtomicU8::new(RUN), reply: Default::default(), told: Default::default() }
+    }
+    /// It is that far, and at this file.
+    pub(crate) fn goes(&self, part: f32, name: String) {
+        const ALL: u64 = 1_000_000;
+        self.set(|s| (s.stage, s.part, s.bytes, s.name) = (Stage::Working, part, ((part as f64 * ALL as f64) as u64, ALL), name));
+    }
+    pub(crate) fn over(&self) {
+        self.set(|s| s.stage = Stage::Over);
+    }
     pub fn seen(&self) -> Seen {
         self.seen.lock().unwrap().clone()
     }
@@ -153,10 +173,14 @@ impl Job {
     }
     /// Nothing if it was stopped instead.
     fn ask(&self, q: Question) -> Option<Reply> {
+        self.ask_while(q, || true)
+    }
+    /// The same, as long as somebody wants to know.
+    pub(crate) fn ask_while(&self, q: Question, wanted: impl Fn() -> bool) -> Option<Reply> {
         *self.reply.lock().unwrap() = None;
         self.set(|s| s.stage = Stage::Asking(q));
         let mut r = self.reply.lock().unwrap();
-        while r.is_none() && !self.stopping() {
+        while r.is_none() && !self.stopping() && wanted() {
             r = self.told.wait_timeout(r, Duration::from_millis(500)).unwrap().0;
         }
         let r = r.take();
@@ -201,8 +225,7 @@ pub fn begin(t: Task, owner: isize) -> Option<Arc<Job>> {
         }
         Task::Empty => (Kind::Empty, 0, String::new(), String::new(), String::new()),
     };
-    let seen = Seen { stage: Stage::Looking, name: first.clone(), bytes: (0, 0), items: (0, 0), part: 0.0 };
-    let job = Arc::new(Job { kind, count, first, from, into, owner, seen: Mutex::new(seen), wish: AtomicU8::new(RUN), reply: Default::default(), told: Default::default() });
+    let job = Arc::new(Job::new(kind, count, first, [from, into], owner, Stage::Looking));
     let what = Box::into_raw(Box::new((job.clone(), t)));
     // In the count of `folder::Work`: the process waits for it.
     let begun = unsafe { SHCreateThread(Some(work), Some(what as _), (CTF_OLEINITIALIZE | CTF_THREAD_REF) as u32, None) }.is_ok();
@@ -216,7 +239,7 @@ unsafe extern "system" fn work(what: *mut c_void) -> u32 {
     let (job, t) = *unsafe { Box::from_raw(what as *mut (Arc<Job>, Task)) };
     // A panic cannot cross Windows, and nobody would hear that it is over.
     let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| job.run(t)));
-    job.set(|s| s.stage = Stage::Over);
+    job.over();
     0
 }
 
@@ -707,10 +730,98 @@ pub(crate) fn pasted(into: PathBuf) -> Option<Task> {
     }
 }
 
+/// These go into the bin, or for ever. `bin`: they are in it already, and can only do the latter.
+pub(crate) fn erased(all: &IShellItemArray, ever: bool, bin: bool) -> Option<Task> {
+    unsafe {
+        // Phones and what is in archives have ways of their own.
+        let want = SFGAO_FLAGS(SFGAO_FILESYSTEM.0 | windows::Win32::System::SystemServices::SFGAO_CANDELETE.0);
+        if !bin && all.GetAttributes(SIATTRIBFLAGS_AND, want).ok()?.0 & want.0 != want.0 {
+            return None;
+        }
+        let all: Vec<_> = (0..all.GetCount().ok()?).map(|i| all.GetItemAt(i).ok()).collect::<Option<_>>()?;
+        let on_disk = |i: &IShellItem| i.GetDisplayName(SIGDN_FILESYSPATH).map(take).is_ok_and(|p| smooth_core::files::on_disk(&p));
+        if !bin && !all.iter().all(on_disk) {
+            return None;
+        }
+        let all: Vec<_> = all.iter().map(Thing::new).collect::<Option<_>>()?;
+        (!all.is_empty()).then_some(if bin || ever { Task::Erase(all) } else { Task::Bin(all) })
+    }
+}
+
+/// Put what is in these archives into folders of their names beside them. Windows would open an assistant for it.
+pub(crate) fn unpack(all: &IShellItemArray, owner: isize) -> Result<()> {
+    unsafe {
+        let all: Vec<_> = (0..all.GetCount()?).filter_map(|i| Thing::new(&all.GetItemAt(i).ok()?)).collect();
+        let what = Box::into_raw(Box::new((all, owner)));
+        // In the count of `folder::Work`: the process waits for it.
+        SHCreateThread(Some(unpacking), Some(what as _), (CTF_OLEINITIALIZE | CTF_THREAD_REF) as u32, None).inspect_err(|_| drop(Box::from_raw(what)))
+    }
+}
+unsafe extern "system" fn unpacking(what: *mut c_void) -> u32 {
+    let (all, owner) = *unsafe { Box::from_raw(what as *mut (Vec<Thing>, isize)) };
+    for i in all.iter().filter_map(|t| t.item().ok()) {
+        if unpack_one(&i, owner).is_err() {
+            // Whatever is the matter with it, the assistant can say.
+            let menu = unsafe { i.BindToHandler::<_, IContextMenu>(None, &BHID_SFUIObject) };
+            let _ = menu.and_then(|m| crate::folder::order(&m, hwnd(owner), s!("extract")));
+        }
+    }
+    0
+}
+fn unpack_one(archive: &IShellItem, owner: isize) -> Result<()> {
+    unsafe {
+        let all: IEnumShellItems = archive.BindToHandler(None, &BHID_EnumItems)?;
+        let p = PathBuf::from(take(archive.GetDisplayName(SIGDN_FILESYSPATH)?));
+        let name = p.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+        let into = (1..).map(|n| p.with_file_name(if n == 1 { name.clone() } else { format!("{name} ({n})") })).find(|p| !p.exists()).unwrap_or_default();
+        std::fs::create_dir(&into)?;
+        let done: Result<bool> = (|| {
+            let op: IFileOperation = CoCreateInstance(&FileOperation, None, CLSCTX_ALL)?;
+            op.SetOwnerWindow(hwnd(owner))?;
+            op.CopyItems(&all, &SHCreateItemFromParsingName::<_, _, IShellItem>(&HSTRING::from(into.as_os_str()), None)?)?;
+            op.PerformOperations()?;
+            Ok(op.GetAnyOperationsAborted().is_ok_and(|a| a.as_bool()))
+        })();
+        // Only if nothing came out: a folder with something in it stays.
+        let empty = std::fs::remove_dir(&into).is_ok();
+        // Somebody who stopped it does not want an assistant.
+        match done {
+            Ok(stopped) if stopped || !empty => Ok(()),
+            Ok(_) => Err(E_FAIL.into()),
+            Err(e) if gave_up(e.code()) => Ok(()),
+            Err(e) => Err(e),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::fs;
+    /// `tar` is a part of Windows, and makes archives of this kind too.
+    #[test]
+    #[ignore = "Windows unpacks an archive in a folder of its own"]
+    fn an_archive_is_unpacked_beside_it() {
+        let t = Temp::new("unpack");
+        t.put("in/a.txt", "a");
+        t.put("in/deep/b.txt", "b");
+        let zip = |n: &str| std::process::Command::new(r"C:\Windows\System32\tar.exe").args(["-a", "-cf", n, "-C", "in", "a.txt", "deep"]).current_dir(&t.0).status().unwrap();
+        assert!(zip("pack.zip").success());
+        std::thread::spawn({
+            let p = t.0.join("pack.zip");
+            move || {
+                unsafe { windows::Win32::System::Ole::OleInitialize(None).unwrap() };
+                let i = thing(&p).unwrap().item().unwrap();
+                unpack_one(&i, 0).unwrap();
+                unpack_one(&i, 0).unwrap();
+            }
+        })
+        .join()
+        .unwrap();
+        for d in ["pack", "pack (2)"] {
+            assert_eq!((t.read(&format!("{d}/a.txt")), t.read(&format!("{d}/deep/b.txt"))), ("a".into(), "b".into()));
+        }
+    }
     use std::os::windows::fs::OpenOptionsExt;
 
     /// A folder of our own, gone at the end however the test ends.

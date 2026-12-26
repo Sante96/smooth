@@ -95,6 +95,8 @@ enum Late {
     Film(String, Film),
     /// Where a path leads that was typed, or why nowhere.
     Way(String, std::result::Result<Target, String>),
+    /// Windows wants to know something.
+    Asks(Arc<smooth_platform::carry::Job>),
 }
 #[derive(Clone)]
 struct Mail {
@@ -1625,7 +1627,7 @@ impl Win {
     fn learn(&self, first: Option<Late>) -> bool {
         let mut had = false;
         let mut f = self.face.borrow_mut();
-        let (mut again, mut way) = (false, None);
+        let (mut again, mut way, mut asks) = (false, None, vec![]);
         for l in first.into_iter().chain(self.late.try_iter()) {
             let st = &mut f.st;
             match l {
@@ -1714,6 +1716,10 @@ impl Win {
                     way = Some((text, to));
                     continue;
                 }
+                Late::Asks(job) => {
+                    asks.push(job);
+                    continue;
+                }
                 Late::Accent(a) => {
                     st.accent = a;
                     let (motion, b) = dress(self.h, st);
@@ -1731,6 +1737,10 @@ impl Win {
         self.tick();
         if let Some((text, to)) = way {
             self.known(&text, to);
+        }
+        for job in asks {
+            let st = carry::lend(&self.face.borrow().st);
+            carry::adopt(job, self.brush(), st, self.h);
         }
         had
     }
@@ -1991,7 +2001,9 @@ impl Win {
         let deed = match verb.as_str() {
             "cut" => Deed::Cut,
             "copy" => Deed::Copy,
-            "paste" => Deed::Paste,
+            // Into the one that is selected.
+            "paste" if !files => Deed::Paste,
+            "extract" => Deed::Unpack,
             "rename" => Deed::Rename,
             "delete" => Deed::Delete,
             "newfolder" => Deed::NewFolder,
@@ -2810,6 +2822,14 @@ fn open_window(to: &[Target], on: usize, accent: Option<Color>, at: Option<[i32;
                 let Some(w) = w.upgrade() else { return };
                 let (k, st) = (w.brush(), carry::lend(&w.face.borrow().st));
                 carry::start(t, k, st, w.h);
+            });
+            let mail = me.mail.clone();
+            smooth_platform::boxes::watch(move |job| {
+                let there = IsWindow(Some(hwnd(mail.to.load(SeqCst)))).as_bool();
+                if there {
+                    mail.send(Late::Asks(job));
+                }
+                there
             });
             me.names();
             me.fill(&me.tab(), &to[on])?;
