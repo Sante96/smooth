@@ -228,6 +228,9 @@ The wheel moves a list by three rows at a time, however high they are. Here it g
 for every row and stops anywhere in between, so we lead its scroll bar there, once for every picture on the screen. A thread that waits for the screen
 gives the beat, and ends with the glide.
 
+At the top and the bottom the files fade out, as in the start menu, and not at an end that has been reached (`Eye::melt`). It is painted into the list, because
+nothing that lies above a dark list could bring back the glass behind it. When the depth of it changes, all of the list is painted.
+
 The frame that one draws around files is painted blue into the list, and Windows offers no other colour. It is always the same mixture, so
 `platform/rubber.rs` takes it out again and puts ours in; if the edge is not where it should be, the blue one stays. The bubble with what Windows knows
 about a file is ours as well: the text is fetched on a thread, since the file may be far away.

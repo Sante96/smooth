@@ -10,7 +10,8 @@ those who use Smooth: what they will notice, in plain words.
 - Folders can open in a window that looks like the rest of Smooth, with your places and disks on the left. Files, menus and copying work as in File
   Explorer, because the list is the same one. Switch it on under *Settings → General → Open folders with Smooth*; Win+E and File Explorer on the bar
   use it too. Folders that other programs open still come up in File Explorer. Every folder remembers how you look at it: Ctrl and the wheel go through
-  all views, from a list to large pictures. The wheel alone glides instead of jumping by rows.
+  all views, from a list to large pictures. The wheel alone glides instead of jumping by rows, and files fade out
+  at the edges of the list instead of being cut off.
 
 ## 0.4.1
 

@@ -45,7 +45,8 @@ fn position(track: i32, len: i32, s: &SCROLLINFO, at: i32) -> i32 {
     let room = (track - len).max(1) as i64;
     s.nMin + ((at as i64).clamp(0, room) * way(s) as i64 / room) as i32
 }
-fn way(s: &SCROLLINFO) -> i32 {
+/// How far there is to scroll.
+pub(crate) fn way(s: &SCROLLINFO) -> i32 {
     s.nMax - s.nMin + 1 - s.nPage.max(1) as i32
 }
 
