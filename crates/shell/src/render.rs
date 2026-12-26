@@ -21,6 +21,7 @@ use smooth_core::tasks::Task;
 use smooth_core::usage::{Plan, Window};
 use smooth_core::{rect, Rect};
 use smooth_platform as os;
+use smooth_platform::dialogs::How;
 use smooth_platform::image::Pixels;
 use smooth_platform::places::{Drive, Kid, Kind};
 use std::rc::Rc;
@@ -163,14 +164,19 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             What::Home
         }
         "switcher" => What::Switcher,
-        "files" | "files-solid" | "files-home" | "files-home-solid" | "files-find" | "files-pick" | "files-pick-solid" => {
+        "files" | "files-solid" | "files-home" | "files-home-solid" | "files-find" | "files-pick" | "files-pick-solid" | "files-pick-many" | "files-pick-folder" => {
             folders(st, name.ends_with("solid"));
             if name.contains("home") {
                 let v = &mut st.files;
                 (v.home, v.here, v.trail, v.tabs[0]) = (true, THIS_PC.into(), vec![tr("Home page").into()], (tr("Home page").into(), THIS_PC.into()));
             }
             if name.contains("pick") {
-                saving(st);
+                let how = match name {
+                    "files-pick-many" => How::Open,
+                    "files-pick-folder" => How::Folder,
+                    _ => How::Save,
+                };
+                asking(st, how);
             }
             if name.ends_with("find") {
                 (st.files.finding, st.files.sift) = (true, Sift { genre: Some(Genre::Picture), age: None, bulk: Some(Bulk::Large) });
@@ -320,11 +326,26 @@ pub fn loads(st: &mut State, what: &str) {
     };
 }
 
-/// The same window where another program saves a picture.
-pub fn saving(st: &mut State) {
+/// The same window where another program saves a picture, or wants some or a folder.
+pub fn asking(st: &mut State, how: How) {
     let words = |s: &str| s.to_string();
-    st.files.pick = Some(Pick { title: words("Save as"), kinds: vec!["JPEG (*.jpg;*.jpeg)", "PNG (*.png)"], kind: 0, save: words("Save"), cancel: words("Cancel"), busy: false });
-    st.drafts.insert(Field::Name, TextBox::new("Sunset over the lake.jpg"));
+    let (title, done, name) = match how {
+        How::Save => ("Save as", "Save", "Sunset over the lake.jpg"),
+        How::Open => ("Open", "Open", "\"Pier at dusk.jpg\" \"Second pier.jpg\""),
+        How::Folder => ("Select a folder", "Select folder", ""),
+    };
+    st.files.pick = Some(Pick {
+        how,
+        many: how == How::Open,
+        into: None,
+        title: words(title),
+        kinds: if how == How::Folder { vec![] } else { vec!["JPEG (*.jpg;*.jpeg)", "PNG (*.png)"] },
+        kind: 0,
+        save: words(done),
+        cancel: words("Cancel"),
+        busy: false,
+    });
+    st.drafts.insert(Field::Name, TextBox::new(name));
 }
 /// A folder that is open.
 pub fn folders(st: &mut State, solid: bool) {

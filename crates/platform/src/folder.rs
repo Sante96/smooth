@@ -7,7 +7,7 @@ use crate::slide::{paper, Morph, Shot, Slide, Still, Way};
 use crate::util::{hwnd, id, take};
 use crate::wheel::Beat;
 use smooth_core::color::{rgb, Color};
-use smooth_core::files::{extra, fits, on_disk, typed, unused, Asked, By, Deed, Extra, Group, Look, Order, Target, BIN};
+use smooth_core::files::{extra, fits, on_disk, typed, unused, Asked, By, Deed, Extra, Group, Look, Order, Target, BIN, NO_FILE};
 use smooth_core::i18n::tr;
 use std::cell::{Cell, RefCell};
 use std::ffi::c_void;
@@ -116,6 +116,8 @@ struct Shared {
     rest: Cell<Duration>,
     /// Files are only chosen here, those with such names. Windows may ask on any thread.
     sieve: RefCell<Option<Arc<Mutex<Vec<String>>>>>,
+    /// Only one thing can be selected at a time.
+    single: Cell<bool>,
     /// Of the marks in the list.
     accent: Rc<Cell<Color>>,
     /// How a folder is to look, by its path.
@@ -202,6 +204,9 @@ fn rect([x, y, w, h]: [i32; 4]) -> RECT {
 }
 
 impl Shared {
+    fn limit(&self, v: &IFolderView2) {
+        let _ = unsafe { v.SetCurrentFolderFlags(FWF_SINGLESEL.0 as u32, if self.single.get() { FWF_SINGLESEL.0 as u32 } else { 0 }) };
+    }
     /// Scroll bars and marks that look like ours.
     fn dress(self: &Rc<Self>, v: &IShellView) {
         unsafe extern "system" fn each(h: HWND, all: LPARAM) -> BOOL {
@@ -958,6 +963,7 @@ impl Folder {
                 step: Default::default(),
                 rest: Default::default(),
                 sieve: Default::default(),
+                single: Default::default(),
                 accent: Rc::new(Cell::new(rgb(0x808080))),
                 looks: RefCell::new(Rc::new(|_| Default::default())),
                 dressing: Default::default(),
@@ -1012,6 +1018,15 @@ impl Folder {
                 let _ = unsafe { IUnknown_SetSite(&self.s.eb, &site) };
             }
         }
+    }
+    /// Whether only one thing can be selected at a time.
+    pub fn single(&self, on: bool) {
+        self.s.single.set(on);
+        self.s.view::<IFolderView2>().iter().for_each(|v| self.s.limit(v));
+    }
+    /// What is selected, by its path, and whether that is a folder.
+    pub fn taken(&self) -> Vec<(String, bool)> {
+        self.all_chosen(usize::MAX).unwrap_or_default().iter().map(|i| (path(i), size(i).is_none())).collect()
     }
     /// What does not exist or does not open is replaced by the first folder above that does, and at last by "This PC".
     pub fn go(&self, t: &Target) {
@@ -1126,15 +1141,17 @@ impl Folder {
     /// be done with them.
     pub fn picked(&self) -> (Option<u64>, Option<Extra>) {
         // shortcut: of more than these nothing is said, it would hold up the window. Counting them on a thread would do for all.
-        const MOST: u32 = 5000;
-        let all = || unsafe {
-            let all = self.s.view::<IFolderView2>()?.GetSelection(false).ok()?;
-            let n = all.GetCount().ok().filter(|n| (1..=MOST).contains(n))?;
-            Some((0..n).filter_map(|i| all.GetItemAt(i).ok()).collect::<Vec<_>>())
-        };
-        let Some(all) = all() else { return (None, None) };
+        const MOST: usize = 5000;
+        let Some(all) = self.all_chosen(MOST + 1).filter(|a| (1..=MOST).contains(&a.len())) else { return (None, None) };
         let names: Vec<String> = all.iter().map(|i| name(i, SIGDN_PARENTRELATIVEPARSING)).collect();
         (all.iter().map(size).sum(), extra(names.iter().map(String::as_str)))
+    }
+    fn all_chosen(&self, most: usize) -> Option<Vec<IShellItem>> {
+        unsafe {
+            let all = self.s.view::<IFolderView2>()?.GetSelection(false).ok()?;
+            let n = all.GetCount().ok()?;
+            Some((0..n).take(most).filter_map(|i| all.GetItemAt(i).ok()).collect())
+        }
     }
     /// What the groups are made of: `None` without any, `Some(None)` for something we have no name for.
     pub fn grouped(&self) -> Option<Option<By>> {
@@ -1640,6 +1657,9 @@ impl IExplorerBrowserEvents_Impl for Events_Impl {
         if !crate::places::high_contrast() {
             s.dress(v);
         }
+        if s.single.get() {
+            v.cast::<IFolderView2>().iter().for_each(|v| s.limit(v));
+        }
         // Not every place has a view that says what happens in it.
         let _ = s.link(v);
         Ok(())
@@ -1693,7 +1713,7 @@ impl ICommDlgBrowser_Impl for Sieve_Impl {
             let mut is = (SFGAO_FOLDER | SFGAO_STREAM | SFGAO_LINK).0;
             f.GetAttributesOf(&[i], &mut is)?;
             let is = SFGAO_FLAGS(is);
-            if is.contains(SFGAO_LINK) || is.contains(SFGAO_FOLDER) && !is.contains(SFGAO_STREAM) {
+            if is.contains(SFGAO_LINK) && !all.iter().any(|p| p == NO_FILE) || is.contains(SFGAO_FOLDER) && !is.contains(SFGAO_STREAM) {
                 return Ok(true);
             }
             let (mut s, mut b) = (STRRET::default(), [0u16; 1024]);

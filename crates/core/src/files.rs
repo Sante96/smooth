@@ -357,6 +357,26 @@ pub fn unused(name: &str, end: &str, taken: impl Fn(&str) -> bool) -> String {
 pub fn address(text: &str) -> &str {
     text.split_once(": ").map_or(text, |t| t.1)
 }
+/// Files the way Windows wants several of them written.
+pub fn quoted<S: AsRef<str>>(all: &[S]) -> String {
+    match all {
+        [one] => one.as_ref().into(),
+        _ => all.iter().map(|n| format!("\"{}\"", n.as_ref())).collect::<Vec<_>>().join(" "),
+    }
+}
+/// The other way round, with where they are: what is not a whole path is in `here`. Nothing if that is no folder.
+pub fn unquoted(text: &str, here: &str) -> Option<Vec<String>> {
+    let text = text.trim();
+    let all: Vec<&str> = if text.contains('"') { text.split('"').map(str::trim).filter(|n| !n.is_empty()).collect() } else { vec![text] };
+    let whole = |n: &str| match n {
+        _ if on_disk(n) || n.contains("://") => Some(n.into()),
+        _ if on_disk(here) => Some(format!("{}\\{}", here.trim_end_matches('\\'), n.trim_start_matches('\\'))),
+        _ => None,
+    };
+    all.into_iter().map(whole).collect()
+}
+/// A pattern that no file has: where a folder is chosen, only folders are seen.
+pub const NO_FILE: &str = "\\";
 /// The names that go with a kind of file, as programs write it: `Pictures (*.png;*.jpg)`. None for all of them.
 pub fn patterns(kind: &str) -> Vec<String> {
     let all = kind.rfind('(').and_then(|i| kind[i + 1..].split(')').next()).unwrap_or_default();
@@ -477,6 +497,12 @@ mod tests {
             assert!(patterns(every).is_empty() && fits(&patterns(every), "a"), "{every}");
         }
         assert_eq!(["a.txt", "a.tar.gz", ".git", "è à.png", "none"].map(stem), [1, 5, 4, 3, 4]);
+        assert!(!fits(&[NO_FILE.into()], "a") && !fits(&[NO_FILE.into()], "a.b"));
+        assert_eq!((quoted(&["a b.png"]), quoted(&["a b.png", "c"])), ("a b.png".into(), "\"a b.png\" \"c\"".to_string()));
+        let named = |t: &str| unquoted(t, "D:\\").map(|n| n.join("|"));
+        assert_eq!(named(" a b.png ").as_deref(), Some(r"D:\a b.png"));
+        assert_eq!(named("\"a b.png\" \"C:\\x\\c\"").as_deref(), Some(r"D:\a b.png|C:\x\c"));
+        assert_eq!((unquoted("a", "This PC"), unquoted(r"C:\a", "This PC")), (None, Some(vec![r"C:\a".to_string()])));
         assert_eq!((address(r"Indirizzo: C:\a: b"), address("Download")), (r"C:\a: b", "Download"));
     }
     #[test]

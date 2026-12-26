@@ -1,4 +1,4 @@
-//! The window in which another program asks where to save something. It stays there, but out of sight: ours is seen instead, and what is
+//! The window in which another program asks for files or a folder, or where to save something. It stays there, but out of sight: ours is seen instead, and what is
 //! chosen in ours is written into it. Nothing of ours runs in the other program. A window with anything in it that is not understood, such
 //! as a field that the program has added, is seen as it is; and so is one for which nobody of ours is left.
 use crate::boxes::{self, Say};
@@ -6,7 +6,7 @@ use crate::carry::{self, Question, Reply};
 use crate::util::{hwnd, id};
 use crate::wins::{class, pid};
 use smooth_core::carry::Answer;
-use smooth_core::files::{address, on_disk, unused, KNOWN};
+use smooth_core::files::{address, on_disk, quoted, unused, KNOWN};
 use std::cell::RefCell;
 use std::path::Path;
 use std::process::Child;
@@ -16,6 +16,7 @@ use std::time::{Duration, Instant};
 use windows::core::*;
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Gdi::*;
+use windows::Win32::System::Com::*;
 use windows::Win32::System::Threading::*;
 use windows::Win32::UI::Accessibility::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
@@ -32,9 +33,23 @@ pub fn watch(begin: impl Fn(isize) -> Option<Child> + Send + Sync + 'static) {
         // It does next to nothing, and must not come late, however busy the computer is.
         let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL);
         BEGIN.set(Some(Arc::new(begin)));
+        claim();
         SetWinEventHook(EVENT_OBJECT_CREATE, EVENT_OBJECT_CREATE, None, Some(made), 0, 0, WINEVENT_OUTOFCONTEXT);
         turn();
     });
+}
+/// Two copies of Smooth can run at once, and only one is to stand in: the last to come, until it goes.
+const MINE: PCWSTR = w!("SmoothDialogs");
+fn claim() {
+    let _ = unsafe { SetPropW(GetShellWindow(), MINE, Some(HANDLE(std::process::id() as usize as _))) };
+}
+fn mine() -> bool {
+    let who = unsafe { GetPropW(GetShellWindow(), MINE) }.0 as usize as u32;
+    let free = who == 0 || crate::util::process_path(who).is_none();
+    if free {
+        claim();
+    }
+    free || who == std::process::id()
 }
 unsafe fn turn() {
     let mut m = MSG::default();
@@ -48,7 +63,7 @@ unsafe extern "system" fn made(_: HWINEVENTHOOK, _: u32, h: HWND, object: i32, c
         return;
     }
     let root = GetAncestor(h, GA_ROOT);
-    if class(root) != "#32770" || IsWindowVisible(root).as_bool() {
+    if class(root) != "#32770" || IsWindowVisible(root).as_bool() || !mine() {
         return;
     }
     let (root, Some(begin)) = (id(root), BEGIN.with_borrow(|b| b.clone())) else { return };
@@ -62,7 +77,7 @@ unsafe extern "system" fn made(_: HWINEVENTHOOK, _: u32, h: HWND, object: i32, c
         }
         // Whatever becomes of ours.
         let _back = Back(root);
-        if !saves(root) {
+        if !asks(root) {
             return;
         }
         first(false);
@@ -73,16 +88,11 @@ unsafe extern "system" fn made(_: HWINEVENTHOOK, _: u32, h: HWND, object: i32, c
         let _ = c.wait();
     });
 }
-/// Whether something is saved there, as soon as that can be told: where files are opened the field for the name is another one.
-fn saves(h: isize) -> bool {
+/// Whether it is about files at all, as soon as that can be told.
+fn asks(h: isize) -> bool {
     while there(h) {
-        for k in within(h) {
-            let up = |h: HWND| unsafe { GetParent(h) }.unwrap_or_default();
-            match class(k).as_str() {
-                "Edit" if unsafe { GetDlgCtrlID(k) } == NAME && class(up(k)) == "ComboBox" && class(up(up(k))) == SINK => return true,
-                "ComboBoxEx32" => return false,
-                _ => {}
-            }
+        if within(h).into_iter().any(|k| how(k).is_some()) {
+            return true;
         }
         if unsafe { IsWindowVisible(hwnd(h)) }.as_bool() {
             return false;
@@ -90,6 +100,20 @@ fn saves(h: isize) -> bool {
         std::thread::sleep(Duration::from_millis(4));
     }
     false
+}
+/// What is asked for, if this is the field for its name.
+fn how(k: HWND) -> Option<How> {
+    if class(k) != "Edit" {
+        return None;
+    }
+    let up = |h: HWND| unsafe { GetParent(h) }.unwrap_or_default();
+    let above = up(k);
+    match (unsafe { GetDlgCtrlID(k) }, class(above).as_str(), class(up(above)).as_str()) {
+        (1001, "ComboBox", SINK) => Some(How::Save),
+        (NAME, "ComboBox", "ComboBoxEx32") => Some(How::Open),
+        (FOLDER, "#32770", _) => Some(How::Folder),
+        _ => None,
+    }
 }
 fn within(h: isize) -> Vec<HWND> {
     unsafe extern "system" fn each(h: HWND, l: LPARAM) -> BOOL {
@@ -100,7 +124,11 @@ fn within(h: isize) -> Vec<HWND> {
     let _ = unsafe { EnumChildWindows(Some(hwnd(h)), Some(each), LPARAM(&mut all as *mut _ as isize)) };
     all
 }
-const NAME: i32 = 1001;
+/// Where files are opened: their name, their kind and the words before both. And where a folder is chosen.
+const NAME: i32 = 1148;
+const KINDS: i32 = 1136;
+const WORDS: [i32; 2] = [1089, 1090];
+const FOLDER: i32 = 1152;
 /// What Windows puts around every field in there, its own and those of the program.
 const SINK: &str = "FloatNotifySink";
 
@@ -153,6 +181,13 @@ fn press(h: isize) {
     let _ = unsafe { PostMessageW(Some(hwnd(h)), BM_CLICK, WPARAM(0), LPARAM(0)) };
 }
 
+/// What is asked for.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum How {
+    Save,
+    Open,
+    Folder,
+}
 /// What the program wants to know.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Asks {
@@ -170,6 +205,7 @@ pub struct Asks {
 #[derive(Clone, Copy, Debug)]
 pub struct Dialog {
     pub h: isize,
+    pub how: How,
     name: isize,
     kinds: isize,
     save: isize,
@@ -207,19 +243,25 @@ impl Dialog {
         None
     }
     fn read(h: isize) -> Option<(Dialog, Asks)> {
-        let (mut d, mut a) = (Dialog { h, name: 0, kinds: 0, save: 0 }, Asks { title: crate::wins::title(h), ..Default::default() });
-        for k in within(h).into_iter().filter(|k| unsafe { IsWindowVisible(*k) }.as_bool()).map(id) {
-            let (up, me) = unsafe { (GetParent(hwnd(k)).unwrap_or_default(), GetDlgCtrlID(hwnd(k))) };
-            match (class(hwnd(k)).as_str(), class(up).as_str()) {
-                ("Edit", "ComboBox") if me == NAME => d.name = k,
+        let (mut d, mut a) = (Dialog { h, how: How::Save, name: 0, kinds: 0, save: 0 }, Asks { title: crate::wins::title(h), ..Default::default() });
+        for k in within(h).into_iter().filter(|k| unsafe { IsWindowVisible(*k) }.as_bool()) {
+            if let Some(w) = how(k) {
+                (d.name, d.how) = (id(k), w);
+                continue;
+            }
+            let (up, me) = unsafe { (GetParent(k).unwrap_or_default(), GetDlgCtrlID(k)) };
+            let ours = id(up) == h;
+            match (class(k).as_str(), class(up).as_str()) {
                 // Its own two come first, that for the name with a field in it.
-                ("ComboBox", SINK) if unsafe { FindWindowExW(Some(hwnd(k)), None, w!("Edit"), None) }.is_ok() => {}
-                ("ComboBox", SINK) if d.kinds == 0 => d.kinds = k,
+                ("ComboBox", SINK) if unsafe { FindWindowExW(Some(k), None, w!("Edit"), None) }.is_ok() => {}
+                ("ComboBox", SINK) if d.kinds == 0 => d.kinds = id(k),
                 (_, SINK) => return None,
-                ("Button", _) if id(up) == h && me == IDOK.0 => (d.save, a.save) = (k, boxes::plain(&text(k))),
-                ("Button", _) if id(up) == h && me == IDCANCEL.0 => a.cancel = boxes::plain(&text(k)),
-                ("Button" | "ComboBox" | "Edit" | "Static", _) if id(up) == h => return None,
-                ("ToolbarWindow32", "Breadcrumb Parent") => a.folder = place(address(&text(k))),
+                ("ComboBox", _) if ours && me == KINDS => d.kinds = id(k),
+                ("Static", _) if ours && WORDS.contains(&me) => {}
+                ("Button", _) if ours && me == IDOK.0 => (d.save, a.save) = (id(k), boxes::plain(&text(id(k)))),
+                ("Button", _) if ours && me == IDCANCEL.0 => a.cancel = boxes::plain(&text(id(k))),
+                ("Button" | "ComboBox" | "Edit" | "Static" | "#32770", _) if ours => return None,
+                ("ToolbarWindow32", "Breadcrumb Parent") => a.folder = place(address(&text(id(k)))),
                 _ => {}
             }
         }
@@ -238,6 +280,23 @@ impl Dialog {
             a.kind = send(d.kinds, CB_GETCURSEL, 0, 0).filter(|i| *i < a.kinds.len()).unwrap_or(0);
         }
         Some((d, a))
+    }
+    /// Whether several can be chosen. Only the list knows; asking it takes a while.
+    pub fn many(&self) -> bool {
+        let list = || within(self.h).into_iter().find(|k| class(*k) == "DirectUIHWND" && unsafe { GetParent(*k) }.is_ok_and(|p| class(p) == "SHELLDLL_DefView"));
+        let ask = |u: &IUIAutomation, l: HWND| unsafe {
+            let selects = u.CreatePropertyCondition(UIA_IsSelectionPatternAvailablePropertyId, &true.into())?;
+            u.ElementFromHandle(l)?.FindFirst(TreeScope_Subtree, &selects)?.GetCurrentPatternAs::<IUIAutomationSelectionPattern>(UIA_SelectionPatternId)?.CurrentCanSelectMultiple()
+        };
+        let Ok(u) = (unsafe { CoCreateInstance::<_, IUIAutomation>(&CUIAutomation, None, CLSCTX_INPROC_SERVER) }) else { return false };
+        let begun = Instant::now();
+        while there(self.h) && begun.elapsed() < Duration::from_secs(5) {
+            if let Some(Ok(yes)) = list().map(|l| ask(&u, l)) {
+                return yes.as_bool();
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        false
     }
     /// The window of the program that it stands before.
     pub fn owner(&self) -> isize {
@@ -273,11 +332,13 @@ impl Dialog {
         });
     }
     /// Save it as this. What Windows or the program still asks goes to `tell`. That can take as long as somebody thinks about it.
-    pub fn give(&self, path: &str, tell: &boxes::Tell) -> Told {
-        if Path::new(path).is_dir() {
-            return Told::Folder(path.into());
+    pub fn give(&self, all: &[String], tell: &boxes::Tell) -> Told {
+        if let ([path], true) = (all, self.how != How::Folder) {
+            if Path::new(path).is_dir() {
+                return Told::Folder(path.into());
+            }
         }
-        let (mut path, mut asked) = (path.to_string(), false);
+        let (mut path, mut asked) = (quoted(all), false);
         BOXES.lock().unwrap().clear();
         let begin = |p: &str| {
             write(self.name, p);
@@ -292,7 +353,7 @@ impl Dialog {
             let next = BOXES.lock().unwrap().pop();
             if let Some(b) = next {
                 asked = true;
-                let ask = |s: &Say| if is_there(s, &path) { Question::Over(carry::known(path.as_ref())) } else { Question::Box(s.clone()) };
+                let ask = |s: &Say| if self.how == How::Save && is_there(s, &path) { Question::Over(carry::known(path.as_ref())) } else { Question::Box(s.clone()) };
                 match boxes::stand_in(b, tell, &ask) {
                     (false, _) => {
                         // The one of Windows, for as long as it takes.
@@ -315,6 +376,11 @@ impl Dialog {
             }
             match since.elapsed() {
                 t if asked && t > Duration::from_millis(700) => return Told::Stays,
+                // It was a shortcut to a folder, and Windows has followed it.
+                t if self.how == How::Open && t > Duration::from_millis(400) && text(self.name).is_empty() => {
+                    let path = within(self.h).into_iter().find(|k| class(*k) == "ToolbarWindow32" && unsafe { GetParent(*k) }.is_ok_and(|p| class(p) == "Breadcrumb Parent"));
+                    return path.and_then(|k| place(address(&text(id(k))))).map_or(Told::Stuck, Told::Folder);
+                }
                 // Some look at a server first.
                 t if t > Duration::from_secs(5) => return Told::Stuck,
                 _ => std::thread::sleep(Duration::from_millis(8)),

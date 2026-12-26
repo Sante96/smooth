@@ -14,6 +14,7 @@ use smooth_core::store::{OwnEvent, ScreenTime, Todo};
 use smooth_core::tasks::Task;
 use smooth_core::usage::Plan;
 use smooth_platform as os;
+use smooth_platform::dialogs::How;
 use smooth_platform::image::Pixels;
 use smooth_platform::places::{Drive, Kid};
 use std::cell::RefCell;
@@ -330,13 +331,18 @@ pub enum FilesMenu {
     /// Of a favourite, and of a tab.
     Place(usize),
     Tab(usize),
-    /// What a file is saved as.
+    /// Which files another program wants.
     Kinds,
 }
 
-/// Another program wants to know where to save something.
+/// Another program wants files or a folder, or to know where to save something.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Pick {
+    pub how: How,
+    /// Several can be chosen.
+    pub many: bool,
+    /// The folder that is selected, where that is not what is wanted: one goes into it.
+    pub into: Option<String>,
     /// All in the words of Windows and of that program.
     pub title: String,
     pub kinds: Vec<&'static str>,
@@ -345,6 +351,13 @@ pub struct Pick {
     pub cancel: String,
     /// It has the answer, and has not said yet what becomes of it.
     pub busy: bool,
+}
+
+impl Pick {
+    /// Whether the button leads into the selected folder. Not for whoever is writing a name.
+    pub fn goes(&self, st: &State) -> bool {
+        self.into.is_some() && (st.field != Some(Field::Name) || st.draft(Field::Name).trim().is_empty())
+    }
 }
 
 /// A folder in the column on the left.

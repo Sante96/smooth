@@ -9,10 +9,15 @@ those who use Smooth: what they will notice, in plain words.
 
 - Hold a file over an app on the bar and its window comes up, also from the minimised state, so that you can drop it there. An app with several windows
   shows them first; hold the file over the one you want.
-- Other programs can ask with a window of Smooth where to save something: your folders and pictures as you know them, with the name and the kind of file
-  below. If a file of that name is there already, you see which one before you replace it, or keep both. It comes with *Open folders with Smooth*, and has a
-  switch of its own below it. Windows' own window stays where a program adds something to it, and in programs that run as administrator.
+- Other programs can ask with a window of Smooth where to save something, and which files or which folder to open: your folders and pictures as you know
+  them, with the name and the kind of file below. If a file of that name is there already when you save, you see which one before you replace it, or keep
+  both. It comes with *Open folders with Smooth*, and has a switch of its own below it. Windows' own window stays where a program adds something to it, and
+  in programs that run as administrator.
 - What is new in a version is shown in Italian, too, when Smooth speaks Italian.
+
+### Fixed
+
+- A folder window could close by itself when it went on to another folder.
 
 ## 0.5.1
 

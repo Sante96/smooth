@@ -65,7 +65,7 @@ pub fn draw(ui: &mut Ui, step: u8) {
             let mut all: Vec<Row> = vec![(tr("Open folders with Smooth"), tr("Win+E and File Explorer on the bar too"), f.ours, Act::Set(Rc::new(|c| c.files.ours ^= true)))];
             if f.ours {
                 all.push((tr("Also from other programs"), tr("As long as Smooth runs"), f.all, Act::Set(Rc::new(|c| c.files.all ^= true))));
-                all.push((tr("Saving in other programs too"), tr("Smooth asks where, instead of Windows"), f.save, Act::Set(Rc::new(|c| c.files.save ^= true))));
+                all.push((tr("Also when programs ask for a file"), tr("Opening and saving with a window of Smooth"), f.dialogs, Act::Set(Rc::new(|c| c.files.dialogs ^= true))));
             }
             all.push((tr("Smooth menu on the right button"), tr("On the desktop and in File Explorer"), f.menu, Act::Set(Rc::new(|c| c.files.menu ^= true))));
             rows(ui, a, all);

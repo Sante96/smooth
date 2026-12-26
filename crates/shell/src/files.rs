@@ -22,7 +22,7 @@ use smooth_core::files::{self as core, on_disk, parts, patterns, placed, tab_wid
 use smooth_core::i18n::tr;
 use smooth_core::{rect, store, Rect};
 use smooth_motion::Motion;
-use smooth_platform::dialogs::{self, Dialog, Fate, Told};
+use smooth_platform::dialogs::{self, Dialog, Fate, How, Told};
 use smooth_platform::folder::{self, can_paste, way_to, Folder, News, Step, Work};
 use smooth_platform::glance::{self, Film, Inside};
 use smooth_platform::image::Pixels;
@@ -61,6 +61,10 @@ const HOME: PCWSTR = w!("SmoothHome");
 const NEWS: u32 = WM_APP + 1;
 /// A thread has.
 const LATE: u32 = WM_APP + 2;
+/// So many names of selected files are written where one says which to open. Hundreds would take long to draw. All the files are handed over.
+const LENT: usize = 50;
+/// The keyboard came to the window, and is for the list.
+const HAND: u32 = WM_APP + 40;
 /// Timers.
 const TICK: usize = 1;
 const LOOK: usize = 2;
@@ -103,6 +107,8 @@ enum Late {
     Fate(Fate),
     Told(Told),
     Called(String),
+    /// Several files can be chosen there.
+    Many,
 }
 #[derive(Clone)]
 struct Mail {
@@ -959,6 +965,8 @@ struct Win {
     /// The window of another program that this one stands in for, and whether nobody waits for an answer any more.
     pick: Option<Dialog>,
     told: Cell<bool>,
+    /// What the list has put into the field for the name, and which files that are.
+    lent: RefCell<(String, Vec<String>)>,
 }
 thread_local!(static WIN: RefCell<Option<Rc<Win>>> = const { RefCell::new(None) });
 fn win() -> Option<Rc<Win>> {
@@ -1005,6 +1013,7 @@ impl Win {
         })?);
         if self.pick.is_some() {
             f.choose(self.names_of_kind());
+            f.single(!self.many());
         }
         t.folder.replace(Some(f.clone()));
         self.put(&f);
@@ -1471,13 +1480,46 @@ impl Win {
             self.names();
         }
     }
+    /// What is clicked lends its name. `all`: what is selected, and whether that is a folder.
+    fn lend(&self, all: Vec<(String, bool)>, moved: bool) {
+        let mut f = self.face.borrow_mut();
+        let st = &mut f.st;
+        let Some(q) = &mut st.files.pick else { return };
+        let folders = q.how == How::Folder;
+        let into = all.first().filter(|a| a.1 && !folders && all.len() == 1).map(|a| a.0.clone());
+        let new = q.into != into;
+        q.into = into;
+        let (any, some): (bool, Vec<String>) = (!all.is_empty(), all.into_iter().filter(|a| a.1 == folders).map(|a| a.0).collect());
+        let mut lent = self.lent.borrow_mut();
+        let own = st.drafts.get(&Field::Name).is_some_and(|t| !t.text.is_empty() && t.text != lent.0);
+        let text = if some.is_empty() {
+            // Whoever goes on to a folder does not mean that file any more. A folder that is not selected either.
+            let stays = own || if folders { any } else { !any || q.how == How::Save };
+            (!stays && !lent.1.is_empty() || folders && moved).then(String::new)
+        } else {
+            let name = |p: &'_ String| p.trim_end_matches('\\').rsplit('\\').next().unwrap_or(p).to_string();
+            let names = some.iter().take(LENT).map(name).chain((some.len() > LENT).then(|| "…".into()));
+            (some != lent.1).then(|| core::quoted(&names.collect::<Vec<_>>()))
+        };
+        if let Some(t) = &text {
+            st.drafts.insert(Field::Name, TextBox::new(t));
+            *lent = (t.clone(), some);
+        }
+        if new || text.is_some() {
+            f.paint();
+        }
+    }
+    fn many(&self) -> bool {
+        self.face.borrow().st.files.pick.as_ref().is_some_and(|p| p.many)
+    }
     /// Show what there is to say about the tab that is seen. `was`: what was searched for until now.
     fn view(&self, t: &Tab, moved: bool, was: &Asked) {
         let Some(folder) = t.folder() else { return };
         let ((count, selected), empty, order) = (folder.counts(), folder.empty(), folder.order());
         let (size, extra) = if selected > 0 { folder.picked() } else { (None, None) };
-        // A file that is clicked lends its name. A folder has no size.
-        let name = folder.chosen().filter(|_| self.pick.is_some() && selected == 1 && size.is_some()).and_then(|c| c.1.rsplit('\\').next().map(String::from));
+        if self.pick.is_some() {
+            self.lend(if selected > 0 { folder.taken() } else { vec![] }, moved);
+        }
         let asked = t.sought.borrow().clone();
         let finding = folder.finding().is_some();
         let busy = finding && !folder.whole();
@@ -1509,10 +1551,6 @@ impl Win {
                 return;
             }
             (v.count, v.selected, v.size, v.extra, v.empty, v.look, v.order, v.finding, v.busy) = (count, selected, size, extra, empty, look, order, finding, busy);
-            if let Some(n) = name {
-                f.st.drafts.insert(Field::Name, TextBox::new(&n));
-            }
-            let v = &mut f.st.files;
             if moved {
                 v.trail = t.trail.borrow().iter().map(|s| s.name.clone()).collect();
                 v.here = t.here();
@@ -1527,8 +1565,8 @@ impl Win {
         if let Some(t) = title.filter(|_| self.pick.is_none()) {
             let _ = unsafe { SetWindowTextW(hwnd(self.h), &HSTRING::from(t)) };
         }
-        if moved {
-            // The list that had the keyboard is gone.
+        if moved && self.face.borrow().st.field != Some(Field::Name) {
+            // The list that had the keyboard is gone. Whoever writes a name goes on.
             self.focus();
         }
         self.tick();
@@ -1685,7 +1723,7 @@ impl Win {
         let mut had = false;
         let mut f = self.face.borrow_mut();
         let (mut again, mut way, mut asks) = (false, None, vec![]);
-        let (mut fates, mut told) = (vec![], None);
+        let (mut fates, mut told, mut many) = (vec![], None, false);
         for l in first.into_iter().chain(self.late.try_iter()) {
             let st = &mut f.st;
             match l {
@@ -1788,6 +1826,10 @@ impl Win {
                         p.busy = false;
                     }
                 }
+                Late::Many => {
+                    many = true;
+                    st.files.pick.iter_mut().for_each(|p| p.many = true);
+                }
                 Late::Called(n) => {
                     let mut t = TextBox::new(&n);
                     (t.anchor, t.caret) = (0, core::stem(&n));
@@ -1810,6 +1852,9 @@ impl Win {
         self.tick();
         if let Some((text, to)) = way {
             self.known(&text, to);
+        }
+        if many {
+            self.folder().into_iter().for_each(|f| f.single(false));
         }
         if let Some(t) = told {
             self.answered(t);
@@ -2410,7 +2455,12 @@ impl Win {
     }
     /// The names that go with the kind of file that is chosen.
     fn names_of_kind(&self) -> Vec<String> {
-        self.face.borrow().st.files.pick.as_ref().and_then(|p| p.kinds.get(p.kind)).map_or(vec![], |k| patterns(k))
+        let f = self.face.borrow();
+        let Some(p) = &f.st.files.pick else { return vec![] };
+        if p.how == How::Folder {
+            return vec![core::NO_FILE.into()];
+        }
+        p.kinds.get(p.kind).map_or(vec![], |k| patterns(k))
     }
     fn kind(&self, i: usize) {
         let Some(d) = self.pick else { return };
@@ -2425,23 +2475,30 @@ impl Win {
         util::thread("kind", move || mail.send(Late::Called(d.kind(i, &name))));
         self.write(Field::Name);
     }
-    /// Hand the name over to the program that wants it.
+    /// Hand what was chosen over to the program that wants it.
     fn take(&self) {
         let Some(d) = self.pick else { return };
         let here = self.here();
-        let path = {
-            let mut f = self.face.borrow_mut();
-            let name = f.st.draft(Field::Name).trim().trim_matches('"').to_string();
-            if name.is_empty() || f.st.files.pick.as_ref().is_none_or(|p| p.busy) {
-                return;
-            }
-            if on_disk(&name) {
-                name
-            } else if on_disk(&here) {
-                format!("{}\\{}", here.trim_end_matches('\\'), name.trim_start_matches('\\'))
-            } else {
-                return f.complain(Field::Name, tr("Choose a folder first"));
-            }
+        let (into, text) = {
+            let f = self.face.borrow();
+            let Some(q) = f.st.files.pick.as_ref().filter(|q| !q.busy) else { return };
+            (q.into.clone().filter(|_| q.goes(&f.st)), f.st.draft(Field::Name).trim().to_string())
+        };
+        if let Some(p) = into {
+            return self.folder().into_iter().for_each(|f| f.go_to(&p));
+        }
+        if d.how != How::Folder && text.contains(['*', '?']) && !text.contains("://") {
+            // No file is called that: it says which ones to show.
+            return self.folder().into_iter().for_each(|f| f.choose(patterns(&format!("({text})"))));
+        }
+        let all = match &*self.lent.borrow() {
+            (t, all) if *t == text && !all.is_empty() => Some(all.clone()),
+            _ if !text.is_empty() => core::unquoted(&text, &here),
+            _ if d.how == How::Folder => Some(vec![here]),
+            _ => return,
+        };
+        let Some(all) = all.filter(|a| d.how != How::Folder || a.iter().all(|p| on_disk(p))) else {
+            return self.face.borrow_mut().complain(Field::Name, tr("Choose a folder first"));
         };
         {
             let mut f = self.face.borrow_mut();
@@ -2455,7 +2512,7 @@ impl Win {
                 to.send(Late::Asks(job));
                 true
             };
-            mail.send(Late::Told(d.give(&path, &ask)));
+            mail.send(Late::Told(d.give(&all, &ask)));
         });
     }
     fn answered(&self, t: Told) {
@@ -2738,7 +2795,14 @@ impl Win {
             }
             WM_SETFOCUS if self.face.try_borrow().is_ok_and(|f| f.st.field.is_some() || f.focus.is_some()) => {}
             WM_SETFOCUS if self.tab().home() => {}
-            WM_SETFOCUS => self.folder()?.focus(),
+            // Not at once: Windows also says so while it destroys the list that had it, and would crash if that got it back.
+            WM_SETFOCUS => post(self.h, HAND),
+            HAND => {
+                let own = self.face.try_borrow().is_ok_and(|f| f.st.field.is_none() && f.focus.is_none());
+                if own && !self.tab().home() && unsafe { GetFocus() } == h {
+                    self.folder()?.focus();
+                }
+            }
             // To the list, not to another program.
             WM_KILLFOCUS if unsafe { IsChild(h, HWND(w.0 as _)) }.as_bool() => {
                 if let Ok(mut f) = self.face.try_borrow_mut() {
@@ -3059,7 +3123,7 @@ fn open_window(to: &[Target], on: usize, accent: Option<Color>, at: Option<[i32;
         st.drafts.insert(Field::Name, TextBox::new(&a.name));
         // They are there as long as the window, and with it the process.
         let kinds = a.kinds.into_iter().map(|k| &*k.leak()).collect();
-        st.files.pick = Some(Pick { title: a.title, kinds, kind: a.kind, save: a.save, cancel: a.cancel, busy: false });
+        st.files.pick = Some(Pick { how: d.how, many: false, into: None, title: a.title, kinds, kind: a.kind, save: a.save, cancel: a.cancel, busy: false });
         d
     });
     let title = st.files.pick.as_ref().map_or(tr("Folders").into(), |p| p.title.clone());
@@ -3106,6 +3170,7 @@ fn open_window(to: &[Target], on: usize, accent: Option<Color>, at: Option<[i32;
                 prefs: Rc::new(RefCell::new(p.clone())),
                 pick,
                 told: Default::default(),
+                lent: Default::default(),
             });
             WIN.set(Some(me.clone()));
             me.mail.to.store(me.h, SeqCst);
@@ -3150,6 +3215,14 @@ fn open_window(to: &[Target], on: usize, accent: Option<Color>, at: Option<[i32;
             if let Some(d) = &me.pick {
                 let mail = me.mail.clone();
                 d.follow(move |f| mail.send(Late::Fate(f)));
+                if d.how != How::Save {
+                    let (d, mail) = (*d, me.mail.clone());
+                    util::thread("many", move || {
+                        if d.many() {
+                            mail.send(Late::Many);
+                        }
+                    });
+                }
                 me.forward();
                 me.write(Field::Name);
             } else if !hands_off() {
@@ -3269,7 +3342,7 @@ fn explorer(t: &Target) {
     }
 }
 
-/// Ask where to save something, instead of this window of another program.
+/// Ask instead of this window of another program.
 pub fn stand_in(h: isize, accent: Color) -> Option<Child> {
     Command::new(exe()).args(["--files".into(), format!("--pick={h}"), format!("--accent={}", accent.hex())]).spawn().ok()
 }

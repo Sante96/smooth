@@ -54,7 +54,7 @@ start or under *Settings → General → Open folders with Smooth*; File Explore
 ![A folder with tabs, the menu of the right button, and two jobs under way](docs/images/folders.jpg)
 
 - Tabs that can be dragged into another order or out of the window, and a first page with your folders, your disks and the files used last.
-- Other programs ask with it where to save something, too.
+- Other programs ask with it, too, what to open and where to save something.
 - A column of places that opens into a tree. Drag folders in to keep them there.
 - <kbd>Space</kbd> shows a file in large: pictures, texts, PDF documents, films and music, one after the other with the arrow keys.
 - Search while you type, narrowed down by kind, time and size.

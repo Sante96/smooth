@@ -7,6 +7,7 @@ use smooth_core::color::{rgb, Color, Palette};
 use smooth_core::files::{first_shown, on_disk, parts, status, tab_width, Age, Bulk, By, Deed, Extra, Genre, Group, Look, Order, Parts, Sift, BIN, GALLERY, LINUX, NETWORK, TAB_GAP, THIS_PC};
 use smooth_core::i18n::tr;
 use smooth_core::{rect, Rect};
+use smooth_platform::dialogs::How;
 use smooth_platform::places::{Drive, Kid, Kind};
 
 /// How high the part is by which the window can be taken, where nothing can be clicked.
@@ -85,7 +86,7 @@ pub fn draw(ui: &mut Ui) {
     }
 
     if let Some(q) = &f.pick {
-        pick(ui, q, rect(12.0, a.h - PICK, a.w - 24.0, PICK - 12.0), if f.solid { c.card } else { light });
+        pick(ui, f, q, rect(12.0, a.h - PICK, a.w - 24.0, PICK - 12.0), if f.solid { c.card } else { light });
     }
 
     if f.home {
@@ -174,7 +175,12 @@ pub fn tabs(ui: &mut Ui) -> Vec<(u32, Rect)> {
     let mut all = vec![];
     if let Some(q) = &f.pick {
         // There is one folder, and a question.
-        ui.p.icon(g::DOWNLOAD, rect(row.x + 6.0, row.y, 24.0, row.h), 15.0, c.accent);
+        let glyph = match q.how {
+            How::Save => g::DOWNLOAD,
+            How::Open => g::FILE,
+            How::Folder => g::FOLDER,
+        };
+        ui.p.icon(glyph, rect(row.x + 6.0, row.y, 24.0, row.h), 15.0, c.accent);
         ui.text(&q.title, rect(row.x + 38.0, row.y, row.w - 38.0, row.h), 14.0, 600, c.text);
         return vec![(0, row)];
     }
@@ -212,7 +218,7 @@ pub fn tabs(ui: &mut Ui) -> Vec<(u32, Rect)> {
 }
 
 /// What the file is to be called, of what kind it is, and that is all there is to say.
-fn pick(ui: &mut Ui, q: &Pick, r: Rect, light: Color) {
+fn pick(ui: &mut Ui, f: &FilesView, q: &Pick, r: Rect, light: Color) {
     use crate::ui::Kind;
     let c = ui.c;
     ui.p.fill(r, ROUND, light);
@@ -223,11 +229,18 @@ fn pick(ui: &mut Ui, q: &Pick, r: Rect, light: Color) {
         a
     };
     let wide = |s: &str| (ui.p.measure(s, 13.0, 600).ceil() + 36.0).clamp(96.0, 180.0);
-    let (save, cancel) = (cut(&mut r, wide(&q.save)), cut(&mut r, wide(&q.cancel)));
+    let done = if q.goes(ui.st) { tr("Open") } else { &q.save };
+    // It does not jump when it says something else.
+    let (save, cancel) = (cut(&mut r, wide(&q.save).max(wide(tr("Open")))), cut(&mut r, wide(&q.cancel)));
     let w = (r.w * 0.36).min(280.0);
     let now = q.kinds.get(q.kind).map(|k| (*k, cut(&mut r, w)));
     // In the order one goes through them.
-    ui.field(r, Field::Name, tr("File name"), Some(g::RENAME), 13.5);
+    let (glyph, empty) = match q.how {
+        // Without a name it is the one that is open.
+        How::Folder => (g::FOLDER, f.trail.last().filter(|_| on_disk(&f.here)).map_or(tr("Folder"), |t| t)),
+        _ => (g::RENAME, tr("File name")),
+    };
+    ui.field(r, Field::Name, empty, Some(glyph), 13.5);
     if let Some((now, t)) = now {
         ui.p.fill(t, 14.0, c.well);
         ui.text(now, rect(t.x + 14.0, t.y, t.w - 40.0, t.h), 13.0, 400, c.text);
@@ -235,7 +248,7 @@ fn pick(ui: &mut Ui, q: &Pick, r: Rect, light: Color) {
         ui.spot(t, &format!("{}: {now}", tr("Type")), 14.0, Act::Files(FilesAct::Menu(FilesMenu::Kinds))).tip = Some(now.to_string());
     }
     ui.button(cancel, None, &q.cancel, Kind::Normal, Act::Files(FilesAct::Close));
-    ui.button(save, None, &q.save, if q.busy { Kind::Quiet } else { Kind::Primary }, Act::Files(FilesAct::Take));
+    ui.button(save, None, done, if q.busy { Kind::Quiet } else { Kind::Primary }, Act::Files(FilesAct::Take));
 }
 
 /// New things, what can be done with the selected ones, and how all of them are seen: the row that File Explorer has too.
@@ -1147,7 +1160,7 @@ mod tests {
         let _queue = crate::render::queue().unwrap();
         let mut st = crate::render::demo(true, None, None);
         crate::render::folders(&mut st, false);
-        crate::render::saving(&mut st);
+        crate::render::asking(&mut st, How::Save);
         for (w, h) in [(980.0, 640.0), (640.0, 420.0)] {
             for home in [false, true] {
                 st.files.home = home;
@@ -1162,6 +1175,12 @@ mod tests {
                 assert!(!all.iter().any(|s| matches!(s.act, Act::Files(FilesAct::Tab(_) | FilesAct::NewTab | FilesAct::Min | FilesAct::Max))));
             }
         }
+        // One goes into a folder that is selected, but whoever writes a name means a file.
+        let into = |st: &State| spots(st, 980.0, 640.0).0.iter().any(|s| s.label == tr("Open") && matches!(s.act, Act::Files(FilesAct::Take)));
+        st.files.pick.as_mut().unwrap().into = Some("D:\\a".into());
+        assert!(into(&st));
+        st.field = Some(Field::Name);
+        assert!(!into(&st));
         let kinds = lines(&st.files, FilesMenu::Kinds);
         assert_eq!(kinds.iter().flatten().filter(|l| l.0 == g::CHECK).count(), 1);
     }

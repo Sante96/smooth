@@ -355,11 +355,19 @@ mod tests {
     use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
     use windows::Win32::UI::Shell::*;
 
-    /// A program asks where to save something, in every way that ours has to deal with. On the second screen, if there is one. For the process
+    /// A program asks where to save something, for files and for a folder, in every way that ours has to deal with. On the second screen, if there is one. For the process
     /// of ours the program has to be there: `cargo build` with the same profile.
     #[test]
     #[ignore = "needs a desktop"]
     fn another_program_saves_with_our_window() {
+        with_our_window(true);
+    }
+    #[test]
+    #[ignore = "needs a desktop"]
+    fn another_program_opens_with_our_window() {
+        with_our_window(false);
+    }
+    fn with_our_window(saves: bool) {
         struct Temp(std::path::PathBuf);
         impl Drop for Temp {
             fn drop(&mut self) {
@@ -371,7 +379,7 @@ mod tests {
         for d in ["home", "a", "a\\sub"] {
             std::fs::create_dir_all(at(d)).unwrap();
         }
-        for n in ["a\\picture.png", "a\\text.txt"] {
+        for n in ["a\\picture.png", "a\\sea.png", "a\\text.txt", "a\\sub\\in.png"] {
             std::fs::write(at(n), "old").unwrap();
         }
         std::env::set_var("SMOOTH_HOME", at("home"));
@@ -380,7 +388,8 @@ mod tests {
         // Out of `target/fast/build/…/out`, or `target/fast/deps`.
         let exe = std::env::current_exe().unwrap().ancestors().map(|d| d.join("smooth.exe")).find(|p| p.is_file()).expect("smooth.exe is not built");
         dialogs::ON.store(true, Relaxed);
-        dialogs::watch(move |h| Command::new(&exe).args(["--files".into(), format!("--pick={h}")]).spawn().ok());
+        let run = exe.clone();
+        dialogs::watch(move |h| Command::new(&run).args(["--files".into(), format!("--pick={h}")]).spawn().ok());
         std::thread::sleep(Duration::from_millis(100));
 
         let m = util::monitors().pop().unwrap();
@@ -389,17 +398,33 @@ mod tests {
             std::thread::spawn(move || unsafe {
                 let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
                 let h = CreateWindowExW(WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW, w!("Static"), w!("Program"), WS_POPUP | WS_VISIBLE, m.x + 100, m.y + 60, 1300, 900, None, None, None, None).unwrap();
-                let class = if kind == "open" { FileOpenDialog } else { FileSaveDialog };
+                let class = if kind.is_empty() || kind == "own" { FileSaveDialog } else { FileOpenDialog };
                 let d: IFileDialog = CoCreateInstance(&class, None, CLSCTX_ALL).unwrap();
                 let kinds = [COMDLG_FILTERSPEC { pszName: w!("Pictures"), pszSpec: w!("*.png") }, COMDLG_FILTERSPEC { pszName: w!("Texts"), pszSpec: w!("*.txt") }];
-                d.SetFileTypes(&kinds).unwrap();
+                match kind {
+                    "folder" => d.SetOptions(FOS_PICKFOLDERS).unwrap(),
+                    "many" => d.SetOptions(FOS_ALLOWMULTISELECT | FOS_FILEMUSTEXIST).unwrap(),
+                    _ => {}
+                }
+                if kind != "folder" {
+                    d.SetFileTypes(&kinds).unwrap();
+                }
                 d.SetFolder(&SHCreateItemFromParsingName::<_, _, IShellItem>(&HSTRING::from(folder), None).unwrap()).unwrap();
-                d.SetFileName(w!("picture.png")).unwrap();
-                d.SetDefaultExtension(w!("png")).unwrap();
-                if kind == "own" {
+                if class == FileSaveDialog {
+                    d.SetFileName(w!("picture.png")).unwrap();
+                    d.SetDefaultExtension(w!("png")).unwrap();
+                }
+                if kind.starts_with("own") {
                     d.cast::<IFileDialogCustomize>().unwrap().AddCheckButton(1, w!("With everything"), true).unwrap();
                 }
-                let r = d.Show(Some(h)).and_then(|_| d.GetResult()?.GetDisplayName(SIGDN_FILESYSPATH)).map(util::take);
+                let r = d.Show(Some(h)).and_then(|_| match d.cast::<IFileOpenDialog>() {
+                    Ok(d) => {
+                        let all = d.GetResults()?;
+                        let one = |i| Ok(util::take(all.GetItemAt(i)?.GetDisplayName(SIGDN_FILESYSPATH)?));
+                        Ok((0..all.GetCount()?).map(one).collect::<Result<Vec<_>>>()?.join("|"))
+                    }
+                    Err(_) => Ok(util::take(d.GetResult()?.GetDisplayName(SIGDN_FILESYSPATH)?)),
+                });
                 let _ = DestroyWindow(h);
                 let _ = tx.send(r.ok());
             });
@@ -434,109 +459,234 @@ mod tests {
         };
         // Those that are there already are the user's.
         let (before, jobs) = (all(w!("SmoothFiles")), all(w!("SmoothJobs")));
-        let ours = || all(w!("SmoothFiles")).into_iter().find(|h| !before.contains(h));
+        let ours = || all(w!("SmoothFiles")).into_iter().find(|h| !before.contains(h) && util::process_path(wins::pid(*h)).is_some_and(|p| exe.as_os_str().eq_ignore_ascii_case(&p)));
         let asks = || all(w!("SmoothJobs")).into_iter().find(|h| !jobs.contains(h));
         let key = |h: HWND, k: VIRTUAL_KEY| drop(unsafe { PostMessageW(Some(h), WM_KEYDOWN, WPARAM(k.0 as usize), LPARAM(1)) });
         let write = |h: HWND, s: &str| s.encode_utf16().for_each(|c| drop(unsafe { PostMessageW(Some(h), WM_CHAR, WPARAM(c as usize), LPARAM(1)) }));
         let open = |kind: &'static str| {
             let rx = program(kind, at("a"));
             let t = until("theirs", &theirs);
-            if kind.is_empty() {
+            if !kind.starts_with("own") {
                 assert!(seen(t), "that of Windows was seen");
             }
             (rx, t, Instant::now())
         };
+        // On a desktop that nobody sees Windows holds a new window up for a second, and a new list too.
+        let settled = |h: HWND| {
+            for _ in 0..2 {
+                std::thread::sleep(Duration::from_millis(500));
+                while unsafe { SendMessageTimeoutW(h, WM_NULL, WPARAM(0), LPARAM(0), SMTO_NORMAL, 3000, None) }.0 == 0 {}
+            }
+            std::thread::sleep(Duration::from_millis(300));
+        };
         let ready = |t: Instant| {
             let h = until("ours", &ours);
             println!("ours after {:?}", t.elapsed());
-            std::thread::sleep(Duration::from_millis(700));
+            settled(h);
             h
         };
         let answer = |rx: std::sync::mpsc::Receiver<Option<String>>| rx.recv_timeout(Duration::from_secs(6)).expect("no answer");
         let gone = || until("ours goes", &|| ours().is_none().then_some(HWND::default()));
 
-        // Another name: how it ends stays.
-        let (rx, _, t) = open("");
-        let h = ready(t);
-        if let Ok(p) = std::env::var("SMOOTH_SHOT") {
-            shot(h, &p);
-        }
-        write(h, "new");
-        key(h, VK_RETURN);
-        assert_eq!(answer(rx), Some(at("a\\new.png")));
-        gone();
+        if saves {
+            // Another name: how it ends stays.
+            let (rx, _, t) = open("");
+            let h = ready(t);
+            if let Ok(p) = std::env::var("SMOOTH_SHOT") {
+                shot(h, &p);
+            }
+            write(h, "new");
+            key(h, VK_RETURN);
+            assert_eq!(answer(rx), Some(at("a\\new.png")));
+            gone();
 
-        // One that is there: not after all, then both.
-        let (rx, t, s) = open("");
-        let h = ready(s);
-        key(h, VK_RETURN);
-        let q = until("question", &asks);
-        assert!(all(w!("#32770")).into_iter().filter(|h| wins::pid(*h) == me).all(seen), "a box of Windows was seen");
-        std::thread::sleep(Duration::from_millis(400));
-        key(q, VK_ESCAPE);
-        until("question goes", &|| asks().is_none().then_some(q));
-        std::thread::sleep(Duration::from_millis(1200));
-        assert!(ours() == Some(h) && theirs() == Some(t) && seen(t));
-        key(h, VK_RETURN);
-        let q = until("question", &asks);
-        std::thread::sleep(Duration::from_millis(400));
-        key(q, VK_RETURN);
-        assert_eq!(answer(rx), Some(at("a\\picture (2).png")));
-        gone();
+            // One that is there: not after all, then both.
+            let (rx, t, s) = open("");
+            let h = ready(s);
+            key(h, VK_RETURN);
+            let q = until("question", &asks);
+            assert!(all(w!("#32770")).into_iter().filter(|h| wins::pid(*h) == me).all(seen), "a box of Windows was seen");
+            std::thread::sleep(Duration::from_millis(400));
+            key(q, VK_ESCAPE);
+            until("question goes", &|| asks().is_none().then_some(q));
+            settled(h);
+            assert_eq!((ours(), theirs(), seen(t)), (Some(h), Some(t), true));
+            key(h, VK_RETURN);
+            let q = until("question", &asks);
+            std::thread::sleep(Duration::from_millis(400));
+            key(q, VK_RETURN);
+            assert_eq!(answer(rx), Some(at("a\\picture (2).png")));
+            gone();
 
-        // Into a folder that is written, and replace nothing there.
-        let (rx, _, s) = open("");
-        let h = ready(s);
-        (0..20).for_each(|_| key(h, VK_DELETE));
-        write(h, "sub");
-        (0..20).for_each(|_| key(h, VK_DELETE));
-        key(h, VK_RETURN);
-        std::thread::sleep(Duration::from_millis(1200));
-        write(h, "deep");
-        key(h, VK_RETURN);
-        assert_eq!(answer(rx), Some(at("a\\sub\\deep.png")));
-        gone();
+            // Into a folder that is written, and replace nothing there.
+            let (rx, _, s) = open("");
+            let h = ready(s);
+            (0..20).for_each(|_| key(h, VK_DELETE));
+            write(h, "sub");
+            (0..20).for_each(|_| key(h, VK_DELETE));
+            key(h, VK_RETURN);
+            settled(h);
+            write(h, "deep");
+            key(h, VK_RETURN);
+            assert_eq!(answer(rx), Some(at("a\\sub\\deep.png")));
+            gone();
 
-        // Another kind of file, all with the keys: on to the kind, its menu, the second line.
-        let (rx, _, s) = open("");
-        let h = ready(s);
-        key(h, VK_TAB);
-        key(h, VK_RETURN);
-        std::thread::sleep(Duration::from_millis(600));
-        for k in [VK_DOWN, VK_DOWN, VK_RETURN] {
-            key(h, k);
-            std::thread::sleep(Duration::from_millis(150));
-        }
-        std::thread::sleep(Duration::from_millis(500));
-        if let Ok(p) = std::env::var("SMOOTH_SHOT") {
-            shot(h, &p);
-        }
-        // To the last button.
-        (0..2).for_each(|_| key(h, VK_TAB));
-        key(h, VK_RETURN);
-        assert_eq!(answer(rx), Some(at("a\\picture.txt")));
-        gone();
+            // Another kind of file, all with the keys: on to the kind, its menu, the second line.
+            let (rx, _, s) = open("");
+            let h = ready(s);
+            key(h, VK_TAB);
+            key(h, VK_RETURN);
+            std::thread::sleep(Duration::from_millis(600));
+            for k in [VK_DOWN, VK_DOWN, VK_RETURN] {
+                key(h, k);
+                std::thread::sleep(Duration::from_millis(150));
+            }
+            std::thread::sleep(Duration::from_millis(500));
+            if let Ok(p) = std::env::var("SMOOTH_SHOT") {
+                shot(h, &p);
+            }
+            // To the last button.
+            (0..2).for_each(|_| key(h, VK_TAB));
+            key(h, VK_RETURN);
+            assert_eq!(answer(rx), Some(at("a\\picture.txt")));
+            gone();
 
-        // Not at all, by us and by the program.
-        let (rx, _, s) = open("");
-        key(ready(s), VK_ESCAPE);
-        assert_eq!(answer(rx), None);
-        gone();
-        let (rx, t, s) = open("");
-        ready(s);
-        let _ = unsafe { PostMessageW(Some(t), WM_COMMAND, WPARAM(2), LPARAM(0)) };
-        assert_eq!(answer(rx), None);
-        gone();
-
-        // With something of its own it is that of Windows, and so it is where files are opened.
-        for kind in ["own", "open"] {
-            let (rx, t, s) = open(kind);
-            until("that of Windows is seen", &|| (!seen(t)).then_some(t));
-            println!("theirs after {:?}", s.elapsed());
-            std::thread::sleep(Duration::from_millis(900));
-            assert!(ours().is_none() && !seen(t));
+            // Not at all, by us and by the program.
+            let (rx, _, s) = open("");
+            key(ready(s), VK_ESCAPE);
+            assert_eq!(answer(rx), None);
+            gone();
+            let (rx, t, s) = open("");
+            ready(s);
             let _ = unsafe { PostMessageW(Some(t), WM_COMMAND, WPARAM(2), LPARAM(0)) };
             assert_eq!(answer(rx), None);
+            gone();
+        } else {
+            // Files to open. What is clicked in the list lends its name: one, or several where that is wanted.
+            for kind in ["one", "many"] {
+                let (rx, _, s) = open(kind);
+                let h = ready(s);
+                // As with the menu above: all that end with `.png`, and no others.
+                assert_eq!(click(h, &["sub", "picture.png"]), ["sub", "picture.png", "sea.png"], "{kind}");
+                std::thread::sleep(Duration::from_millis(300));
+                assert_eq!(click(h, &["picture.png", "sea.png"]).len(), 3);
+                std::thread::sleep(Duration::from_millis(400));
+                if let Ok(p) = std::env::var("SMOOTH_SHOT") {
+                    shot(h, &p);
+                }
+                press(h);
+                let all = if kind == "one" { at("a\\sea.png") } else { format!("{}|{}", at("a\\picture.png"), at("a\\sea.png")) };
+                // The one that was clicked last comes first.
+                let sorted = |s: String| s.split('|').map(String::from).collect::<std::collections::BTreeSet<_>>();
+                assert_eq!(answer(rx).map(sorted), Some(sorted(all)));
+                gone();
+            }
+            // More than are written in the name. In columns all of them are in view, and only such can be clicked.
+            // Folders that are selected with them count for nothing.
+            let some: Vec<_> = (0..20).map(|n| format!("few {n}")).chain((0..55).map(|n| format!("many {n}.png"))).collect();
+            some[..20].iter().for_each(|n| std::fs::create_dir(at(&format!("a\\{n}"))).unwrap());
+            some[20..].iter().for_each(|n| std::fs::write(at(&format!("a\\{n}")), "").unwrap());
+            let mut prefs: Prefs = smooth_core::store::load(&file("files.json"));
+            prefs.looks.set(&at("a"), smooth_core::files::Look::List);
+            smooth_core::store::save(&file("files.json"), &prefs).unwrap();
+            let (rx, _, s) = open("many");
+            let h = ready(s);
+            click(h, &some.iter().map(String::as_str).collect::<Vec<_>>());
+            settled(h);
+            press(h);
+            assert_eq!(answer(rx).map(|a| a.split('|').count()), Some(55));
+            gone();
+            some[..20].iter().for_each(|n| std::fs::remove_dir(at(&format!("a\\{n}"))).unwrap());
+            // Into the folder that is selected, and what is written there; one that is not there is said to be missing.
+            let (rx, _, s) = open("many");
+            let h = ready(s);
+            click(h, &["sub"]);
+            std::thread::sleep(Duration::from_millis(400));
+            press(h);
+            settled(h);
+            tap(h, false);
+            write(h, "gone.png");
+            key(h, VK_RETURN);
+            let q = until("question", &asks);
+            std::thread::sleep(Duration::from_millis(400));
+            key(q, VK_RETURN);
+            until("question goes", &|| asks().is_none().then_some(q));
+            std::thread::sleep(Duration::from_millis(1000));
+            tap(h, false);
+            key(h, VK_END);
+            (0..20).for_each(|_| key(h, VK_BACK));
+            write(h, "\"in.png\"");
+            key(h, VK_RETURN);
+            assert_eq!(answer(rx), Some(at("a\\sub\\in.png")));
+            gone();
+            // A folder: the one that is open, and one that is selected. There are no files to be seen.
+            for (some, path) in [(&[][..], "a"), (&["sub"][..], "a\\sub")] {
+                let (rx, _, s) = open("folder");
+                let h = ready(s);
+                assert_eq!(click(h, some), ["sub"]);
+                std::thread::sleep(Duration::from_millis(400));
+                press(h);
+                assert_eq!(answer(rx), Some(at(path)));
+                gone();
+            }
+        }
+
+        // With something of its own it is that of Windows.
+        let (rx, t, s) = open(if saves { "own" } else { "own to open" });
+        until("that of Windows is seen", &|| (!seen(t)).then_some(t));
+        println!("theirs after {:?}", s.elapsed());
+        std::thread::sleep(Duration::from_millis(900));
+        assert!(ours().is_none() && !seen(t));
+        let _ = unsafe { PostMessageW(Some(t), WM_COMMAND, WPARAM(2), LPARAM(0)) };
+        assert_eq!(answer(rx), None);
+    }
+    /// Select these in the list, as whoever has it read aloud would. Returns all that is seen there.
+    fn click(h: HWND, some: &[&str]) -> Vec<String> {
+        use windows::Win32::UI::Accessibility::*;
+        unsafe {
+            let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+            let u: IUIAutomation2 = CoCreateInstance(&CUIAutomation8, None, CLSCTX_INPROC_SERVER).unwrap();
+            // It would wait for the keyboard two seconds every time, which never comes on a desktop that nobody sees.
+            u.SetAutoSetFocus(false).unwrap();
+            let can = u.CreatePropertyCondition(UIA_IsSelectionItemPatternAvailablePropertyId, &true.into()).unwrap();
+            let kind = u.CreatePropertyCondition(UIA_ControlTypePropertyId, &UIA_ListItemControlTypeId.0.into()).unwrap();
+            let list = list(h).expect("no list");
+            let all = u.ElementFromHandle(list).unwrap().FindAll(TreeScope_Descendants, &u.CreateAndCondition(&can, &kind).unwrap()).unwrap();
+            let all: Vec<_> = (0..all.Length().unwrap()).map(|i| all.GetElement(i).unwrap()).collect();
+            let names: Vec<_> = all.iter().map(|e| e.CurrentName().unwrap().to_string()).collect();
+            for (i, n) in some.iter().enumerate() {
+                let e = &all[names.iter().position(|m| m == n).unwrap_or_else(|| panic!("{n} is not among {names:?}"))];
+                let p: IUIAutomationSelectionItemPattern = e.GetCurrentPatternAs(UIA_SelectionItemPatternId).unwrap();
+                if i == 0 || p.AddToSelection().is_err() {
+                    p.Select().unwrap();
+                }
+            }
+            names
+        }
+    }
+    fn list(h: HWND) -> Option<HWND> {
+        unsafe extern "system" fn each(h: HWND, l: LPARAM) -> BOOL {
+            let found = wins::class(h) == "DirectUIHWND" && GetParent(h).is_ok_and(|p| wins::class(p) == "SHELLDLL_DefView");
+            if found {
+                *(l.0 as *mut Option<HWND>) = Some(h);
+            }
+            (!found).into()
+        }
+        let mut l = None;
+        let _ = unsafe { EnumChildWindows(Some(h), Some(each), LPARAM(&mut l as *mut _ as isize)) };
+        l
+    }
+    /// A click on the last button of ours, or on the field for the name.
+    fn press(h: HWND) {
+        tap(h, true)
+    }
+    fn tap(h: HWND, last: bool) {
+        let (mut r, k) = (RECT::default(), unsafe { windows::Win32::UI::HiDpi::GetDpiForWindow(h) } as f32 / 96.0);
+        let _ = unsafe { GetClientRect(h, &mut r) };
+        let x = if last { r.right - (50.0 * k) as i32 } else { (80.0 * k) as i32 };
+        let at = LPARAM((x | (r.bottom - (38.0 * k) as i32) << 16) as isize);
+        for (m, w) in [(WM_MOUSEMOVE, 0), (WM_LBUTTONDOWN, 1), (WM_LBUTTONUP, 0)] {
+            let _ = unsafe { PostMessageW(Some(h), m, WPARAM(w), at) };
         }
     }
     /// For whoever wants to look at it. Without the column, which shows the folders of the user.
