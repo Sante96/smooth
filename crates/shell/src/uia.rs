@@ -7,9 +7,9 @@
 #![allow(non_upper_case_globals)]
 use crate::app::App;
 use crate::overlay::Slot;
-use crate::state::{Act, Field, What};
-use crate::surface::Place;
-use crate::ui::Role;
+use crate::state::{Act, Field, State, What};
+use crate::surface::{px, Page, Place};
+use crate::ui::{Role, Spot};
 use crate::win::{self, Ev};
 use smooth_core::config::Island;
 use smooth_core::Rect;
@@ -53,6 +53,8 @@ struct Node {
 struct Snap {
     nodes: Vec<Node>,
     focus: usize,
+    /// A window like others: what it is called and what it is Windows knows.
+    window: bool,
 }
 impl Snap {
     fn node(&self, id: usize) -> Option<&Node> {
@@ -83,11 +85,23 @@ fn surface_no(s: Slot) -> usize {
     }
 }
 fn encode(s: Slot, p: Place) -> usize {
+    number(surface_no(s), p)
+}
+/// The same for a part of a window for folders. They are counted from 1.
+pub fn number(part: usize, p: Place) -> usize {
     let (body, n) = match p {
         Place::Chrome(n) => (0, n),
         Place::Body(n) => (1, n),
     };
-    surface_no(s) << 20 | body << 19 | (n & 0x3ffff)
+    part << 20 | body << 19 | (n & 0x3ffff)
+}
+pub fn place(id: usize) -> Place {
+    let n = id & 0x3ffff;
+    if id >> 19 & 1 == 1 {
+        Place::Body(n)
+    } else {
+        Place::Chrome(n)
+    }
 }
 pub fn decode(id: usize) -> Option<(Slot, Place)> {
     let slot = match id >> 20 {
@@ -96,8 +110,56 @@ pub fn decode(id: usize) -> Option<(Slot, Place)> {
         3 => Slot::Pop,
         n => Slot::Bar(*Island::ALL.get(n.checked_sub(4)?)?),
     };
-    let n = id & 0x3ffff;
-    Some((slot, if id >> 19 & 1 == 1 { Place::Body(n) } else { Place::Chrome(n) }))
+    Some((slot, place(id)))
+}
+fn group(part: usize, name: String, r: Rect) -> Node {
+    Node { id: part << 20 | GROUP, parent: 0, name, role: None, r, value: 0.0, text: None, secret: false, hidden: false }
+}
+fn item(id: usize, parent: usize, spot: &Spot, r: Rect, text: Option<String>, hidden: bool) -> Node {
+    Node {
+        id,
+        parent,
+        name: if spot.detail.is_empty() { spot.label.clone() } else { format!("{}, {}", spot.label, spot.detail) },
+        role: Some(spot.role),
+        r,
+        value: spot.value,
+        text,
+        secret: matches!(spot.act, Act::Field(Field::WifiPassword)),
+        hidden,
+    }
+}
+
+/// What is around the list of a window for folders: the parts by name, and in each of them what is where, in units of the interface.
+/// `focus`: where the keyboard is.
+pub fn publish_window(win: isize, st: &State, page: &Page, k: f32, parts: &[(&str, Vec<(Place, Rect)>)], focus: Option<Place>) {
+    let mut out = Snap { window: true, ..Default::default() };
+    for (i, (name, all)) in parts.iter().enumerate().filter(|p| !p.1 .1.is_empty()) {
+        let edge = |f: fn(&Rect) -> f32, more: fn(f32, f32) -> f32| all.iter().map(|a| f(&a.1)).reduce(more).unwrap_or_default();
+        let (x, y) = (edge(|r| r.x, f32::min), edge(|r| r.y, f32::min));
+        let g = group(i + 1, name.to_string(), px(smooth_core::rect(x, y, edge(|r| r.right(), f32::max) - x, edge(|r| r.bottom(), f32::max) - y), k));
+        let parent = g.id;
+        out.nodes.push(g);
+        for (p, r) in all {
+            let (Some(spot), id) = (page.spot(*p), number(i + 1, *p)) else { continue };
+            let field = match spot.act {
+                Act::Field(x) => Some(x),
+                _ => None,
+            };
+            if focus == Some(*p) || field.is_some() && field == st.field {
+                out.focus = id;
+            }
+            let hidden = matches!(p, Place::Body(_)) && !page.in_view(*r);
+            out.nodes.push(item(id, parent, spot, px(*r, k), field.map(|x| st.draft(x).to_string()), hidden));
+        }
+    }
+    let new = out.focus;
+    let was = SNAPS.with_borrow_mut(|s| s.insert(win, Rc::new(out))).map_or(0, |s| s.focus);
+    if new != 0 && new != was && listening() {
+        let it: IRawElementProviderSimple = Item { win, id: new }.into();
+        unsafe {
+            let _ = UiaRaiseAutomationEvent(&it, UIA_AutomationFocusChangedEventId);
+        }
+    }
 }
 
 /// Copy what is shown now.
@@ -107,10 +169,10 @@ pub fn publish(a: &App) {
         let slots = [Slot::Menu, Slot::Sheet, Slot::Pop].into_iter().chain(s.bar.iter().map(|b| Slot::Bar(b.0)));
         for slot in slots {
             let Some(f) = s.surface(slot).filter(|_| !matches!(slot, Slot::Bar(i) if !s.side.shows(i))) else { continue };
-            let group = surface_no(slot) << 20 | GROUP;
-            let px = |r: Rect| crate::surface::px(r, s.scale);
-            let node = Node { id: group, parent: 0, name: crate::views::title(&a.st, &f.what), role: None, r: px(f.rect), value: 0.0, text: None, secret: false, hidden: false };
-            out.nodes.push(node.clone());
+            let px = |r: Rect| px(r, s.scale);
+            let node = group(surface_no(slot), crate::views::title(&a.st, &f.what), px(f.rect));
+            let parent = node.id;
+            out.nodes.push(node);
             for p in f.page.order() {
                 let (Some(spot), Some(r)) = (f.page.spot(p), f.page.place(p)) else { continue };
                 let field = match spot.act {
@@ -122,17 +184,8 @@ pub fn publish(a: &App) {
                     out.focus = id;
                 }
                 let hidden = matches!(p, Place::Body(_)) && !f.page.in_view(r);
-                out.nodes.push(Node {
-                    id,
-                    parent: group,
-                    name: if spot.detail.is_empty() { spot.label.clone() } else { format!("{}, {}", spot.label, spot.detail) },
-                    role: Some(spot.role),
-                    r: px(r.offset(f.rect.x, f.rect.y)),
-                    value: spot.value,
-                    text: field.map(|x| if x == Field::WifiPassword { String::new() } else { a.st.draft(x).to_string() }),
-                    secret: field == Some(Field::WifiPassword),
-                    hidden,
-                });
+                let text = field.map(|x| if x == Field::WifiPassword { String::new() } else { a.st.draft(x).to_string() });
+                out.nodes.push(item(id, parent, spot, px(r.offset(f.rect.x, f.rect.y)), text, hidden));
             }
         }
         if let Some((_, slot, p)) = a.focus.filter(|f| f.0 == s.input) {
@@ -157,11 +210,13 @@ pub fn publish(a: &App) {
 }
 /// Say something that has no place of its own, such as a notification.
 pub fn announce(a: &App, text: &str) {
-    if text.is_empty() || !listening() {
-        return;
-    }
     if let Some(s) = a.screens.iter().find(|s| s.m.id == a.st.monitor) {
-        let root: IRawElementProviderSimple = Root { win: s.input }.into();
+        say(s.input, text);
+    }
+}
+pub fn say(win: isize, text: &str) {
+    if !text.is_empty() && listening() {
+        let root: IRawElementProviderSimple = Root { win }.into();
         unsafe {
             let _ = UiaRaiseNotificationEvent(&root, NotificationKind_Other, NotificationProcessing_ImportantMostRecent, &BSTR::from(text), &BSTR::from("smooth"));
         }
@@ -232,6 +287,7 @@ impl IRawElementProviderSimple_Impl for Root_Impl {
     }
     fn GetPropertyValue(&self, p: UIA_PROPERTY_ID) -> Result<VARIANT> {
         Ok(match p {
+            _ if snap(self.win).window => VARIANT::default(),
             UIA_NamePropertyId => VARIANT::from(smooth_core::APP),
             UIA_ControlTypePropertyId => VARIANT::from(UIA_PaneControlTypeId.0),
             UIA_IsKeyboardFocusablePropertyId => VARIANT::from(true),
@@ -469,5 +525,6 @@ mod tests {
             }
         }
         assert_eq!(decode(0), None);
+        assert_eq!([Place::Chrome(3), Place::Body(70)].map(|p| place(number(6, p))), [Place::Chrome(3), Place::Body(70)]);
     }
 }

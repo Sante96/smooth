@@ -838,16 +838,7 @@ impl App {
                 None => return self.step(1),
             },
         };
-        let best = all
-            .into_iter()
-            .filter_map(|(p, r)| {
-                let (ox, oy) = (r.cx() - here.cx(), r.cy() - here.cy());
-                let (along, across) = if dx != 0.0 { (ox * dx, (oy.abs() - (r.h + here.h) / 2.0).max(0.0)) } else { (oy * dy, (ox.abs() - (r.w + here.w) / 2.0).max(0.0)) };
-                let edge = if dx != 0.0 { along - (r.w + here.w) / 2.0 } else { along - (r.h + here.h) / 2.0 };
-                (edge > -4.0 && along > 1.0).then(|| (p, edge.max(0.0) + across * 3.0 + if dx != 0.0 { oy.abs() } else { ox.abs() } * 0.2))
-            })
-            .min_by(|a, b| a.1.total_cmp(&b.1));
-        if let Some((p, _)) = best {
+        if let Some(p) = crate::surface::toward(here, all, (dx, dy)) {
             self.focus_on(n, slot, p);
         }
     }

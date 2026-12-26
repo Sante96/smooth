@@ -547,3 +547,7 @@ Restore the selected ones = Przywróć zaznaczone
 And others: = I inne:
 show the folders in it = pokaż foldery w środku
 hide the folders in it = ukryj foldery w środku
+Tabs = Karty
+Path and search = Ścieżka i wyszukiwanie
+Commands = Polecenia
+Places = Miejsca

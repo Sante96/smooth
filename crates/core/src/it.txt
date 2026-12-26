@@ -547,3 +547,7 @@ Restore the selected ones = Ripristina i selezionati
 And others: = E altre:
 show the folders in it = mostra le cartelle dentro
 hide the folders in it = nascondi le cartelle dentro
+Tabs = Schede
+Path and search = Percorso e ricerca
+Commands = Comandi
+Places = Posizioni

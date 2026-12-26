@@ -27,6 +27,8 @@ those who use Smooth: what they will notice, in plain words.
   dropped on all of these, on the path and on the tabs.
   The space bar shows a file in large without opening it: pictures, pages, the beginning of texts. The arrow keys go on to the next one, and space,
   Esc or a click close it.
+  All of it works without a mouse: Tab and F6 go from the list to the tabs, the path, the buttons and the column, the arrow keys go on from there and open
+  folders in the column, Enter presses, the menu key opens the menu, and Esc goes back to the files. Screen readers can read and press everything.
   The right button opens a menu of glass: cut, copy, rename, share and delete are buttons at the top, below them is everything Windows and your
   programs offer, and what is hardly ever needed is behind *More*. The menus of the row at the top look the same.
 - The same menu can open on the desktop and in the windows of File Explorer. Switch it on under *Settings → General → Smooth menu on the right

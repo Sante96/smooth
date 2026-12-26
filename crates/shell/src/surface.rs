@@ -44,6 +44,17 @@ pub enum Place {
     Body(usize),
 }
 
+/// The nearest of these in a direction.
+pub fn toward(here: Rect, all: impl IntoIterator<Item = (Place, Rect)>, (dx, dy): (f32, f32)) -> Option<Place> {
+    let far = |(p, r): (Place, Rect)| {
+        let (ox, oy) = (r.cx() - here.cx(), r.cy() - here.cy());
+        let (along, across) = if dx != 0.0 { (ox * dx, (oy.abs() - (r.h + here.h) / 2.0).max(0.0)) } else { (oy * dy, (ox.abs() - (r.w + here.w) / 2.0).max(0.0)) };
+        let edge = if dx != 0.0 { along - (r.w + here.w) / 2.0 } else { along - (r.h + here.h) / 2.0 };
+        (edge > -4.0 && along > 1.0).then(|| (p, edge.max(0.0) + across * 3.0 + if dx != 0.0 { oy.abs() } else { ox.abs() } * 0.2))
+    };
+    all.into_iter().filter_map(far).min_by(|a, b| a.1.total_cmp(&b.1)).map(|b| b.0)
+}
+
 /// How far the light under the pointer reaches.
 pub const REACH: f32 = 130.0;
 

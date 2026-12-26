@@ -5,11 +5,12 @@ use crate::input::{field_key, NOTCH};
 use crate::stage::{self, Stage};
 use crate::state::{Act, Favourite, Field, FilesAct, FilesMenu, Recent, State, What};
 use crate::surface::{Cx, Place, Surface};
-use crate::ui::{g, Ctx, Ui};
-use crate::views::files::{self as view, Nothing, HEAD};
+use crate::ui::{g, Ctx, Role, Spot, Ui};
+use crate::uia::Ask;
+use crate::views::files::{self as view, Area, Nothing, HEAD};
 use crate::views::{context, topic};
 use crate::{popup, win};
-use smooth_compose::glass::fade;
+use smooth_compose::glass::{fade, go};
 use smooth_compose::parts::Lens;
 use smooth_compose::{Backdrop, Bitmap, Gfx, GlassStyle, Layer, Shape};
 use smooth_core::color::{rgb, Color, Palette};
@@ -46,8 +47,8 @@ use windows::Win32::System::WinRT::Composition::ICompositorDesktopInterop;
 use windows::Win32::UI::HiDpi::*;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
-use windows::UI::Composition::ContainerVisual;
 use windows::UI::Composition::Desktop::DesktopWindowTarget;
+use windows::UI::Composition::{ContainerVisual, InsetClip, SpriteVisual};
 
 const CLASS: PCWSTR = w!("SmoothFiles");
 /// Whose window it is: a copy with other data is another program.
@@ -222,12 +223,15 @@ struct Face {
     /// Where the button went down, and the field whose text is being marked since.
     from: (f32, f32),
     marking: Option<Field>,
+    /// Where the keyboard is, if neither in the list nor in a field, and what is there: after painting places have other numbers.
+    focus: Option<(Place, FilesAct)>,
+    h: isize,
     /// What is being moved about with the pointer.
     carry: Option<Carry>,
     /// What files are being dragged over, or before which favourite they are.
     over: (Option<FilesAct>, Option<usize>),
     /// The first page, and whether it is seen.
-    home: Layer,
+    home: Front,
     homely: bool,
     mail: Mail,
     /// What is above the list.
@@ -237,6 +241,60 @@ struct Face {
     /// All of it, except for what is above the list.
     root: ContainerVisual,
     _target: DesktopWindowTarget,
+}
+
+/// The first page. It is painted as one, and seen in parts that move on their own.
+struct Front {
+    root: ContainerVisual,
+    layer: Layer,
+    parts: Vec<(SpriteVisual, InsetClip)>,
+}
+impl Front {
+    fn new(gfx: &Rc<Gfx>) -> Result<Front> {
+        Ok(Front { root: gfx.compositor.CreateContainerVisual()?, layer: gfx.layer()?, parts: vec![] })
+    }
+    /// `seen`: parts that are new come up now. If not, all wait for `come`.
+    fn paint(&mut self, st: &State, (w, h): (f32, f32), k: f32, seen: Option<Duration>) -> Result<()> {
+        let mut all = vec![];
+        self.layer.paint(w, h, k, |p| all = view::home(&mut Ui::new(p, st, Ctx { apps: 0, monitor: 0, w, h })))?;
+        // In the order they are read.
+        all.sort_by(|a, b| a.y.total_cmp(&b.y).then(a.x.total_cmp(&b.x)));
+        let kids = self.root.Children()?;
+        for (v, _) in self.parts.drain(all.len().min(self.parts.len())..) {
+            kids.Remove(&v)?;
+        }
+        let size = self.layer.visual.Size()?;
+        for (i, r) in all.into_iter().enumerate() {
+            if i == self.parts.len() {
+                let c = self.root.Compositor()?;
+                let (v, clip) = (c.CreateSpriteVisual()?, c.CreateInsetClip()?);
+                v.SetBrush(self.layer.brush())?;
+                v.SetClip(&clip)?;
+                fade(&v, Some(0.0), if seen.is_some() { 1.0 } else { 0.0 }, seen.unwrap_or_default(), Duration::ZERO)?;
+                kids.InsertAtTop(&v)?;
+                self.parts.push((v, clip));
+            }
+            let ((v, clip), r) = (&self.parts[i], crate::surface::px(r, k));
+            v.SetSize(size)?;
+            clip.SetLeftInset(r.x)?;
+            clip.SetTopInset(r.y)?;
+            clip.SetRightInset(size.X - r.right())?;
+            clip.SetBottomInset(size.Y - r.bottom())?;
+        }
+        Ok(())
+    }
+    /// One part after the other rises to its place.
+    fn come(&self, m: &Motion, k: f32) -> Result<()> {
+        for (i, (v, _)) in self.parts.iter().enumerate() {
+            let after = m.content_in().mul_f32(0.22 * i as f32);
+            fade(v, Some(0.0), 1.0, m.content_in().mul_f32(1.4), after)?;
+            go(v, h!("Offset.Y"), m.follow().map(|_| 22.0 * k), 0.0, m.follow(), after)?;
+        }
+        Ok(())
+    }
+    fn leave(&self, m: &Motion) -> Result<()> {
+        self.parts.iter().try_for_each(|(v, _)| fade(v, None, 0.0, m.content_out(), Duration::ZERO))
+    }
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -315,9 +373,8 @@ impl Face {
         let surface = Surface::new(&cx, &style, (pw as f32, ph as f32), &What::Files, rect(0.0, 0.0, size.0, size.1), (0.0, 0.0))?;
         root.Children()?.InsertAtTop(&surface.glass.root)?;
         surface.glass.show()?;
-        let home = gfx.layer()?;
-        home.visual.SetOpacity(0.0)?;
-        root.Children()?.InsertAtTop(&home.visual)?;
+        let home = Front::new(&gfx)?;
+        root.Children()?.InsertAtTop(&home.root)?;
         let stage = Stage::new(h, &gfx, st.pal.accent)?;
         Ok(Face {
             glance: None,
@@ -340,6 +397,8 @@ impl Face {
             pressed: None,
             from: (0.0, 0.0),
             marking: None,
+            focus: None,
+            h,
             carry: None,
             over: Default::default(),
             root,
@@ -416,13 +475,90 @@ impl Face {
             self.recover();
         }
         self.hover(true);
+        let new = self.focus.take().and_then(|(p, act)| {
+            let i = |p: Place| match p {
+                Place::Chrome(i) | Place::Body(i) => i,
+            };
+            let all = self.surface.page.order().into_iter().filter(|q| std::mem::discriminant(q) == std::mem::discriminant(&p));
+            all.filter(|q| self.act(*q).as_ref() == Some(&act)).min_by_key(|q| i(*q).abs_diff(i(p)))
+        });
+        self.focus_on(new);
+    }
+    /// The keyboard is there now, or somewhere else.
+    fn focus_on(&mut self, p: Option<Place>) {
+        self.focus = p.and_then(|p| Some((p, self.act(p)?)));
+        let p = self.focus.as_ref().map(|f| f.0);
+        let _ = self.with(|cx, s, _| s.page.focus(cx, &What::Files, p));
+        let all = Area::ALL.map(|a| (a.name(), self.area(a)));
+        crate::uia::publish_window(self.h, &self.st, &self.surface.page, self.scale, &all, p);
+    }
+    /// What can be clicked in this part, in the order it is read, and where it is.
+    fn area(&self, a: Area) -> Vec<(Place, Rect)> {
+        let page = &self.surface.page;
+        let of = |p: Place, r| if matches!(p, Place::Body(_)) { Area::Side } else { Area::of(self.size, self.st.files.home, r) };
+        page.order().into_iter().filter_map(|p| Some((p, page.place(p)?))).filter(|(p, r)| of(*p, *r) == a).collect()
+    }
+    /// Where the keyboard is, as far as we know.
+    fn area_now(&self) -> Option<Area> {
+        let field = || self.st.field.and_then(|f| self.surface.page.order().into_iter().find(|p| self.surface.page.spot(*p).is_some_and(|s| matches!(s.act, Act::Field(g) if g == f))));
+        let p = self.focus.as_ref().map(|f| f.0).or_else(field)?;
+        Area::ALL.into_iter().find(|a| self.area(*a).iter().any(|q| q.0 == p))
+    }
+    /// Where one begins in this part: with the tab or the folder that is open.
+    fn first(&self, a: Area) -> Option<Place> {
+        let (all, here) = (self.area(a), &self.st.files.here);
+        let now = |p: &Place| match self.surface.page.spot(*p) {
+            Some(Spot { act: Act::Files(FilesAct::Place(p)), .. }) => a == Area::Side && p.eq_ignore_ascii_case(here),
+            s => a == Area::Tabs && s.is_some_and(|s| s.role == Role::Radio(true)),
+        };
+        all.iter().find(|p| now(&p.0)).or(all.first()).map(|p| p.0)
+    }
+    /// The next one in the same part, in this direction. Only the first page is more than a row or a column.
+    fn beside(&self, k: VIRTUAL_KEY) -> Option<Place> {
+        let (p, _) = self.focus.as_ref()?;
+        let a = self.area_now()?;
+        let mut all = self.area(a);
+        if a == Area::Main && !matches!(k, VK_HOME | VK_END) {
+            let way = match k {
+                VK_LEFT => (-1.0, 0.0),
+                VK_RIGHT => (1.0, 0.0),
+                VK_UP => (0.0, -1.0),
+                _ => (0.0, 1.0),
+            };
+            return crate::surface::toward(self.surface.page.place(*p)?, all, way);
+        }
+        // The arrows open and close folders, and Ctrl+W a tab.
+        all.retain(|q| q.0 == *p || !matches!(self.act(q.0), Some(FilesAct::Fold(_) | FilesAct::Shut(_))));
+        let i = all.iter().position(|q| q.0 == *p)?;
+        let to = match k {
+            VK_HOME => 0,
+            VK_END => all.len() - 1,
+            VK_LEFT | VK_UP => i.checked_sub(1)?,
+            _ => i + 1,
+        };
+        all.get(to).map(|q| q.0)
+    }
+    /// The folder in the column that the one with the keyboard is in.
+    fn parent(&self) -> Option<Place> {
+        let (Place::Body(i), _) = *self.focus.as_ref()? else { return None };
+        let x = |i: usize| self.surface.page.spot(Place::Body(i)).filter(|s| matches!(s.act, Act::Files(FilesAct::Place(_)))).map(|s| s.r.x);
+        let now = x(i)?;
+        (0..i).rev().find(|n| x(*n).is_some_and(|x| x < now)).map(Place::Body)
+    }
+    /// The way to the folder in the column that has the keyboard, and whether it is open; if it has something to open.
+    fn twig(&self) -> Option<(String, bool)> {
+        let Some((Place::Body(i), _)) = self.focus else { return None };
+        match self.act(Place::Body(i + 1)) {
+            Some(FilesAct::Fold(w)) => Some((w.clone(), self.st.files.open.contains(&w))),
+            _ => None,
+        }
     }
     /// The first page, instead of a list.
     fn page(&mut self) -> Result<()> {
         let on = self.st.files.home;
         if on {
-            let (st, (w, h)) = (&self.st, self.size);
-            self.home.paint(w, h, self.scale, |p| view::home(&mut Ui::new(p, st, Ctx { apps: 0, monitor: 0, w, h })))?;
+            let st = &self.st;
+            self.home.paint(st, self.size, self.scale, self.homely.then(|| self.motion.content_in()))?;
             // Asked for once, whatever comes of it.
             let new: Vec<_> = st.wanted.take().into_iter().collect();
             if !new.is_empty() {
@@ -431,22 +567,26 @@ impl Face {
             }
         }
         if std::mem::replace(&mut self.homely, on) != on {
-            // At once when it goes: it would shine through the list that comes.
-            let (to, time) = if on { (1.0, self.motion.content_in()) } else { (0.0, Duration::ZERO) };
-            fade(&self.home.visual, None, to, time, Duration::ZERO)?;
+            if on {
+                self.home.come(&self.motion, self.scale)?;
+            } else {
+                self.home.leave(&self.motion)?;
+            }
         }
         Ok(())
     }
     /// Another first page fades in where the old one fades out.
     fn turn_home(&mut self, time: Duration) -> Result<()> {
-        let new = self.gfx.layer()?;
+        let new = Front::new(&self.gfx)?;
         let all = self.root.Children()?;
-        all.InsertAbove(&new.visual, &self.home.visual)?;
+        all.InsertAbove(&new.root, &self.home.root)?;
         let old = std::mem::replace(&mut self.home, new);
         self.page()?;
-        fade(&self.home.visual, Some(0.0), 1.0, time.mul_f32(0.7), Duration::ZERO)?;
-        fade(&old.visual, None, 0.0, time, Duration::ZERO)?;
-        self.surface.page.bury(&self.root, old.visual.cast()?, time);
+        // Its parts are there at once, all of it together is not.
+        self.home.parts.iter().try_for_each(|(v, _)| fade(v, None, 1.0, Duration::ZERO, Duration::ZERO))?;
+        fade(&self.home.root, Some(0.0), 1.0, time.mul_f32(0.7), Duration::ZERO)?;
+        fade(&old.root, None, 0.0, time, Duration::ZERO)?;
+        self.surface.page.bury(&self.root, old.root.cast()?, time);
         Ok(())
     }
     /// The graphics card may have been taken away or replaced.
@@ -490,6 +630,7 @@ impl Face {
     }
     /// Something about what is written there.
     fn complain(&mut self, fd: Field, why: &str) {
+        crate::uia::say(self.h, why);
         if let Some((r, _)) = self.surface.page.edit(fd) {
             self.tip(Some((why, [r.x, r.y - 6.0, r.bottom() + 6.0])));
         }
@@ -1170,6 +1311,9 @@ impl Win {
         }
     }
     fn focus(&self) {
+        if self.face.borrow().focus.is_some() {
+            self.face.borrow_mut().focus_on(None);
+        }
         if unsafe { GetForegroundWindow() } == hwnd(self.h) {
             if self.tab().home() {
                 // There is no list that could have it.
@@ -1177,6 +1321,12 @@ impl Win {
             } else if let Some(f) = self.folder() {
                 f.focus();
             }
+        }
+    }
+    /// A menu was closed without choosing: what had the keyboard keeps it.
+    fn stay(&self) {
+        if self.face.borrow().focus.is_none() {
+            self.focus();
         }
     }
     /// One folder up. Above the first page there is nothing.
@@ -1350,6 +1500,9 @@ impl Win {
         sudden(self.h, true);
         if let Ok(f) = self.face.try_borrow() {
             let _ = fade(&f.root, Some(0.0), 1.0, f.motion.content_in(), Duration::ZERO);
+            if f.homely {
+                let _ = f.home.come(&f.motion, f.scale);
+            }
         }
         unsafe { SetTimer(Some(hwnd(self.h)), CAME, 400, None) };
     }
@@ -1442,6 +1595,7 @@ impl Win {
                 if let Some((_, _, a)) = chosen.and_then(|i| all.into_iter().nth(i).flatten()) {
                     return self.act(a);
                 }
+                return self.stay();
             }
             FilesAct::Do(d) => {
                 // Before, or the name that is being typed would lose the keyboard.
@@ -1462,7 +1616,7 @@ impl Win {
                     // It would only take their sign from the desktop.
                     all.retain(|l| l.as_ref().is_none_or(|e| e.verb != "delete"));
                 }
-                let Some((id, verb)) = self.offer(&menu, all, by) else { return self.focus() };
+                let Some((id, verb)) = self.offer(&menu, all, by) else { return self.stay() };
                 match verb.as_str() {
                     "open" | "explore" if self.face.borrow().st.files.recent.iter().any(|r| r.path == path) => return self.act(FilesAct::Open(path)),
                     "open" | "explore" => f.go_to(&path),
@@ -1527,6 +1681,114 @@ impl Win {
             self.add(&Target::Folder(p), false);
         }
     }
+    /// Take the keyboard from the list to what we draw, there.
+    fn stand_on(&self, p: Place) {
+        let act = self.face.borrow().surface.page.spot(p).map(|s| s.act.clone());
+        if let Some(Act::Field(fd)) = act {
+            self.face.borrow_mut().focus_on(None);
+            return self.write(fd);
+        }
+        self.unwrite();
+        self.face.borrow_mut().focus_on(Some(p));
+        // This would bring a window to the front that is not there.
+        if unsafe { GetForegroundWindow() } == hwnd(self.h) {
+            let _ = unsafe { SetFocus(Some(hwnd(self.h))) };
+        }
+    }
+    /// To the next part of the window, or the one before.
+    fn stroll(&self, back: bool) {
+        let to = {
+            let f = self.face.borrow();
+            let home = f.st.files.home;
+            // On the first page nobody has the keyboard to begin with.
+            if home && !back && f.area_now().is_none() {
+                f.first(Area::Main)
+            } else {
+                let (n, i) = (Area::ALL.len(), f.area_now().unwrap_or(Area::Main) as usize);
+                let next = (1..n).map(|d| Area::ALL[(if back { i + n - d } else { i + d }) % n]);
+                // The list is there even if nothing of ours is.
+                next.map(|a| (a, f.first(a))).find(|(a, p)| p.is_some() || *a == Area::Main).and_then(|a| a.1)
+            }
+        };
+        match to {
+            Some(p) => self.stand_on(p),
+            None => self.leave(),
+        }
+    }
+    /// As if it was clicked.
+    fn press_on(self: &Rc<Self>, p: Place, menu: bool) {
+        let act = {
+            let mut f = self.face.borrow_mut();
+            let Some((s, r)) = f.surface.page.spot(p).cloned().zip(f.surface.page.place(p)) else { return };
+            f.tip(None);
+            // Menus open there.
+            (f.at, f.on) = (Some(r.center_point()), Some(p));
+            if menu {
+                s.alt
+            } else {
+                s.act
+            }
+        };
+        match act {
+            Act::Files(a) => self.act(a),
+            Act::Field(fd) => self.write(fd),
+            _ => {}
+        }
+        let mut f = self.face.borrow_mut();
+        f.at = None;
+        f.hover(false);
+    }
+    /// A key while the keyboard is on something we draw, or on the first page.
+    fn step(self: &Rc<Self>, k: VIRTUAL_KEY, again: bool) -> bool {
+        let (on, twig, home) = {
+            let f = self.face.borrow();
+            (f.focus.as_ref().map(|f| f.0), f.twig(), f.st.files.home)
+        };
+        let Some(p) = on else {
+            if home && matches!(k, VK_LEFT | VK_RIGHT | VK_UP | VK_DOWN) {
+                self.stroll(false);
+                return true;
+            }
+            return false;
+        };
+        let side = self.face.borrow().area_now() == Some(Area::Side);
+        match k {
+            VK_RETURN | VK_SPACE if !again => self.press_on(p, false),
+            VK_APPS => self.press_on(p, true),
+            VK_ESCAPE => self.leave(),
+            VK_RIGHT if side && twig.as_ref().is_some_and(|t| !t.1) => self.fold(&twig.unwrap().0),
+            VK_LEFT if side && twig.as_ref().is_some_and(|t| t.1) => self.fold(&twig.unwrap().0),
+            // To the folder this one is in.
+            VK_LEFT if side => {
+                let up = self.face.borrow().parent();
+                up.into_iter().for_each(|p| self.stand_on(p));
+            }
+            VK_LEFT | VK_RIGHT | VK_UP | VK_DOWN | VK_HOME | VK_END => {
+                let to = self.face.borrow().beside(k);
+                to.into_iter().for_each(|p| self.stand_on(p));
+            }
+            VK_RETURN | VK_SPACE => {}
+            _ => return false,
+        }
+        true
+    }
+    /// Asked for by a screen reader.
+    fn wanted(self: &Rc<Self>, id: usize, what: Ask) {
+        let p = crate::uia::place(id);
+        let act = self.face.borrow().surface.page.spot(p).map(|s| s.act.clone());
+        match (what, act) {
+            (_, None) => {}
+            (Ask::Focus, _) => self.stand_on(p),
+            (Ask::Text(t), Some(Act::Field(fd))) => {
+                self.write(fd);
+                self.edit(fd, |x| {
+                    *x = TextBox::new(&t);
+                    true
+                });
+            }
+            _ => self.press_on(p, false),
+        }
+    }
     /// Keys, before they go where they were typed. The list comes first.
     fn key(self: &Rc<Self>, m: &MSG) -> bool {
         let h = hwnd(self.h);
@@ -1587,10 +1849,23 @@ impl Win {
                     self.search();
                     self.leave();
                 }
+                VK_TAB if !ctrl && !alt => self.stroll(held(VK_SHIFT)),
                 VK_ESCAPE | VK_TAB => self.leave(),
                 _ if alt => return false,
                 _ => return self.edit(fd, |t| field_key(t, self.h, false, k, ctrl, held(VK_SHIFT))),
             }
+            return true;
+        }
+        if m.message == WM_KEYDOWN && !ctrl && !alt && ours() {
+            if matches!(k, VK_TAB | VK_F6) {
+                self.stroll(held(VK_SHIFT));
+                return true;
+            }
+            if m.hwnd == h && self.step(k, m.lParam.0 >> 30 & 1 == 1) {
+                return true;
+            }
+        }
+        if m.message == WM_SYSKEYDOWN && k == VK_F10 && held(VK_SHIFT) && m.hwnd == h && self.step(VK_APPS, false) {
             return true;
         }
         let Some(f) = self.folder() else { return false };
@@ -1797,6 +2072,7 @@ impl Win {
             WM_LBUTTONDOWN => {
                 let field = {
                     let mut f = self.face.borrow_mut();
+                    f.focus_on(None);
                     f.point(Some((x, y)));
                     f.press();
                     f.tip(None);
@@ -1868,11 +2144,17 @@ impl Win {
                 }
                 return Some(1);
             }
-            WM_SETFOCUS if self.face.try_borrow().is_ok_and(|f| f.st.field.is_some()) => {}
+            WM_SETFOCUS if self.face.try_borrow().is_ok_and(|f| f.st.field.is_some() || f.focus.is_some()) => {}
             WM_SETFOCUS if self.tab().home() => {}
             WM_SETFOCUS => self.folder()?.focus(),
             // To the list, not to another program.
-            WM_KILLFOCUS if unsafe { IsChild(h, HWND(w.0 as _)) }.as_bool() => self.unwrite(),
+            WM_KILLFOCUS if unsafe { IsChild(h, HWND(w.0 as _)) }.as_bool() => {
+                if let Ok(mut f) = self.face.try_borrow_mut() {
+                    f.focus_on(None);
+                }
+                self.unwrite();
+            }
+            WM_GETOBJECT => return crate::uia::answer(h, w, l).map(|r| r.0),
             WM_CHAR => {
                 let fd = self.face.borrow().st.field?;
                 if let Some(c) = win::typed(w.0 as u16).filter(|c| !c.is_control()) {
@@ -2069,6 +2351,11 @@ pub fn run(args: &[String]) {
                 DispatchMessageW(&m);
             }
         }
+        while let Some(e) = win::next() {
+            if let win::Ev::Ask(_, id, what) = e {
+                w.wanted(id, what);
+            }
+        }
         // Some menu may have taken the message that ends this loop.
         if w.closed.get() {
             break;
@@ -2092,6 +2379,9 @@ pub fn run(args: &[String]) {
     }
     // The window itself stays: progress windows belong to it.
     work.wait();
+    if let Some(w) = win() {
+        crate::uia::forget(w.h);
+    }
     // What is drawn has to go before the queue it is drawn with.
     WIN.take();
 }

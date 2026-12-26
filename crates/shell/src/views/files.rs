@@ -99,6 +99,44 @@ pub fn draw(ui: &mut Ui) {
     tools(ui, p.tools);
 }
 
+/// The parts of the window that Tab goes through, in the order they are read. The keys go up and down in each of them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Area {
+    Tabs,
+    Path,
+    Tools,
+    Side,
+    /// The list, or the first page.
+    Main,
+    Foot,
+}
+impl Area {
+    pub const ALL: [Area; 6] = [Area::Tabs, Area::Path, Area::Tools, Area::Side, Area::Main, Area::Foot];
+    /// Where something is in a window of this size.
+    pub fn of((w, h): (f32, f32), home: bool, r: Rect) -> Area {
+        let p = parts(w, h);
+        match r.cy() {
+            y if y < p.bar.y => Area::Tabs,
+            y if y < p.tools.y => Area::Path,
+            y if y < p.card.y => Area::Tools,
+            _ if p.side.is_some_and(|s| r.cx() < s.right()) => Area::Side,
+            y if y >= p.card.bottom() && !home => Area::Foot,
+            _ => Area::Main,
+        }
+    }
+    /// For whoever has it read aloud.
+    pub fn name(self) -> &'static str {
+        match self {
+            Area::Tabs => tr("Tabs"),
+            Area::Path => tr("Path and search"),
+            Area::Tools => tr("Commands"),
+            Area::Side => tr("Places"),
+            Area::Main => tr("Home page"),
+            Area::Foot => tr("View"),
+        }
+    }
+}
+
 /// Light up what files are dragged over.
 fn lit(ui: &Ui, r: Rect, q: f32, act: &FilesAct) {
     if ui.st.files.onto.as_ref() == Some(act) {
@@ -405,12 +443,17 @@ fn search(ui: &mut Ui, mut r: Rect) {
 }
 
 /// The first page: where one can go from here, and what was used last. It takes the place of the list.
-pub fn home(ui: &mut Ui) {
+/// Returns the parts it consists of: they come one after another.
+pub fn home(ui: &mut Ui) -> Vec<Rect> {
     let (st, c, f) = (ui.st, ui.c, &ui.st.files);
     let p = parts(ui.p.area().w, ui.p.area().h);
     let mut a = rect(p.card.x, p.card.y, p.card.w, (ui.p.area().h - p.card.y - 12.0).max(0.0));
     ui.text(&super::bar::greeting(st), rect(a.x + 6.0, p.tools.y, a.w - 12.0, p.tools.h), 20.0, 600, c.text);
-    let card = |ui: &Ui, r| ui.p.fill(r, ROUND, if f.solid { c.card } else { Color::WHITE.alpha(0.105) });
+    let mut all = vec![p.tools];
+    let mut card = |ui: &Ui, r| {
+        all.push(r);
+        ui.p.fill(r, ROUND, if f.solid { c.card } else { Color::WHITE.alpha(0.105) })
+    };
 
     // shortcut: what there is no room for is left out, the page does not scroll. With many drives in a small window it should.
     let across = ((a.w + GUTTER) / 157.0).max(1.0) as usize;
@@ -465,7 +508,7 @@ pub fn home(ui: &mut Ui) {
         }
     }
     if a.h < HEADING + ROW + 8.0 {
-        return;
+        return all;
     }
     let (n, mut left) = (((a.h - HEADING - 8.0) / ROW) as usize, a);
     if !f.often.is_empty() && a.w >= 560.0 {
@@ -492,6 +535,7 @@ pub fn home(ui: &mut Ui) {
         entry(ui, r, (&o.path, g::FILE), &o.name, &o.from, &super::home::ago(st, o.at));
         thing(ui, r, &o.name, &o.path, FilesAct::Open(o.path.clone()));
     }
+    all
 }
 /// Between two cards.
 const GUTTER: f32 = 12.0;
@@ -913,6 +957,22 @@ mod tests {
         assert_eq!(now(f), Some(("C:\\".into(), true)));
         f.picked = "D:\\>C:\\".into();
         assert_eq!(now(f), Some((f.picked.clone(), true)));
+    }
+    #[test]
+    fn everything_is_in_one_of_the_areas() {
+        let _queue = crate::render::queue().unwrap();
+        for home in [false, true] {
+            let size = (1180.0, 740.0);
+            let of = |s: &Spot| Area::of(size, home, s.r);
+            let (spots, _) = drawn(size.0, size.1, home);
+            let area = |t: fn(&FilesAct) -> bool| spots.iter().filter(|s| matches!(&s.act, Act::Files(a) if t(a))).map(of).collect::<Vec<_>>();
+            assert!(area(|a| matches!(a, FilesAct::Tab(_) | FilesAct::NewTab | FilesAct::Close)).iter().all(|a| *a == Area::Tabs));
+            assert!(area(|a| matches!(a, FilesAct::Back | FilesAct::Crumb(_) | FilesAct::Write)).iter().all(|a| *a == Area::Path));
+            assert!(area(|a| matches!(a, FilesAct::Do(_) | FilesAct::Menu(_))).iter().all(|a| *a == Area::Tools));
+            assert_eq!(area(|a| matches!(a, FilesAct::Place(p) if p == BIN)), [Area::Side]);
+            assert_eq!(area(|a| matches!(a, FilesAct::Look(_))), if home { vec![] } else { vec![Area::Foot; 2] });
+            assert!(area(|a| matches!(a, FilesAct::Open(_))).iter().all(|a| *a == Area::Main));
+        }
     }
     #[test]
     fn the_bin_is_emptied_and_gives_back() {

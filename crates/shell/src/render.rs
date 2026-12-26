@@ -517,7 +517,7 @@ fn paint(gfx: &Rc<Gfx>, st: &State, list: &[What], scale: f32) -> Result<(u32, u
                 glass(p, st, r, views::radius(x, r.h));
                 view(p, st, ctx, x, r);
                 if *x == What::Files {
-                    p.inner(r, |p| if st.files.home { views::files::home(&mut Ui::new(p, st, ctx)) } else { listed(p, st) });
+                    p.inner(r, |p| if st.files.home { drop(views::files::home(&mut Ui::new(p, st, ctx))) } else { listed(p, st) });
                 }
             }
         }

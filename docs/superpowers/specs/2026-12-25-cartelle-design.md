@@ -183,6 +183,8 @@ Ogni pezzo si installa e si prova prima di passare al successivo.
 2. **I comandi.** Barretta della selezione, Nuovo, Ordina, percorso scrivibile, ricerca.
 3. **Schede e colonna viva.** Schede, preferiti modificabili, trascinamento sulla colonna, dischi che vanno e vengono, cestino.
 4. **Rifiniture.** Animazioni, lettori di schermo, misure di velocità, memoria e consumo da ferma.
+   Fatto il 26/12/2026. Misurato su questo computer, 6 aperture: finestra visibile in 0,22-0,23 s; cartella con 300 file dipinta in 0,41-0,43 s; Home in
+   0,35-0,37 s. Memoria privata: 38 MB con una cartella, 93-107 MB con Home (le anteprime dei file recenti). Da ferma: 0 ms di processore in 10 s.
 
 Come si controlla: test in `core` per percorso, schede, preferiti, ordinamento e testo della barra di stato; immagini `--render` chiare,
 scure e in polacco; prove vere di copia, rinomina, eliminazione e trascinamento in una cartella temporanea creata apposta, mai sui
@@ -192,6 +194,8 @@ file dell'utente.
 
 - **Chiesto il 26/12/2026, da fare dopo il pezzo 4:** la finestra di avanzamento di copia, spostamento ed eliminazione nello stile di Smooth,
   al posto di quella di Windows (percentuale, grafico, pausa, annulla, nome, tempo ed elementi rimanenti).
+- **Chiesto il 26/12/2026, da fare subito dopo quella:** tutte le finestre di conferma nello stesso stile (eliminare definitivamente, svuotare il cestino,
+  sostituire o ignorare i file con lo stesso nome, unire cartelle, file in uso, permessi, errori).
 - Anteprima del file a destra.
 - Fatto il 26/12/2026: lo stesso menu di vetro sul desktop e nelle finestre di Esplora file, con un interruttore nelle impostazioni.
 - Fatto il 26/12/2026: colonna ad albero, Aggiorna, pulsanti del cestino, cartelle e cestino del desktop nella nostra finestra.

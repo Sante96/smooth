@@ -1,7 +1,7 @@
 //! The file list of Windows, inside a window of ours. Only Windows touches the files.
 use crate::marks::Said;
 use crate::menus::Native;
-use crate::slide::{Shot, Slide, Still, Way};
+use crate::slide::{paper, Shot, Slide, Still, Way};
 use crate::util::{hwnd, id, take};
 use crate::wheel::Beat;
 use smooth_core::color::{rgb, Color};
@@ -100,6 +100,8 @@ struct Shared {
     /// It is there because the window becomes larger.
     braced: Cell<bool>,
     way: Cell<Way>,
+    /// It was hidden when it was sent away: there is nothing that the new one takes the place of.
+    blank: Cell<bool>,
     step: Cell<Move>,
     /// How long pictures of a new list move before it is seen.
     rest: Cell<Duration>,
@@ -291,11 +293,14 @@ impl Shared {
             done.then_some(Still { shot, edge })
         }
     }
-    /// Put a picture of the list before it. It is not painted yet.
-    fn hang(&self) -> bool {
+    /// A picture of the list as it is.
+    fn still(&self) -> Option<Slide> {
+        let k = unsafe { GetDpiForWindow(self.window()?) } as f32 / 96.0;
+        self.shot().and_then(|old| Slide::new(old, self.dark, k))
+    }
+    /// Put a picture before the list. It is not painted yet.
+    fn hang(&self, s: Slide) -> bool {
         let Some(h) = self.window() else { return false };
-        let k = unsafe { GetDpiForWindow(h) } as f32 / 96.0;
-        let Some(s) = self.shot().and_then(|old| Slide::new(old, self.dark, k)) else { return false };
         unsafe {
             let mut r = RECT::default();
             let _ = GetWindowRect(h, &mut r);
@@ -316,6 +321,7 @@ impl Shared {
         if self.hidden.get() {
             // It may be seen before the new one has anything to show.
             self.cover(true);
+            self.blank.set(true);
             return self.later(WAIT);
         }
         if self.rest.get().is_zero() || self.step.get() == Move::Still && self.covered.get() {
@@ -327,7 +333,7 @@ impl Shared {
         }
         self.way.set(way);
         if self.step.get() == Move::Still {
-            if !self.hang() {
+            if !self.still().is_some_and(|s| self.hang(s)) {
                 return;
             }
             let _ = unsafe { RedrawWindow(Some(self.curtain.get()), None, None, RDW_INVALIDATE | RDW_UPDATENOW) };
@@ -353,6 +359,11 @@ impl Shared {
     /// The new one has something to show, or even all.
     fn enter(&self, whole: bool) {
         match self.step.get() {
+            Move::Still if self.blank.get() && self.covered.get() && !self.hidden.get() && !self.rest.get().is_zero() => {
+                if whole {
+                    self.arise();
+                }
+            }
             Move::Still => self.cover(false),
             Move::Leaving if whole => {
                 let (new, time) = (self.shot(), self.rest.get());
@@ -366,6 +377,26 @@ impl Shared {
             }
             _ => {}
         }
+    }
+    /// It comes in where there was no list before.
+    fn arise(&self) {
+        self.blank.set(false);
+        let (new, k) = (self.shot(), self.window().map_or(1.0, |h| unsafe { GetDpiForWindow(h) } as f32 / 96.0));
+        let from = new.and_then(|n| {
+            let mut none = Shot::new(n.shot.w, n.shot.h)?;
+            none.px_mut().fill(paper(self.dark));
+            Some((Slide::new(Still { shot: none, edge: n.edge }, self.dark, k)?, n))
+        });
+        if let Some((mut s, new)) = from {
+            let time = self.rest.get();
+            if s.begin(new, Way::In, time, Beat::new(self.ears.get(), BEAT)) && self.hang(s) {
+                let _ = unsafe { RedrawWindow(Some(self.curtain.get()), None, None, RDW_INVALIDATE | RDW_UPDATENOW) };
+                self.cover(false);
+                self.step.set(Move::Coming);
+                return self.later(time);
+            }
+        }
+        self.cover(false);
     }
     /// One picture further.
     fn slide(&self) {
@@ -382,6 +413,7 @@ impl Shared {
             }
             self.slide.take();
         }
+        self.blank.set(false);
         self.cover(false);
     }
     fn view<T: Interface>(&self) -> Option<T> {
@@ -791,6 +823,7 @@ impl Folder {
                 slide: Default::default(),
                 curtain: Default::default(),
                 braced: Default::default(),
+                blank: Default::default(),
                 way: Default::default(),
                 step: Default::default(),
                 rest: Default::default(),
@@ -925,7 +958,7 @@ impl Folder {
     /// one of it already.
     pub fn brace(&self, r: [i32; 4], round: i32) {
         self.place(r, round);
-        self.s.braced.set(!self.s.hidden.get() && !self.s.covered.get() && self.s.hang());
+        self.s.braced.set(!self.s.hidden.get() && !self.s.covered.get() && self.s.still().is_some_and(|s| self.s.hang(s)));
     }
     pub fn braced(&self) -> bool {
         self.s.braced.get()

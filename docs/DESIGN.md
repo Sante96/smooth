@@ -280,7 +280,12 @@ update a window opens again with all of its tabs: `--files --tab=1 <folder> <fol
 The first page is our view of “This PC”: to Windows it is a folder like any other, so back, up, tabs and the search know it without being told. While
 it is open its list is hidden, and `home` in `views/files.rs` is drawn instead, in a layer of its own that can fade. What was used last and often comes
 from the quick access of Windows (`platform/places.rs`, `used`), so it is empty where Windows was told to remember nothing. The pictures of files are
-made on threads and asked for once. The page does not scroll: what there is no room for is left out.
+made on threads and asked for once. The page does not scroll: what there is no room for is left out. It is painted once, and every card shows its part of
+that picture (`Front`), so they can rise one after the other. When a folder follows it, the list slides in from nothing (`arise`).
+
+The keyboard is with the list or with something we draw (`focus` in `Face`). The window is divided into parts (`Area` in `views/files.rs`): Tab goes from one to the
+next, the arrows stay in one. Enter does what a click there would. The same parts are the groups that screen readers see (`uia.rs`,
+`publish_window`), beside the list, which speaks for itself. When something is painted again, the keyboard is looked for by what the place did, not by its number.
 
 The favourites are kept in `files.json`, those of Windows by name (`shell:Desktop`), so that they are found when they are moved. Until somebody changes
 them they are the folders pinned in Windows. The rest of the column is what File Explorer has in its tree (`tree`): clouds, phones, Linux, the network.
