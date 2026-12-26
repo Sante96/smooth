@@ -64,6 +64,7 @@ const HINT: usize = 3;
 const FIND: usize = 4;
 /// The window has come, and may be animated again.
 const CAME: usize = 5;
+const STAND: usize = 6;
 
 /// What was found out on other threads.
 enum Late {
@@ -1315,8 +1316,9 @@ impl Win {
             };
             now(RDW_NOCHILDREN);
             match self.folder() {
-                Some(f) => f.stand(),
-                None => now(RDW_ALLCHILDREN),
+                // What is around the list only changes on the screen when this thread has nothing to do. The list has its picture until then.
+                Some(f) if f.braced() => drop(unsafe { SetTimer(Some(hwnd(self.h)), STAND, 40, None) }),
+                _ => now(RDW_ALLCHILDREN),
             }
         }
         self.tick();
@@ -1917,6 +1919,7 @@ impl Win {
                         }
                     }
                     HINT => self.face.borrow_mut().hint(),
+                    STAND => self.folders().iter().for_each(|f| f.stand()),
                     FIND => self.search(),
                     LOOK if sys != util::system_look() || self.face.borrow().st.files.solid != self.face.borrow().solid() => self.look(None),
                     _ => {}

@@ -927,6 +927,9 @@ impl Folder {
         self.place(r, round);
         self.s.braced.set(!self.s.hidden.get() && !self.s.covered.get() && self.s.hang());
     }
+    pub fn braced(&self) -> bool {
+        self.s.braced.get()
+    }
     /// It has. Before anything else: the part of the picture that had no room.
     pub fn wide(&self) {
         if self.s.braced.get() {
@@ -935,7 +938,6 @@ impl Folder {
     }
     /// And in the end the list itself.
     pub fn stand(&self) {
-        self.wide();
         if self.s.braced.take() && self.s.step.get() == Move::Still {
             unsafe {
                 let c = self.s.curtain.get();

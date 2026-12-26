@@ -218,7 +218,8 @@ The glass is made in two ways, because a list of Windows can only be drawn on bl
 While Windows animates a window that opens or comes back from the bar, it blurs nothing behind it. So that animation is off for these moments (`sudden`),
 and what is on the glass fades in instead. The same goes for a window that fills the screen, or a half of it, or does no longer: `WM_WINDOWPOSCHANGING`
 sees every way that leads there. A list takes long to fill a larger place, so it gets its new size before the window does. A picture of it, taken
-then, is painted as soon as the window has grown, and the list after that.
+then, is painted as soon as the window has grown. The list itself paints a moment later (`STAND`): what the compositor shows around it only changes once
+this thread is idle, and would come late.
 
 In the column on the left folders can be opened (`views/files.rs`). A place in it is told by the way to it, such as `C:\>C:\Users`, because the same
 folder can be in several places. Threads ask Windows for the folders (`places::folders`), again when the window comes to the front. When one opens or
