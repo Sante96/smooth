@@ -15,18 +15,48 @@ const TOP: usize = 6;
 /// Where there is more to show than programs.
 const FEW: usize = 4;
 const TRANSPORT: f32 = 44.0;
-/// One window among those of an app.
-pub const PREVIEW: (f32, f32) = (230.0, 170.0);
+/// Around the windows of an app.
+const EDGE: f32 = 13.0;
+/// The most room for the picture of a window. The narrowest card still has room for a title.
+const SHOT: (f32, f32) = (230.0, 128.0);
+const NARROW: f32 = 116.0;
+/// Around the picture on a card, with the title above it.
+const FRAME: (f32, f32) = (16.0, 42.0);
+const BETWEEN: f32 = 6.0;
+
+/// One window among those of an app: as wide and as high as its picture makes it.
+pub fn card(w: Option<&Win>) -> (f32, f32) {
+    // One without a picture gets what most windows have.
+    let (w, h) = w.map(|w| w.size).filter(|s| s.0 > 0 && s.1 > 0).unwrap_or((1920, 1080));
+    let (w, h) = (w as f32, h as f32);
+    let k = (SHOT.0 / w).min(SHOT.1 / h).min(1.0);
+    ((w * k).round().max(NARROW) + FRAME.0, (h * k).round() + FRAME.1)
+}
+/// Where the cards go, four in a row, and how large that is altogether.
+fn cards(list: &[&Win]) -> (Vec<Rect>, (f32, f32)) {
+    let sizes: Vec<_> = list.iter().map(|w| card(Some(w))).collect();
+    let wide = |row: &[(f32, f32)]| row.iter().map(|s| s.0 + BETWEEN).sum::<f32>() - BETWEEN;
+    let most = sizes.chunks(4).map(wide).fold(0.0, f32::max);
+    let (mut out, mut y) = (vec![], 0.0);
+    for row in sizes.chunks(4) {
+        let (mut x, h) = (((most - wide(row)) / 2.0).round(), row.iter().map(|s| s.1).fold(0.0, f32::max));
+        for (w, _) in row {
+            out.push(rect(x, y, *w, h));
+            x += w + BETWEEN;
+        }
+        y += h + BETWEEN;
+    }
+    (out, (most, y - BETWEEN))
+}
 
 pub fn size(st: &State, ctx: Ctx, w: &What) -> (f32, f32) {
     let max = ctx.h - 90.0;
     match w {
         What::Weather => (400.0, 376.0),
         What::Windows(id) => {
-            let n = st.windows_on(id, ctx.monitor).len().max(1);
-            let cols = n.min(4) as f32;
+            let (w, h) = cards(&st.windows_on(id, ctx.monitor)).1;
             let keys = if preview_player(st, id).is_some() { TRANSPORT } else { 0.0 };
-            (cols * 236.0 + 20.0, (n.div_ceil(4) as f32 * 176.0 + 20.0 + keys).min(max))
+            (w.max(NARROW) + 2.0 * EDGE, (h.max(FRAME.1) + 2.0 * EDGE + keys).min(max))
         }
         What::Widget(i) => match i {
             Island::Cpu => (380.0, PAD * 2.0 + 30.0 + 106.0 + 10.0 + 78.0 + 12.0 + 34.0 + FEW as f32 * 38.0 + 44.0),
@@ -526,10 +556,11 @@ fn app_windows(ui: &mut Ui, id: &str) {
         let toggle = if p.playing { Button::Pause } else { Button::Play };
         super::home::transport_keys(ui, keys, p.playing, p.can_prev.then(|| cmd(Button::Previous)), p.can_play_pause.then(|| cmd(toggle)), p.can_next.then(|| cmd(Button::Next)));
     }
-    let rows = list.len().div_ceil(4).max(1);
-    let step = ((area.h - 20.0) / rows as f32).min(176.0);
-    for (n, w) in list.iter().enumerate() {
-        let r = rect(13.0 + (n % 4) as f32 * 236.0, 13.0 + (n / 4) as f32 * step, PREVIEW.0, step - 6.0);
+    let (places, all) = cards(&list);
+    // Too many for the screen: all rows get lower.
+    let k = ((area.h - 2.0 * EDGE) / all.1.max(1.0)).min(1.0);
+    for (w, r) in list.iter().zip(places) {
+        let r = rect(EDGE + r.x, EDGE + r.y * k, r.w, r.h * k);
         let on = w.hwnd == st.active;
         if on {
             ui.p.fill(r, 15.0, c.accent.alpha(0.18));
@@ -550,10 +581,12 @@ fn preview(ui: &mut Ui, w: &Win, r: Rect, closes: bool, player: Option<&Player>)
     if shot.h <= 0.0 {
         return;
     }
-    ui.p.fill(shot, 9.0, ui.c.card);
     if !w.minimized {
         ui.out.thumbs.push((w.hwnd, shot));
-    } else if let Some(id) = ui.st.owner.get(&w.hwnd) {
+        return;
+    }
+    ui.p.fill(shot, 9.0, ui.c.card);
+    if let Some(id) = ui.st.owner.get(&w.hwnd) {
         if let (Some(p), Some(t), Some(cover)) = (player, &ui.st.track, &ui.st.cover) {
             if shot.h > 24.0 && p.app.eq_ignore_ascii_case(&t.app) {
                 let side = (shot.h - 16.0).min(104.0);
@@ -601,7 +634,7 @@ mod tests {
     fn example() -> State {
         let mut st = State::new(Default::default(), smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, lang: Default::default(), accent: None });
         st.owner.insert(1, "Player".into());
-        st.wins.push(Win { hwnd: 1, title: "Other.exe".into(), aumid: "Player.Id".into(), exe: r"C:\Apps\Player.exe".into(), pid: 1, minimized: false, monitor: 1 });
+        st.wins.push(Win { hwnd: 1, title: "Other.exe".into(), aumid: "Player.Id".into(), exe: r"C:\Apps\Player.exe".into(), pid: 1, minimized: false, monitor: 1, size: (0, 0) });
         for (key, app) in [(1, "Other.exe"), (2, "player.EXE")] {
             st.players.push(Player { key, app: app.into(), playing: key == 1, can_play_pause: true, can_prev: false, can_next: false });
         }
@@ -657,7 +690,29 @@ mod tests {
         st.cfg.home.media = false;
         assert_eq!(height, size(&st, ctx, &what).1 + TRANSPORT);
         st.cfg.home.media = true;
-        ctx.h = 300.0;
-        assert_eq!(size(&st, ctx, &what).1, 210.0);
+        ctx.h = 280.0;
+        assert_eq!(size(&st, ctx, &what).1, 190.0);
+    }
+
+    #[test]
+    fn cards_have_the_shape_of_their_windows() {
+        let mut w = example().wins.remove(0);
+        let mut of = |x, y| {
+            w.size = (x, y);
+            card(Some(&w))
+        };
+        let shot = |(w, h): (f32, f32)| (w - FRAME.0, h - FRAME.1);
+        for (x, y) in [(1920, 1080), (1347, 821), (3440, 1440), (1000, 1000)] {
+            let (a, b) = shot(of(x, y));
+            assert!((a / b - x as f32 / y as f32).abs() < 0.03 && a <= SHOT.0 && b <= SHOT.1, "{x}x{y}: {a}x{b}");
+        }
+        assert_eq!(shot(of(300, 1200)), (NARROW, SHOT.1));
+        assert_eq!(of(0, 0), of(1920, 1080));
+        // Rows that are not full stand in the middle.
+        let mut tall = w.clone();
+        (w.size, tall.size) = ((1920, 1080), (800, 1000));
+        let (at, all) = cards(&[&w, &w, &w, &w, &tall]);
+        assert_eq!((at[3].right(), at[4].bottom()), all);
+        assert!((at[4].cx() - all.0 / 2.0).abs() <= 1.0 && at[4].y == at[0].bottom() + BETWEEN);
     }
 }

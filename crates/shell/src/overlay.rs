@@ -38,6 +38,7 @@ pub struct Cargo {
     /// The pointer, on the desktop, and where on the picture it holds it, in units of the interface.
     pub at: (i32, i32),
     pub grip: (f32, f32),
+    pub size: (f32, f32),
     /// The part of the desktop where letting go puts it back.
     pub home: Rect,
     /// Where it goes when it is let go now, if anywhere.
@@ -117,6 +118,8 @@ pub struct Shown {
     /// An island under the pointer while it is being dragged, and the pointer's place.
     pub held: Option<(Island, f32)>,
     pub cargo: Option<Cargo>,
+    /// How far the settings were moved out of the middle.
+    pub moved: (f32, f32),
 }
 
 /// The layers of a screen, from the top.
@@ -145,6 +148,8 @@ pub struct Overlay {
     panels: ContainerVisual,
     touch: Touch,
     style: GlassStyle,
+    /// Of tooltips.
+    light: GlassStyle,
     wall: Option<Layer>,
     lens: Lens,
     thumbs: Thumbs,
@@ -211,6 +216,7 @@ impl Overlay {
             panels,
             touch,
             style: GlassStyle::new(gfx, Backdrop::Solid, scale, Self::shadow(st))?,
+            light: GlassStyle::small(gfx, Backdrop::Solid, scale, Self::shadow(st))?,
             wall: None,
             lens: Lens::new(gfx)?,
             thumbs: Thumbs::new(show),
@@ -270,10 +276,14 @@ impl Overlay {
             }
             None => Backdrop::Live,
         };
-        self.style = GlassStyle::new(&self.gfx, backdrop, self.scale, Self::shadow(st))?;
+        self.style = GlassStyle::new(&self.gfx, backdrop.clone(), self.scale, Self::shadow(st))?;
+        self.light = GlassStyle::small(&self.gfx, backdrop, self.scale, Self::shadow(st))?;
         let cx = Cx { gfx: &self.gfx, st, motion, ctx: self.ctx, scale: self.scale, lens: &self.lens };
-        for s in self.bar.iter_mut().map(|b| &mut b.1).chain([&mut self.pop, &mut self.sheet, &mut self.menu, &mut self.tip, &mut self.cargo].into_iter().flatten()) {
+        for s in self.bar.iter_mut().map(|b| &mut b.1).chain([&mut self.pop, &mut self.sheet, &mut self.menu, &mut self.cargo].into_iter().flatten()) {
             s.redo(&cx, &self.style, time)?;
+        }
+        if let Some(s) = &mut self.tip {
+            s.redo(&cx, &self.light, time)?;
         }
         self.target = None;
         self.touch.tint(&self.gfx, st.pal.accent.alpha(TOUCH))
@@ -409,6 +419,7 @@ impl Overlay {
         let rect_of = |p: &Panel| {
             let s = views::size(st, &sh, cx.ctx, &p.what);
             match &p.what {
+                What::Settings(_) => layout::moved(cx.ctx, s, shown.moved),
                 w if in_the_middle(w) => layout::middle(cx.ctx, s),
                 What::Menu(_) => layout::at(st, cx.ctx, p.from.x, p.from.y, s),
                 // Magnified apps reach above the bar.
@@ -429,7 +440,8 @@ impl Overlay {
                 }
                 (None, Some(p)) => {
                     let r = rect_of(&p);
-                    let s = Surface::new(&cx, &self.style, size, &p.what, r, anchor)?;
+                    let style = if matches!(p.what, What::Tip(_)) { &self.light } else { &self.style };
+                    let s = Surface::new(&cx, style, size, &p.what, r, anchor)?;
                     self.panels.Children()?.InsertAtTop(&s.glass.root)?;
                     let at = match &p.what {
                         What::Menu(_) => (p.from.x, p.from.y),
@@ -456,11 +468,19 @@ impl Overlay {
         Ok(())
     }
 
+    /// The settings go with the pointer. `by`: from the middle; comes back as far as the screen lets them.
+    pub fn move_sheet(&mut self, by: (f32, f32)) -> (f32, f32) {
+        let Some(s) = &mut self.sheet else { return by };
+        let size = (s.rect.w, s.rect.h);
+        let (home, r) = (layout::middle(self.ctx, size), layout::moved(self.ctx, size, by));
+        let _ = s.carry(r, self.scale);
+        (r.x - home.x, r.y - home.y)
+    }
+
     /// The picture of a carried window, if any of it is on this screen.
     fn card(&self, c: &Cargo) -> Option<Rect> {
         let (x, y) = self.point(c.at.0 - self.m.x, c.at.1 - self.m.y);
-        let (w, h) = views::widgets::PREVIEW;
-        let r = rect(x - c.grip.0, y - c.grip.1, w, h);
+        let r = rect(x - c.grip.0, y - c.grip.1, c.size.0, c.size.1);
         (r.right() > 0.0 && r.x < self.ctx.w && r.bottom() > 0.0 && r.y < self.ctx.h).then_some(r)
     }
     pub fn concerns(&self, c: &Cargo) -> bool {

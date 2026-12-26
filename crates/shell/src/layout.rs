@@ -96,6 +96,12 @@ pub fn at(st: &State, ctx: Ctx, x: f32, y: f32, s: (f32, f32)) -> Rect {
 pub fn middle(ctx: Ctx, s: (f32, f32)) -> Rect {
     rect(((ctx.w - s.0) / 2.0).round(), ((ctx.h - s.1) / 2.0 - 12.0).max(MARGIN).round(), s.0, s.1)
 }
+/// The same, taken from there by the user, but never off the screen.
+pub fn moved(ctx: Ctx, s: (f32, f32), by: (f32, f32)) -> Rect {
+    let r = middle(ctx, s);
+    let keep = |v: f32, size: f32, room: f32| v.round().clamp(MARGIN, (room - size - MARGIN).max(MARGIN));
+    rect(keep(r.x + by.0, s.0, ctx.w), keep(r.y + by.1, s.1, ctx.h), s.0, s.1)
+}
 
 #[cfg(test)]
 mod tests {
@@ -174,6 +180,17 @@ mod tests {
                     }
                 }
             }
+        }
+    }
+    #[test]
+    fn settings_stay_on_the_screen() {
+        let (ctx, _) = screen(1920.0, 1080.0);
+        let s = (860.0, 640.0);
+        assert_eq!(moved(ctx, s, (0.0, 0.0)), middle(ctx, s));
+        assert_eq!(moved(ctx, s, (100.0, -50.0)), middle(ctx, s).offset(100.0, -50.0));
+        for by in [(-5000.0, -5000.0), (5000.0, 5000.0)] {
+            let r = moved(ctx, s, by);
+            assert!(r.x >= MARGIN && r.y >= MARGIN && r.right() <= ctx.w - MARGIN && r.bottom() <= ctx.h - MARGIN, "{r:?}");
         }
     }
     #[test]

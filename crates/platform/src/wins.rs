@@ -32,6 +32,8 @@ pub struct Win {
     pub pid: u32,
     pub minimized: bool,
     pub monitor: isize,
+    /// As its live picture shows it, in pixels; nothing while it is minimized.
+    pub size: (i32, i32),
 }
 
 #[derive(Clone)]
@@ -63,6 +65,17 @@ pub fn title(h: isize) -> String {
     let mut b = [0u16; 512];
     let n = unsafe { GetWindowTextW(hwnd(h), &mut b) };
     String::from_utf16_lossy(&b[..n.max(0) as usize])
+}
+
+/// Without the invisible edges by which it is made larger.
+pub fn size(h: isize) -> (i32, i32) {
+    let mut r = RECT::default();
+    unsafe {
+        if IsIconic(hwnd(h)).as_bool() || DwmGetWindowAttribute(hwnd(h), DWMWA_EXTENDED_FRAME_BOUNDS, &mut r as *mut _ as _, size_of::<RECT>() as u32).is_err() {
+            return (0, 0);
+        }
+    }
+    (r.right - r.left, r.bottom - r.top)
 }
 
 /// A transparent window that lets clicks through.
@@ -149,7 +162,7 @@ impl Lister {
                 }
                 let o = owners.entry(id(h)).or_insert_with(|| owner_of(h)).clone();
                 let monitor = unsafe { MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST).0 as isize };
-                Some(Win { hwnd: id(h), title: t, aumid: o.aumid, exe: o.exe, pid: o.pid, minimized: unsafe { IsIconic(h).as_bool() }, monitor })
+                Some(Win { hwnd: id(h), title: t, aumid: o.aumid, exe: o.exe, pid: o.pid, minimized: unsafe { IsIconic(h).as_bool() }, monitor, size: size(id(h)) })
             })
             .collect();
         let live: std::collections::HashSet<isize> = out.iter().map(|w| w.hwnd).collect();

@@ -1,13 +1,18 @@
 //! What is playing, from whichever app plays it.
+use crate::audio::Ears;
 use crate::image::{self, Pixels};
+use crate::wins::Lister;
 use crate::Post;
-use std::sync::mpsc::{channel, Sender};
+use smooth_core::{players, tasks};
+use std::sync::mpsc::{channel, RecvTimeoutError, Sender};
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use windows::core::*;
 use windows::Foundation::TypedEventHandler;
 use windows::Media::Control::*;
 use windows::Storage::Streams::*;
+use windows::Win32::Foundation::{LPARAM, WPARAM};
+use windows::Win32::UI::WindowsAndMessaging::*;
 
 type Session = GlobalSystemMediaTransportControlsSession;
 type Manager = GlobalSystemMediaTransportControlsSessionManager;
@@ -68,6 +73,10 @@ pub enum Cmd {
     Other,
     Players,
     Preview(u64, Button),
+    /// A program started or stopped making a sound.
+    Sound,
+    /// Windows came, went or got another title.
+    Windows,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -150,6 +159,80 @@ impl Drop for Transport {
     fn drop(&mut self) {
         let _ = self.session.RemovePlaybackInfoChanged(self.token);
     }
+}
+
+/// `APPCOMMAND_MEDIA_…`, what the keys of a keyboard send.
+const NEXT_KEY: isize = 11;
+const PREV_KEY: isize = 12;
+const PLAY_KEY: isize = 14;
+/// They are silent for a moment between two songs. Only what lasts longer is a pause.
+const BREATH: Duration = Duration::from_millis(400);
+
+/// A player that does not tell Windows what it plays: a known program that made a sound, and its window.
+#[derive(Clone)]
+struct Quiet {
+    hwnd: isize,
+    app: String,
+    exe: String,
+    title: String,
+    playing: bool,
+    /// When this title was first seen. Where in it they are, they do not say.
+    at: Instant,
+}
+impl Quiet {
+    /// Not a number a session could have.
+    fn key(&self) -> u64 {
+        self.hwnd as u64 | 1 << 63
+    }
+    /// The same as the key of a keyboard would do, but only for this program.
+    fn press(&self, key: isize) {
+        unsafe {
+            let _ = PostMessageW(Some(crate::util::hwnd(self.hwnd)), WM_APPCOMMAND, WPARAM(self.hwnd as usize), LPARAM(key << 16));
+        }
+    }
+    fn player(&self) -> Player {
+        Player { key: self.key(), app: self.app.clone(), playing: self.playing, can_play_pause: true, can_prev: true, can_next: true }
+    }
+    fn track(&self, sources: usize) -> Track {
+        Track {
+            app: self.app.clone(),
+            title: self.title.clone(),
+            artist: players::name(&self.exe).unwrap_or_default().into(),
+            cover: None,
+            playing: self.playing,
+            position: 0.0,
+            duration: 0.0,
+            at: self.at,
+            can_next: true,
+            can_prev: true,
+            can_seek: false,
+            sources,
+        }
+    }
+}
+/// Look at them again. `loud`: the programs that make a sound now; `told`: who tells Windows by itself. The one that
+/// started last comes first, and one that stopped stays as long as something is open in it.
+fn quiet(was: &[Quiet], loud: &[String], told: &[String], list: &Lister) -> Vec<Quiet> {
+    let loud: Vec<_> = loud.iter().filter(|e| players::name(e).is_some()).collect();
+    if loud.is_empty() && was.is_empty() {
+        return vec![];
+    }
+    let mut out: Vec<Quiet> = vec![];
+    for w in list.list() {
+        let playing = loud.contains(&&w.exe);
+        let mine = |t: &String| tasks::media_owner(t, [("it", w.aumid.as_str(), w.exe.as_str())].into_iter()).is_some();
+        if !(playing || was.iter().any(|q| q.hwnd == w.hwnd)) || out.iter().any(|q| q.exe == w.exe) || told.iter().any(mine) {
+            continue;
+        }
+        // From one song to the next it may have no title for a moment.
+        let old = || was.iter().find(|q| playing && q.hwnd == w.hwnd).map(|q| q.title.clone());
+        let Some(title) = players::playing(&w.exe, &w.title).or_else(old) else { continue };
+        let at = was.iter().find(|q| q.hwnd == w.hwnd && q.title == title).map_or_else(Instant::now, |q| q.at);
+        out.push(Quiet { at, hwnd: w.hwnd, app: if w.aumid.is_empty() { w.exe.clone() } else { w.aumid }, exe: w.exe, title, playing });
+    }
+    let place = |q: &Quiet| was.iter().position(|o| o.hwnd == q.hwnd && (o.playing || !q.playing)).map_or(0, |i| i + 1);
+    out.sort_by_key(|q| (!q.playing, place(q)));
+    out
 }
 
 const TICKS: f64 = 1e7;
@@ -247,6 +330,14 @@ pub fn start(post: Post<Option<Track>>, post_players: Post<Vec<Player>>) -> Send
         let mut players = Vec::new();
         let mut sequence = 0;
         let mut all: Vec<Session> = vec![];
+        let send = own.clone();
+        let mut ears = Ears::new(true, move || _ = send.send(Cmd::Sound)).ok();
+        let (list, mut loud, mut silent) = (Lister::default(), ears.as_mut().map(Ears::active).unwrap_or_default(), vec![]);
+        // Whether one of those is shown, and which of the two sides played when that was decided.
+        let (mut aside, mut sides) = (false, (None, None));
+        // Paused from here: it stays, so that it can go on from here too.
+        let mut stay = false;
+        let (mut look, mut pause) = (true, None::<Instant>);
         loop {
             if cmd == Cmd::Sessions {
                 all = m.GetSessions().map(|v| v.into_iter().collect()).unwrap_or_default();
@@ -259,20 +350,45 @@ pub fn start(post: Post<Option<Track>>, post_players: Post<Vec<Player>>) -> Send
                     })
                     .collect();
             }
+            let name = |s: &Session| s.SourceAppUserModelId().map(|h| h.to_string()).unwrap_or_default();
+            if look || cmd == Cmd::Sessions {
+                silent = quiet(&silent, &loud, &all.iter().map(name).collect::<Vec<_>>(), &list);
+            }
             if let Cmd::Preview(key, button) = cmd {
+                if let Some(q) = silent.iter().find(|q| q.key() == key) {
+                    match button {
+                        Button::Previous => q.press(PREV_KEY),
+                        Button::Next => q.press(NEXT_KEY),
+                        Button::Play | Button::Pause if q.playing == (button == Button::Pause) => q.press(PLAY_KEY),
+                        _ => {}
+                    }
+                }
                 if let Some(p) = transports.iter().find(|p| p.key == key) {
                     let _ = p.press(button);
                 }
             }
-            if matches!(cmd, Cmd::Sessions | Cmd::Players) {
-                let next: Vec<_> = transports.iter().filter_map(|p| p.state().ok()).collect();
+            if look || matches!(cmd, Cmd::Sessions | Cmd::Players) {
+                let next: Vec<_> = transports.iter().filter_map(|p| p.state().ok()).chain(silent.iter().map(Quiet::player)).collect();
                 if players != next {
                     players = next;
                     post_players(players.clone());
                 }
             }
-            let name = |s: &Session| s.SourceAppUserModelId().map(|h| h.to_string()).unwrap_or_default();
-            if cmd == Cmd::Other && all.len() > 1 {
+            let sources = all.len() + !silent.is_empty() as usize;
+            let mut chose = false;
+            if cmd == Cmd::Other && !silent.is_empty() && !all.is_empty() {
+                // They come after the last of the others, and after them it starts again.
+                let last = watch.as_ref().is_none_or(|w| all.last().is_some_and(|s| name(s) == name(&w.session)));
+                chose = true;
+                if aside {
+                    (aside, picked) = (false, Some(name(&all[0])));
+                } else if last {
+                    aside = true;
+                } else {
+                    chose = false;
+                }
+            }
+            if cmd == Cmd::Other && all.len() > 1 && !chose {
                 let at = watch.as_ref().and_then(|w| all.iter().position(|s| name(s) == name(&w.session))).unwrap_or(0);
                 picked = Some(name(&all[(at + 1) % all.len()]));
             }
@@ -284,9 +400,20 @@ pub fn start(post: Post<Option<Track>>, post_players: Post<Vec<Player>>) -> Send
                     cmd = Cmd::Song;
                 }
             }
+            let key = match cmd {
+                Cmd::Toggle => Some(PLAY_KEY),
+                Cmd::Next => Some(NEXT_KEY),
+                Cmd::Prev => Some(PREV_KEY),
+                _ => None,
+            };
+            if let (true, Some(q), Some(key)) = (aside, silent.first(), key) {
+                q.press(key);
+                stay = cmd == Cmd::Toggle && q.playing;
+            }
             if let Some(w) = &watch {
                 let s = &w.session;
                 let _ = match cmd {
+                    _ if aside => Ok(()),
                     Cmd::Toggle => s.TryTogglePlayPauseAsync().map(|_| ()),
                     Cmd::Next => s.TrySkipNextAsync().map(|_| ()),
                     Cmd::Prev => s.TrySkipPreviousAsync().map(|_| ()),
@@ -308,21 +435,47 @@ pub fn start(post: Post<Option<Track>>, post_players: Post<Vec<Player>>) -> Send
             } else {
                 song = Default::default();
             }
-            let now = watch.as_ref().and_then(|w| read(&w.session, &song, all.len()).ok()).filter(|t| !t.title.is_empty());
+            let now = watch.as_ref().and_then(|w| read(&w.session, &song, sources).ok()).filter(|t| !t.title.is_empty());
+            let play = (silent.first().map(|q| q.playing), now.as_ref().map(|t| t.playing));
+            if play != sides && !chose && !(std::mem::take(&mut stay) && play.0.is_some()) {
+                aside = players::prefer(play.0, play.1, aside);
+            }
+            sides = play;
+            let now = if aside { silent.first().map(|q| q.track(sources)) } else { now };
             if now != last {
                 last = now.clone();
                 post(now);
             }
-            cmd = match rx.recv() {
+            let next = match pause {
+                Some(t) => rx.recv_timeout(t.saturating_duration_since(Instant::now())),
+                None => rx.recv().map_err(|_| RecvTimeoutError::Disconnected),
+            };
+            cmd = match next {
                 Ok(c) => c,
+                Err(RecvTimeoutError::Timeout) => Cmd::Sound,
                 Err(_) => break,
             };
             // Players announce every change several times over.
-            while cmd == Cmd::Changed {
+            let mut heard = false;
+            look = false;
+            while matches!(cmd, Cmd::Changed | Cmd::Sound | Cmd::Windows) {
+                heard |= cmd == Cmd::Sound;
+                look |= cmd != Cmd::Changed;
                 match rx.try_recv() {
                     Ok(c) => cmd = c,
                     Err(_) => break,
                 }
+            }
+            if heard {
+                let mut now = ears.as_mut().map(Ears::active).unwrap_or_default();
+                let stopped: Vec<_> = silent.iter().filter(|q| q.playing && !now.contains(&q.exe)).map(|q| q.exe.clone()).collect();
+                if stopped.is_empty() || pause.is_some_and(|t| t <= Instant::now()) {
+                    pause = None;
+                } else {
+                    pause.get_or_insert(Instant::now() + BREATH);
+                    now.extend(stopped);
+                }
+                loud = now;
             }
         }
     });

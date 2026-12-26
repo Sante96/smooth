@@ -47,6 +47,11 @@ those who use Smooth: what they will notice, in plain words.
 
 ### Better
 
+- Players that do not tell Windows what they play are in the pill, too: mpv before 0.39, VLC, MPC-HC, foobar2000, PotPlayer and others. The title and the
+  buttons work; the cover and the position in the song they keep to themselves.
+- The settings can be moved: hold them where there is no button. They stay there until Smooth starts again.
+- The pictures of windows above the bar have the shape of their windows, without a border around them.
+- Tooltips have a small, soft shadow, and the dark band under the bar is gone.
 - The colour follows a live wallpaper (Wallpaper Engine and its like) within about a second. It took up to a minute before. The old
   colour fades into the new one.
 - What lies under the pointer is lit by a soft light in your colour that moves along with it, instead of being covered by a plain grey.

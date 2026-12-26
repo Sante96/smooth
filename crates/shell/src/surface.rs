@@ -1017,6 +1017,11 @@ impl Surface {
         self.rect = r;
         self.glass.move_to(self.shape(cx, r), spring)
     }
+    /// To another place at once, as it is.
+    pub fn carry(&mut self, r: Rect, scale: f32) -> Result<()> {
+        self.rect = r;
+        self.glass.move_to(Shape { rect: px(r, scale), radius: views::radius(&self.what, r.h) * scale }, None)
+    }
     /// Colours or sizes changed: start over. With a `time` the old look fades into the new one.
     pub fn redo(&mut self, cx: &Cx, style: &GlassStyle, time: Duration) -> Result<()> {
         self.glass.style(style, &cx.st.pal, time)?;

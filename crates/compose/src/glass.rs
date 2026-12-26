@@ -49,7 +49,15 @@ pub struct GlassStyle {
 
 impl GlassStyle {
     pub fn new(gfx: &Rc<Gfx>, backdrop: Backdrop, scale: f32, strength: f32) -> Result<GlassStyle> {
-        let (reach, corner) = ((16.0 * scale).round(), (22.0 * scale).round());
+        // Reach and corner together fit twice into the bar with its shadow. Where they do not, a dark band shows below.
+        Self::with(gfx, backdrop, scale, strength, 16.0, 19.0)
+    }
+    /// For what is too small for a wide shadow, such as tooltips.
+    pub fn small(gfx: &Rc<Gfx>, backdrop: Backdrop, scale: f32, strength: f32) -> Result<GlassStyle> {
+        Self::with(gfx, backdrop, scale, strength * 0.5, 7.0, 10.0)
+    }
+    fn with(gfx: &Rc<Gfx>, backdrop: Backdrop, scale: f32, strength: f32, reach: f32, corner: f32) -> Result<GlassStyle> {
+        let (reach, corner) = ((reach * scale).round(), (corner * scale).round());
         let inset = reach + corner;
         let n = (inset * 2.0) as u32 + 2;
         let px = shadow_pixels(n, reach, corner, strength);

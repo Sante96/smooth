@@ -1446,6 +1446,8 @@ impl App {
         }
         if tasks != st.tasks || list != st.wins {
             self.dirty |= topic::APPS;
+            // Some players say only there what they play.
+            let _ = self.to.media.send(os::media::Cmd::Windows);
         }
         st.attention.retain(|h| owner.contains_key(h));
         (st.wins, st.owner, st.tasks) = (list, owner, tasks);
@@ -1650,6 +1652,7 @@ impl App {
             let button = bar.page.out.spots.iter().find(|b| matches!(&b.act, Act::Toggle(w) if w == target));
             Some(button.map_or(bar.rect, |b| b.r.offset(bar.rect.x, bar.rect.y)))
         });
+        self.measure(&what);
         let fresh = self.panel() != Some(&what);
         let was = std::mem::take(&mut self.soft);
         self.shown.panel = Some(Panel { what: what.clone(), monitor, from: from.unwrap_or(rect(0.0, 0.0, 0.0, 0.0)) });
@@ -1681,10 +1684,19 @@ impl App {
     }
     /// Open by pointing: no keyboard, and it leaves with the pointer.
     pub fn open_soft(&mut self, what: What, monitor: isize, from: Rect) {
+        self.measure(&what);
         self.shown.panel = Some(Panel { what, monitor, from });
         self.shown.tip = None;
         self.soft = true;
         self.dirty |= topic::VIEW;
+    }
+    /// Nobody says when a window got another size, and its picture has to fit.
+    fn measure(&mut self, what: &What) {
+        if matches!(what, What::Windows(_)) {
+            for w in &mut self.st.wins {
+                w.size = wins::size(w.hwnd);
+            }
+        }
     }
     /// Have ready what a panel is going to show.
     fn prepare(&mut self, w: &What) {

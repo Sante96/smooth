@@ -41,6 +41,8 @@ pub enum Grab {
     Island(Island),
     /// A window hanging on the pointer by its picture.
     Window,
+    /// The settings, held at this distance from where they would be in the middle.
+    Sheet(f32, f32),
 }
 
 /// Pointer travel that turns a click into a drag.
@@ -157,7 +159,7 @@ impl App {
                         // An earlier press does not count.
                         util::pressed(VK_ESCAPE);
                         self.grab = Grab::Window;
-                        self.shown.cargo = Some(Cargo { win, at: self.last, grip: (px - r.x, py - r.y), home, to: None });
+                        self.shown.cargo = Some(Cargo { win, at: self.last, grip: (px - r.x, py - r.y), size: (r.w, r.h), home, to: None });
                         self.haul();
                     }
                     _ => {}
@@ -177,6 +179,7 @@ impl App {
                 self.drag_island(n, i, x);
             }
             Grab::Window => {}
+            Grab::Sheet(gx, gy) => self.shown.moved = self.screens[n].move_sheet((x - gx, y - gy)),
         }
     }
 
@@ -376,6 +379,11 @@ impl App {
                 self.open_menu(What::Menu(Menu::Bar), self.screens[n].m.id, x, y);
             } else {
                 self.set_field(self.home_field());
+                if slot == Slot::Sheet && button == Button::Left && matches!(self.panel(), Some(What::Settings(_))) {
+                    let (dx, dy) = self.shown.moved;
+                    win::capture(Some(h));
+                    self.grab = Grab::Sheet(x - dx, y - dy);
+                }
             }
             return;
         };
@@ -492,6 +500,7 @@ impl App {
                 self.dirty |= topic::VIEW;
             }
             Grab::Window => self.drop_window(),
+            Grab::Sheet(..) => self.dirty |= topic::VIEW,
             _ => {}
         }
         // What was pressed may have taken the bar off this screen.
@@ -523,6 +532,7 @@ impl App {
                 self.shown.cargo = None;
                 self.dirty |= topic::VIEW;
             }
+            Grab::Sheet(..) => self.dirty |= topic::VIEW,
             Grab::Text(..) => {}
         }
     }

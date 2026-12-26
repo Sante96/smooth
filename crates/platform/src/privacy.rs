@@ -64,14 +64,14 @@ pub fn watch(post: Post<InUse>) {
         }
         let (Ok(e), Ok(mic)) = (CreateEventW(None, false, false, None), CreateEventW(None, false, false, None)) else { return };
         // Not every version of Windows writes down who uses the microphone, so we check the sound system.
-        let mut ears = Ears::new(move || drop(SetEvent(mic))).ok();
+        let mut ears = Ears::new(false, move || drop(SetEvent(mic))).ok();
         let mut last = InUse::default();
         let mut written = true;
         loop {
             if written && RegNotifyChangeKeyValue(k, true, REG_NOTIFY_CHANGE_NAME | REG_NOTIFY_CHANGE_LAST_SET, Some(e), true).is_err() {
                 return;
             }
-            let mut now = InUse { microphone: ears.as_mut().map(|e| e.recording()).unwrap_or_default(), camera: using("webcam") };
+            let mut now = InUse { microphone: ears.as_mut().map(|e| e.active()).unwrap_or_default(), camera: using("webcam") };
             // Windows' own parts are not worth an alert.
             for v in [&mut now.microphone, &mut now.camera] {
                 v.retain(|p| !p.to_lowercase().contains("\\windows\\system32\\"));

@@ -179,22 +179,23 @@ fn sessions(d: &IMMDevice) -> Vec<Session> {
     out
 }
 
-/// Tracks which programs use a microphone.
+/// Tracks which programs use a microphone, or make a sound.
 pub struct Ears {
     e: IMMDeviceEnumerator,
+    flow: EDataFlow,
     listener: ComObject<Listener>,
-    /// Our event subscriptions. Must be kept alive, and renewed on each call to `recording`.
+    /// Our event subscriptions. Must be kept alive, and renewed on each call to `active`.
     held: Vec<(IAudioSessionManager2, Vec<Control>)>,
 }
 impl Ears {
-    /// `changed` is called on other threads and must return at once. After it, ask `recording` again.
-    pub fn new(changed: impl Fn() + 'static) -> Result<Ears> {
-        let ears = Ears { e: enumerator()?, listener: ComObject::new(Listener(Box::new(changed))), held: vec![] };
+    /// `changed` is called on other threads and must return at once. After it, ask `active` again.
+    pub fn new(speakers: bool, changed: impl Fn() + 'static) -> Result<Ears> {
+        let ears = Ears { e: enumerator()?, flow: if speakers { eRender } else { eCapture }, listener: ComObject::new(Listener(Box::new(changed))), held: vec![] };
         unsafe { ears.e.RegisterEndpointNotificationCallback(&ears.listener.to_interface::<IMMNotificationClient>())? };
         Ok(ears)
     }
     /// Register before reading so we don't miss any events.
-    pub fn recording(&mut self) -> Vec<String> {
+    pub fn active(&mut self) -> Vec<String> {
         let (on_new, on_state): (IAudioSessionNotification, IAudioSessionEvents) = (self.listener.to_interface(), self.listener.to_interface());
         let mut out = vec![];
         unsafe {
@@ -202,7 +203,7 @@ impl Ears {
                 let _ = m.UnregisterSessionNotification(&on_new);
                 list.iter().for_each(|c| drop(c.0.UnregisterAudioSessionNotification(&on_state)));
             }
-            let Ok(all) = self.e.EnumAudioEndpoints(eCapture, DEVICE_STATE_ACTIVE) else { return out };
+            let Ok(all) = self.e.EnumAudioEndpoints(self.flow, DEVICE_STATE_ACTIVE) else { return out };
             for d in (0..all.GetCount().unwrap_or(0)).filter_map(|i| all.Item(i).ok()) {
                 let Ok(m) = d.Activate::<IAudioSessionManager2>(CLSCTX_ALL, None) else { continue };
                 let _ = m.RegisterSessionNotification(&on_new);
