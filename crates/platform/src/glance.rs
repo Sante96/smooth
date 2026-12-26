@@ -12,11 +12,11 @@ use windows::Media::Core::MediaSource;
 use windows::Media::Playback::{MediaPlaybackState, MediaPlayer, MediaPlayerSurface};
 use windows::Storage::StorageFile;
 use windows::Storage::Streams::{DataReader, InMemoryRandomAccessStream};
-use windows::UI::Composition::Compositor;
 use windows::Win32::Foundation::SIZE;
 use windows::Win32::Graphics::Gdi::DeleteObject;
 use windows::Win32::UI::Shell::Common::{PERCEIVED, PERCEIVED_TYPE_AUDIO, PERCEIVED_TYPE_VIDEO};
 use windows::Win32::UI::Shell::*;
+use windows::UI::Composition::Compositor;
 
 pub enum Inside {
     /// The picture, a page, a frame of the film.

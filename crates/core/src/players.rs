@@ -93,7 +93,9 @@ mod tests {
         ] {
             assert_eq!(song(exe, title).as_deref(), Some(want), "{title}");
         }
-        for (exe, title) in [("mpv", "No file - mpv"), ("mpv", "mpv"), ("vlc", "VLC media player"), ("foobar2000", "foobar2000 v1.6.16"), ("mpc-be64", "MPC-BE x64 1.7.2"), ("notepad", "Song.mp3 - Notepad")] {
+        for (exe, title) in
+            [("mpv", "No file - mpv"), ("mpv", "mpv"), ("vlc", "VLC media player"), ("foobar2000", "foobar2000 v1.6.16"), ("mpc-be64", "MPC-BE x64 1.7.2"), ("notepad", "Song.mp3 - Notepad")]
+        {
             assert_eq!(song(exe, title), None, "{title}");
         }
         assert_eq!((name(r"C:\VLC\vlc.exe"), name("chrome.exe"), name("")), (Some("VLC"), None, None));

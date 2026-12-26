@@ -395,7 +395,11 @@ impl Face {
             let _ = unsafe { GetCursorPos(&mut p) };
             let inside = unsafe { WindowFromPoint(p) } == hwnd(self.h);
             let _ = unsafe { ScreenToClient(hwnd(self.h), &mut p) };
-            if inside { p } else { POINT { x: -1, y: -1 } }
+            if inside {
+                p
+            } else {
+                POINT { x: -1, y: -1 }
+            }
         });
         let (x, y) = (p.x as f32 / self.k.scale - ROOM, p.y as f32 / self.k.scale - ROOM);
         let on = self.surface.page.hit(x, y);
@@ -438,12 +442,15 @@ impl Face {
             return Some((l.id, if yes { JobAct::Press(s.usual) } else { JobAct::Stop }));
         }
         let clash = matches!(l.seen.stage, Stage::Asking(os::Question::Clash(..)));
-        Some((l.id, match (yes, clash) {
-            (true, true) => JobAct::Clash(Answer::Replace),
-            (true, false) => JobAct::Yes,
-            (false, true) => JobAct::Stop,
-            (false, false) => JobAct::No,
-        }))
+        Some((
+            l.id,
+            match (yes, clash) {
+                (true, true) => JobAct::Clash(Answer::Replace),
+                (true, false) => JobAct::Yes,
+                (false, true) => JobAct::Stop,
+                (false, false) => JobAct::No,
+            },
+        ))
     }
     fn key(&mut self, k: VIRTUAL_KEY) -> Option<(u32, JobAct)> {
         let all = self.surface.page.order();
@@ -454,7 +461,13 @@ impl Face {
             VK_TAB | VK_LEFT | VK_RIGHT | VK_UP | VK_DOWN if n > 0 => {
                 let to = match at {
                     Some(i) => (i + if back { n - 1 } else { 1 }) % n,
-                    None => if back { n - 1 } else { 0 },
+                    None => {
+                        if back {
+                            n - 1
+                        } else {
+                            0
+                        }
+                    }
                 };
                 self.stand_on(Some(all[to]));
                 None
@@ -519,7 +532,13 @@ fn hear(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> Option<isize> {
                 let f = c.as_ref()?;
                 let (x, y) = (p.x as f32 / f.k.scale - ROOM, p.y as f32 / f.k.scale - ROOM);
                 let inside = rect(0.0, 0.0, f.size.0, f.size.1).contains(x, y);
-                Some(if f.surface.page.hit(x, y).is_some() { HTCLIENT } else if inside { HTCAPTION } else { 0 })
+                Some(if f.surface.page.hit(x, y).is_some() {
+                    HTCLIENT
+                } else if inside {
+                    HTCAPTION
+                } else {
+                    0
+                })
             });
             return Some(match on {
                 // The shadow is not there.

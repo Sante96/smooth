@@ -2,6 +2,7 @@
 //! breaks there breaks alone. The other half of this file is how the bar speaks to these windows.
 mod fly;
 use crate::app::file;
+use crate::glance::{Peek, Sight, Wanted};
 use crate::input::{field_key, NOTCH};
 use crate::stage::{self, Stage};
 use crate::state::{Act, Favourite, Field, FilesAct, FilesMenu, Recent, State, What};
@@ -22,7 +23,6 @@ use smooth_core::i18n::tr;
 use smooth_core::{rect, store, Rect};
 use smooth_motion::Motion;
 use smooth_platform::folder::{self, can_paste, way_to, Folder, News, Step, Work};
-use crate::glance::{Peek, Sight, Wanted};
 use smooth_platform::glance::{self, Film, Inside};
 use smooth_platform::image::Pixels;
 use smooth_platform::menus::{self, Native};
@@ -49,9 +49,9 @@ use windows::Win32::System::WinRT::Composition::ICompositorDesktopInterop;
 use windows::Win32::UI::HiDpi::*;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
-use windows_numerics::{Vector2, Vector3};
 use windows::UI::Composition::Desktop::DesktopWindowTarget;
 use windows::UI::Composition::{ContainerVisual, InsetClip, SpriteVisual};
+use windows_numerics::{Vector2, Vector3};
 
 const CLASS: PCWSTR = w!("SmoothFiles");
 /// Whose window it is: a copy with other data is another program.

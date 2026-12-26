@@ -43,7 +43,12 @@ impl Drop for Thing {
 
 pub enum Task {
     /// `cut`: they were cut, and the clipboard had this number then.
-    Carry { from: Vec<PathBuf>, into: PathBuf, moving: bool, cut: Option<u32> },
+    Carry {
+        from: Vec<PathBuf>,
+        into: PathBuf,
+        moving: bool,
+        cut: Option<u32>,
+    },
     /// Into the bin.
     Bin(Vec<Thing>),
     /// For ever.
@@ -444,7 +449,11 @@ impl Job {
                 op.PerformOperations()?;
                 // Now and then it gives up without a reason.
                 let quiet = op.GetAnyOperationsAborted()?.as_bool() && refused.load(SeqCst) == 0 && !self.stopping();
-                if quiet { Err(E_FAIL.into()) } else { Ok(()) }
+                if quiet {
+                    Err(E_FAIL.into())
+                } else {
+                    Ok(())
+                }
             }
         };
         // With the reasons known there is nothing more in this one.
@@ -473,7 +482,13 @@ fn hand(op: &IFileOperation, steps: &[Step], moving: bool) -> Vec<Fault> {
         };
         last = Some((s.into.clone(), to.clone()));
         let i = item(&s.from)?;
-        unsafe { if moving { op.MoveItem(&i, &to, None, None) } else { op.CopyItem(&i, &to, None, None) } }
+        unsafe {
+            if moving {
+                op.MoveItem(&i, &to, None, None)
+            } else {
+                op.CopyItem(&i, &to, None, None)
+            }
+        }
     };
     steps.iter().filter_map(|s| one(s).err().map(|e| Fault { path: s.from.clone(), into: Some(s.into.clone()), why: e.code() })).collect()
 }
@@ -716,7 +731,11 @@ pub(crate) fn dropped(d: &IDataObject, into: PathBuf, effect: DROPEFFECT) -> Opt
 }
 /// What the program is told that the files came from: they are where they belong, and it has nothing left to delete.
 pub(crate) fn done(effect: DROPEFFECT) -> DROPEFFECT {
-    if effect == DROPEFFECT_MOVE { DROPEFFECT_NONE } else { effect }
+    if effect == DROPEFFECT_MOVE {
+        DROPEFFECT_NONE
+    } else {
+        effect
+    }
 }
 /// What is on the clipboard, to be put into this folder.
 pub(crate) fn pasted(into: PathBuf) -> Option<Task> {

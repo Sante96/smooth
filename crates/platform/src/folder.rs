@@ -7,7 +7,7 @@ use crate::slide::{paper, Morph, Shot, Slide, Still, Way};
 use crate::util::{hwnd, id, take};
 use crate::wheel::Beat;
 use smooth_core::color::{rgb, Color};
-use smooth_core::files::{Asked, extra, on_disk, typed, unused, By, Deed, Extra, Group, Look, Order, Target, BIN};
+use smooth_core::files::{extra, on_disk, typed, unused, Asked, By, Deed, Extra, Group, Look, Order, Target, BIN};
 use smooth_core::i18n::tr;
 use std::cell::{Cell, RefCell};
 use std::ffi::c_void;
@@ -2163,9 +2163,7 @@ mod tests {
             }
             press(&f, VK_RETURN);
             let say = RefCell::new(None);
-            until("is asked", || {
-                say.borrow_mut().is_some() || said.try_recv().is_ok_and(|s| say.replace(Some(s)).is_none())
-            });
+            until("is asked", || say.borrow_mut().is_some() || said.try_recv().is_ok_and(|s| say.replace(Some(s)).is_none()));
             let say = say.take().unwrap();
             assert!(!say.title.is_empty() && !say.text.is_empty() && say.usual < say.buttons.len(), "{say:?}");
             until("is answered", || focused().0 != "#32770" && !ok || there(to));

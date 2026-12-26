@@ -57,7 +57,11 @@ pub fn handed(arg: &str) -> Result<Target, String> {
     // To whoever takes a command apart, the backslash of a drive belongs to the quote behind it.
     let p = arg.strip_suffix('"').map_or(arg.into(), |a| format!("{a}\\"));
     let (low, known) = (p.to_uppercase(), [THIS_PC, GALLERY, NETWORK, LINUX, BIN]);
-    if on_disk(&p) || known.iter().any(|k| low.starts_with(k)) { Ok(Target::Folder(p)) } else { Err(p) }
+    if on_disk(&p) || known.iter().any(|k| low.starts_with(k)) {
+        Ok(Target::Folder(p))
+    } else {
+        Err(p)
+    }
 }
 
 /// Where a window is to stand: `--at=x,y,width,height`.

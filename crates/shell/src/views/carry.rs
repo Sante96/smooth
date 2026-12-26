@@ -1,12 +1,12 @@
 //! Files on their way: how far they are, and what has to be decided about them.
 use crate::state::*;
 use crate::ui::*;
+use smooth_compose::painter::{Align, TextStyle};
 use smooth_core::carry::{Answer, Pace};
 use smooth_core::color::Color;
 use smooth_core::date::{clock, minutes, span, Date};
 use smooth_core::i18n::{plural, tr};
 use smooth_core::{rect, Rect};
-use smooth_compose::painter::{Align, TextStyle};
 use smooth_platform::boxes::Say;
 use smooth_platform::carry::{Kind as Task, Question, Side, Stage};
 use smooth_platform::util::to_local;
@@ -394,7 +394,14 @@ mod tests {
         let _queue = crate::render::queue().unwrap();
         let gfx = smooth_compose::Gfx::new().unwrap();
         let clash = [Stop, Clash(Answer::Skip), Clash(Answer::Both), Clash(Answer::Replace), All];
-        for (what, all) in [("clash", &clash[..]), ("erase", &[Stop, No, Yes]), ("failed", &[Stop, No, Yes]), ("box", &[Stop, All, Press(0), Press(1)]), ("empty", &[Stop, No, Yes]), ("", &[Stop, Pause, Stop, Pause])] {
+        for (what, all) in [
+            ("clash", &clash[..]),
+            ("erase", &[Stop, No, Yes]),
+            ("failed", &[Stop, No, Yes]),
+            ("box", &[Stop, All, Press(0), Press(1)]),
+            ("empty", &[Stop, No, Yes]),
+            ("", &[Stop, Pause, Stop, Pause]),
+        ] {
             let mut st = crate::render::demo(true, None, None);
             crate::render::loads(&mut st, what);
             let (w, h) = size(&st);

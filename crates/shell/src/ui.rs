@@ -229,10 +229,12 @@ impl Way {
         p.fill(r, 0.0, self.col.alpha(0.1));
         let n = self.line.len();
         // Without the small teeth, and up to the end of the last part.
-        let calm: Vec<f32> = (0..=n).map(|i| {
-            let near = &self.line[i.saturating_sub(2)..(i + 2).min(n)];
-            near.iter().sum::<f32>() / near.len() as f32
-        }).collect();
+        let calm: Vec<f32> = (0..=n)
+            .map(|i| {
+                let near = &self.line[i.saturating_sub(2)..(i + 2).min(n)];
+                near.iter().sum::<f32>() / near.len() as f32
+            })
+            .collect();
         let r = rect(r.x, r.y, r.w * n as f32 / smooth_core::carry::Pace::PARTS as f32, r.h);
         p.chart(r, &calm, 7.0, self.col.alpha(0.16), false);
         p.chart(r, &calm, 2.0, self.col, true);

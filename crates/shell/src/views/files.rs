@@ -315,7 +315,10 @@ pub fn lines(f: &FilesView, m: FilesMenu) -> Vec<Line> {
         FilesMenu::Age => {
             let to = |age, label| Some((if f.sift.age == age { g::CHECK } else { ' ' }, label, FilesAct::Sift(Sift { age, ..f.sift })));
             let mut all = vec![to(None, tr("Any time")), None];
-            all.extend([(Age::Today, tr("Today")), (Age::Week, tr("Last 7 days")), (Age::Month, tr("Last 30 days")), (Age::Year, tr("This year")), (Age::Older, tr("Before this year"))].map(|(a, l)| to(Some(a), l)));
+            all.extend(
+                [(Age::Today, tr("Today")), (Age::Week, tr("Last 7 days")), (Age::Month, tr("Last 30 days")), (Age::Year, tr("This year")), (Age::Older, tr("Before this year"))]
+                    .map(|(a, l)| to(Some(a), l)),
+            );
             all
         }
         FilesMenu::Bulk => {
@@ -396,7 +399,17 @@ pub fn lines(f: &FilesView, m: FilesMenu) -> Vec<Line> {
             let by = |b, label| Some((mark(f.order.is_some_and(|o| o.by == b)), label, FilesAct::Sort(Order { by: b, down })));
             // Sorted by something else, it is the names whose direction one chooses.
             let to = |d, label| Some((mark(f.order.is_some() && down == d), label, FilesAct::Sort(Order { by: f.order.map_or(By::Name, |o| o.by), down: d })));
-            vec![by(By::Name, tr("Name")), by(By::Date, tr("Date modified")), by(By::Size, tr("Size")), by(By::Kind, tr("Type")), None, to(false, tr("Ascending")), to(true, tr("Descending")), None, Some((' ', tr("Groups"), FilesAct::Menu(FilesMenu::Group)))]
+            vec![
+                by(By::Name, tr("Name")),
+                by(By::Date, tr("Date modified")),
+                by(By::Size, tr("Size")),
+                by(By::Kind, tr("Type")),
+                None,
+                to(false, tr("Ascending")),
+                to(true, tr("Descending")),
+                None,
+                Some((' ', tr("Groups"), FilesAct::Menu(FilesMenu::Group))),
+            ]
         }
     }
 }
@@ -967,7 +980,10 @@ mod tests {
         st.files.sift = Sift { genre: Some(Genre::Document), age: Some(Age::Month), bulk: Some(Bulk::Large) };
         for w in [560.0, 720.0, 965.0, 1180.0] {
             let (all, _) = spots(&st, w, 600.0);
-            let row: Vec<_> = all.iter().filter(|s| matches!(&s.act, Act::Files(FilesAct::Menu(m)) if !matches!(m, FilesMenu::Tab(_) | FilesMenu::Place(_))) || matches!(s.act, Act::Files(FilesAct::Do(_)))).collect();
+            let row: Vec<_> = all
+                .iter()
+                .filter(|s| matches!(&s.act, Act::Files(FilesAct::Menu(m)) if !matches!(m, FilesMenu::Tab(_) | FilesMenu::Place(_))) || matches!(s.act, Act::Files(FilesAct::Do(_))))
+                .collect();
             let names: Vec<_> = row.iter().map(|s| s.label.as_str()).collect();
             assert_eq!(names[..3], ["Type: Documents", "Date: Last 30 days", "Size: 100 MB to 1 GB"], "{w}");
             assert!(!names.contains(&"New"));

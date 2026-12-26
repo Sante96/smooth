@@ -291,9 +291,17 @@ pub fn loads(st: &mut State, what: &str) {
     st.jobs = match what {
         "clash" => vec![ask(Kind::Copy, 5, "", Question::Clash(side("Sunset.jpg", false, 4_300_000, 1_776_000_000), side("Sunset.jpg", false, 3_100_000, 1_770_000_000), 4))],
         "erase" => vec![ask(Kind::Erase, 7, "", Question::Erase(7, some()))],
-        "failed" => vec![ask(Kind::Move, 3, "", Question::Failed(2, vec![("Budget 2026.xlsx".into(), tr("It is open in another program").into()), ("Holidays".into(), tr("There is not enough room").into())]))],
+        "failed" => {
+            vec![ask(Kind::Move, 3, "", Question::Failed(2, vec![("Budget 2026.xlsx".into(), tr("It is open in another program").into()), ("Holidays".into(), tr("There is not enough room").into())]))]
+        }
         "box" => {
-            let say = Say { title: "Rename".into(), text: "If you change how the name ends, the file may not be usable any more. Do you want to change it?".into(), check: Some(("Do not ask again".into(), false)), buttons: vec!["Yes".into(), "No".into()], usual: 0 };
+            let say = Say {
+                title: "Rename".into(),
+                text: "If you change how the name ends, the file may not be usable any more. Do you want to change it?".into(),
+                check: Some(("Do not ask again".into(), false)),
+                buttons: vec!["Yes".into(), "No".into()],
+                usual: 0,
+            };
             vec![ask(Kind::Box, 0, "", Question::Box(say))]
         }
         "empty" => vec![ask(Kind::Empty, 0, "", Question::Empty(214, 3_400_000_000))],
