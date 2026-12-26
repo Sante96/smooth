@@ -97,6 +97,8 @@ struct Desk {
     open: Cell<bool>,
     /// Where the next one is wanted meanwhile.
     next: Cell<Option<(i32, i32)>>,
+    /// Something was chosen in a menu, and may still be at work at the end.
+    used: Cell<bool>,
     /// The folder on the desktop that was clicked last.
     folder: RefCell<Option<String>>,
 }
@@ -208,6 +210,7 @@ impl Desk {
         // What is started now may come to the front. Until it has, or as long as it takes, clicks are for Windows.
         wins::let_forward();
         right::BUSY.store(true, Relaxed);
+        self.used.set(true);
         let run = || menu.run(id, (x, y));
         // The desktop is as large as all screens.
         let owner = if list.desktop { self.h } else { list.root };
@@ -278,7 +281,7 @@ pub fn run(args: &[String]) {
         // Never seen, but it can be in front.
         let h = CreateWindowExW(WS_EX_TOOLWINDOW, CLASS, w!("Smooth"), WS_POPUP, 0, 0, 0, 0, None, None, Some(hi.into()), None)?;
         SetWindowLongPtrW(h, GWLP_USERDATA, owner as isize);
-        let d = Desk { h: id(h), gfx: Gfx::new()?, look: RefCell::new(dressed(accent)), open: Default::default(), next: Default::default(), folder: Default::default() };
+        let d = Desk { h: id(h), gfx: Gfx::new()?, look: RefCell::new(dressed(accent)), open: Default::default(), next: Default::default(), used: Default::default(), folder: Default::default() };
         DESK.set(Some(Rc::new(d)));
         Ok::<_, Error>(id(h))
     })();
@@ -327,7 +330,9 @@ pub fn run(args: &[String]) {
     right::stop();
     // Nobody is to find it any more, but files on their way arrive.
     win::destroy(h);
-    work.wait();
+    if DESK.with_borrow(|d| d.as_ref().is_some_and(|d| d.used.get())) {
+        work.wait();
+    }
     carry::forget();
     // What is drawn has to go before the queue it is drawn with.
     popup::forget();
