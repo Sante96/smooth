@@ -284,7 +284,9 @@ gives the beat, and ends with the glide.
 
 At the top and the bottom the files fade out, as in the start menu, and not at an end that has been reached (`Eye::melt`). It is painted into the list, because
 nothing that lies above a dark list could bring back the glass behind it. It is as deep as what is out of sight there, up to 26 pixels, however high a row
-is. When the depth of it changes, all of the list is painted.
+is. When its depth or its place changes, the list is painted again where it was and where it is now. While somebody pulls at the edge of the window
+nobody else gets time to paint, so the list is painted at once then (`Folder::follow`), and a window that gets lower shrinks its list first: it would cut
+off the edge where the files fade out.
 
 The frame that one draws around files is painted blue into the list, and Windows offers no other colour. It is always the same mixture, so
 `platform/rubber.rs` takes it out again and puts ours in; if the edge is not where it should be, the blue one stays. The bubble with what Windows knows

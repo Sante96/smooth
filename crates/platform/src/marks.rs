@@ -83,8 +83,8 @@ struct Eye {
     top: Cell<Option<POINT>>,
     /// Where the names of the columns ended when they were last painted.
     head: Cell<i32>,
-    /// How far the files faded out at the top and at the bottom then.
-    soft: Cell<[i32; 2]>,
+    /// Where the files faded out then.
+    edge: Cell<Edge>,
     /// It is painted for a picture that will move, and whoever moves that lets it fade out.
     plain: Cell<bool>,
     /// The left button went down on the names of the columns; then the list as it was painted since.
@@ -122,7 +122,7 @@ pub(crate) fn watch(h: HWND, dark: bool, accent: Rc<Cell<Color>>, view: Option<I
             wheel: Default::default(),
             top: Default::default(),
             head: Default::default(),
-            soft: Default::default(),
+            edge: Default::default(),
             plain: Default::default(),
             pull: Default::default(),
             lines: Default::default(),
@@ -895,11 +895,17 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM, _: usize, 
             if !e.drops.replace(true) {
                 stand_in(h, Rc::downgrade(&e));
             }
-            let soft = e.edge(h).soft;
+            let edge = e.edge(h);
             let pulls = e.pull.borrow().is_some() && GetCapture() == h && !e.plain.get();
-            if e.soft.replace(soft) != soft || e.band.is_on() || pulls {
+            let was = e.edge.replace(edge);
+            if e.band.is_on() || pulls {
                 // The frame around files is found by its edges, so all of them have to be there.
                 let _ = InvalidateRect(Some(h), None, false);
+            } else if was != edge {
+                let w = on_screen(h).right - on_screen(h).left;
+                for (y, high, _) in was.strips().into_iter().chain(edge.strips()) {
+                    let _ = InvalidateRect(Some(h), Some(&RECT { left: 0, top: y, right: w, bottom: y + high }), false);
+                }
             }
             let fresh = CreateRectRgn(0, 0, 0, 0);
             GetUpdateRgn(h, fresh, false);

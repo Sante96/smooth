@@ -279,6 +279,17 @@ impl Shared {
     fn window(&self) -> Option<HWND> {
         unsafe { self.eb.cast::<IOleWindow>().ok()?.GetWindow().ok() }
     }
+    /// Where it is in the window around it.
+    fn at(&self) -> Option<[i32; 4]> {
+        let h = self.window()?;
+        unsafe {
+            let mut r = RECT::default();
+            GetWindowRect(h, &mut r).ok()?;
+            let mut at = [POINT { x: r.left, y: r.top }];
+            MapWindowPoints(None, GetParent(h).ok(), &mut at);
+            Some([at[0].x, at[0].y, r.right - r.left, r.bottom - r.top])
+        }
+    }
     /// Cut off what is not to be seen: the corners, or everything.
     fn trim(&self, h: HWND, all: bool) {
         unsafe {
@@ -1198,6 +1209,16 @@ impl Folder {
         }
         self.s.round.set(round);
         self.s.shape();
+    }
+    /// The same while somebody pulls at the edge of the window. That gives nobody else time to paint, and what fades out would trail behind.
+    pub fn follow(&self, r: [i32; 4], round: i32) {
+        if self.s.at() == Some(r) && self.s.round.get() == round {
+            return;
+        }
+        self.place(r, round);
+        if !self.s.hidden.get() && !self.s.covered.get() {
+            let _ = unsafe { RedrawWindow(self.s.window(), None, None, RDW_ALLCHILDREN | RDW_UPDATENOW) };
+        }
     }
     /// The window is about to grow or shrink until the list has this place. Until `land` pictures of it are seen, as large as `glide` says.
     pub fn lift(&self, r: [i32; 4]) {

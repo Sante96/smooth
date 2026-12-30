@@ -14,6 +14,7 @@ those who use Smooth: what they will notice, in plain words.
 
 - The Windows key opened the Start menu of Windows while a program that runs as administrator was in front. Now Smooth's opens there as well.
 - After a folder window was made larger, the first row of large icons could be cut off at the top instead of fading out.
+- While a folder window was pulled larger or smaller, its files were cut off at the bottom or faded out twice. Now that stays as it is.
 - The light under the pointer had other corners than the pill while that showed a notification.
 
 ## 0.5.3

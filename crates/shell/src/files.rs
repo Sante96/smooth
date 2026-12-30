@@ -997,9 +997,11 @@ impl Win {
         [r.x, r.y, r.w, r.h].map(|v| v as i32)
     }
     fn put(&self, f: &Folder) {
-        let size = self.face.borrow().size;
-        let k = self.face.borrow().scale;
-        f.place(self.room_for(size, k), (LIST_ROUND * k).ceil() as i32);
+        f.place(self.room(), self.round());
+    }
+    /// How round the corners of the list are.
+    fn round(&self) -> i32 {
+        (LIST_ROUND * self.face.borrow().scale).ceil() as i32
     }
     /// Make the list of a tab, and send it there.
     fn fill(self: &Rc<Self>, t: &Rc<Tab>, to: &Target) -> Result<()> {
@@ -1886,8 +1888,10 @@ impl Win {
             f.wide();
         }
         self.lay(w, h);
-        if let Some(f) = self.folder() {
-            self.put(&f);
+        match self.folder() {
+            Some(f) if self.leap.get() => self.put(&f),
+            Some(f) => f.follow(self.room(), self.round()),
+            None => {}
         }
         if self.leap.take() {
             let now = |how| unsafe {
@@ -2603,7 +2607,13 @@ impl Win {
                     // It takes long to fill a larger place. Until it has, the window stays as it is.
                     if let (true, Some(f)) = (cx * cy > w * high, self.folder().filter(|_| !self.tab().home())) {
                         let k = self.face.borrow().scale;
-                        f.brace(self.room_for((cx as f32 / k, cy as f32 / k), k), (LIST_ROUND * k).ceil() as i32);
+                        f.brace(self.room_for((cx as f32 / k, cy as f32 / k), k), self.round());
+                    }
+                } else if !p.flags.contains(SWP_NOSIZE) && p.x > -32000 && cy < high && !self.growing() {
+                    // A smaller window would cut off the edge where the files fade out, so the list goes first.
+                    if let Some(f) = self.folder() {
+                        let k = self.face.borrow().scale;
+                        f.follow(self.room_for((cx.min(w) as f32 / k, cy.min(high) as f32 / k), k), self.round());
                     }
                 }
                 return None;
