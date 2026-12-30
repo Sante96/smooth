@@ -360,7 +360,7 @@ fn rows(l: &mut List, p: Page) {
                     l.ui.center(k, r, 12.5, 600, l.ui.c.dim);
                 }
             }
-            l.note(tr("While a window that runs as administrator is in front, Windows keeps these keys to itself."));
+            l.note(tr("While a window that runs as administrator is in front, Windows keeps Alt+Tab and the volume keys to itself."));
         }
         Page::Ai => {
             l.section(tr("Where the numbers come from"));

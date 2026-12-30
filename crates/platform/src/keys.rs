@@ -2,7 +2,8 @@
 //! rest of the program does, typing stays immediate.
 use crate::Post;
 use std::cell::RefCell;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, AtomicU64, Ordering::Relaxed};
+use windows::core::w;
 use windows::Win32::Foundation::*;
 use windows::Win32::System::SystemInformation::GetTickCount64;
 use windows::Win32::System::Threading::*;
@@ -44,6 +45,75 @@ static THREAD: AtomicU32 = AtomicU32::new(0);
 /// When keys for a screenshot were pressed last, in milliseconds since the start of Windows; 0 for never.
 static SNIP: AtomicU64 = AtomicU64::new(0);
 
+// While a program with more rights than ours is in front the hook hears nothing, but a hotkey is heard. So the Windows key is
+// one then, and an invisible window of ours takes the keyboard before the key is released: from there on the hook hears
+// everything again, and the Start of Windows does not open.
+
+/// That window; 0 without one.
+static STAND_IN: AtomicIsize = AtomicIsize::new(0);
+/// Whose keyboard it has.
+static BEHIND: AtomicIsize = AtomicIsize::new(0);
+/// Whether the program in front has more rights.
+static DEAF: AtomicBool = AtomicBool::new(false);
+const HOTKEYS: [(i32, VIRTUAL_KEY); 2] = [(1, VK_LWIN), (2, VK_RWIN)];
+const AGREE: u32 = WM_APP;
+
+/// Another program is in front, and the hook hears nothing there. Or the key is ours now, or no longer.
+pub fn deaf(yes: bool) {
+    DEAF.store(yes, Relaxed);
+    let t = THREAD.load(Relaxed);
+    if t != 0 {
+        let _ = unsafe { PostThreadMessageW(t, AGREE, WPARAM(0), LPARAM(0)) };
+    }
+}
+/// The window that somebody is working in, if this one is in front.
+pub(crate) fn behind(front: isize) -> isize {
+    if front != 0 && front == STAND_IN.load(Relaxed) {
+        BEHIND.load(Relaxed)
+    } else {
+        front
+    }
+}
+fn standing_in() -> bool {
+    let w = STAND_IN.load(Relaxed);
+    w != 0 && unsafe { GetForegroundWindow() }.0 as isize == w
+}
+/// The Windows key went down. If the hook did not hear it, take the keyboard.
+fn stand_in(vk: u16) {
+    if !WIN.load(Relaxed) || standing_in() || STATE.with_borrow(|s| s.0.win) {
+        return;
+    }
+    unsafe {
+        BEHIND.store(GetForegroundWindow().0 as isize, Relaxed);
+        let _ = SetForegroundWindow(HWND(STAND_IN.load(Relaxed) as _));
+        if !standing_in() {
+            // The Start of Windows opens, and the shell replaces it.
+            return;
+        }
+        if GetAsyncKeyState(vk as i32) < 0 {
+            STATE.with_borrow_mut(|s| s.0.step(vk, true, &On::default(), GetTickCount64() as u32, false));
+            return;
+        }
+    }
+    // It is up already.
+    mask_key();
+    STATE.with_borrow(|s| s.1.iter().for_each(|p| p(Key::Win)));
+}
+/// Give the keyboard back, unless something else has it by now.
+fn step_back() {
+    if standing_in() {
+        let _ = unsafe { SetForegroundWindow(HWND(BEHIND.load(Relaxed) as _)) };
+    }
+}
+/// Whether whoever was in front should get the keyboard back after this key: it was not for us.
+fn for_them(vk: u16, down: bool, v: &Verdict) -> bool {
+    match VIRTUAL_KEY(vk) {
+        VK_LWIN | VK_RWIN => !down && v.key.is_none(),
+        VK_SHIFT | VK_LSHIFT | VK_RSHIFT | VK_CONTROL | VK_LCONTROL | VK_RCONTROL | VK_MENU | VK_LMENU | VK_RMENU => false,
+        _ => down && !v.swallow,
+    }
+}
+
 /// Seconds since keys for a screenshot were pressed: Print Screen or Win+Shift+S.
 pub fn since_snip() -> Option<u64> {
     let t = SNIP.load(Relaxed);
@@ -83,6 +153,7 @@ struct Verdict {
     mask: bool,
     key: Option<Key>,
 }
+#[derive(Default)]
 struct On {
     win: bool,
     alt_tab: bool,
@@ -334,6 +405,9 @@ unsafe extern "system" fn hook(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
                 if v.mask {
                     mask_key();
                 }
+                if for_them(k.vkCode as u16, down, &v) {
+                    step_back();
+                }
                 if v.swallow {
                     return LRESULT(1);
                 }
@@ -353,10 +427,38 @@ pub fn start(post: Post<Key>) {
         let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL);
         STATE.set((Machine::default(), Some(post)));
         let h = SetWindowsHookExW(WH_KEYBOARD_LL, Some(hook), None, 0);
+        // It has to be shown to get the keyboard, so it lies beside all screens.
+        let window = CreateWindowExW(WS_EX_TOOLWINDOW, w!("STATIC"), w!("Smooth"), WS_POPUP, -32000, -32000, 1, 1, None, None, None, None);
+        if let Ok(w) = &window {
+            let _ = ShowWindow(*w, SW_SHOWNOACTIVATE);
+        }
+        STAND_IN.store(window.as_ref().map_or(0, |w| w.0 as isize), Relaxed);
         THREAD.store(GetCurrentThreadId(), Relaxed);
         let _ = tx.send(());
+        let mut hot = false;
+        let mut agree = |end: bool| {
+            let want = !end && window.is_ok() && WIN.load(Relaxed) && DEAF.load(Relaxed);
+            if std::mem::replace(&mut hot, want) != want {
+                for (id, v) in HOTKEYS {
+                    let _ = if want { RegisterHotKey(None, id, MOD_WIN | MOD_NOREPEAT, v.0 as u32) } else { UnregisterHotKey(None, id) };
+                }
+            }
+        };
+        agree(false);
         let mut m = MSG::default();
-        while GetMessageW(&mut m, None, 0, 0).as_bool() {}
+        while GetMessageW(&mut m, None, 0, 0).as_bool() {
+            match m.message {
+                WM_HOTKEY => stand_in((m.lParam.0 >> 16) as u16),
+                AGREE if m.hwnd.is_invalid() => agree(false),
+                _ => drop(DispatchMessageW(&m)),
+            }
+        }
+        agree(true);
+        step_back();
+        STAND_IN.store(0, Relaxed);
+        if let Ok(w) = window {
+            let _ = DestroyWindow(w);
+        }
         if let Ok(h) = h {
             let _ = UnhookWindowsHookEx(h);
         }
@@ -404,6 +506,39 @@ mod tests {
         for keys in [&[(LWIN, true), (0x45, true), (0x45, false), (LWIN, false)][..], &[(LWIN, true), (VK_LSHIFT.0, true), (0x53, true), (0x53, false), (VK_LSHIFT.0, false), (LWIN, false)]] {
             assert!(run(&mut Machine::default(), &ALL, keys).iter().all(|v| *v == Verdict::default()));
         }
+    }
+    #[test]
+    fn what_is_not_for_us_goes_to_whoever_was_in_front() {
+        let ours = Verdict { swallow: true, ..Default::default() };
+        // Win+D and the end of it; our own Win+1 and a press of Win alone keep the keyboard.
+        assert!(for_them(0x44, true, &Verdict::default()) && for_them(LWIN, false, &Verdict::default()));
+        assert!(!for_them(0x31, true, &ours) && !for_them(LWIN, false, &Verdict { key: Some(Key::Win), ..Default::default() }));
+        // Win+Shift+S has only begun.
+        assert!(!for_them(LWIN, true, &Verdict::default()) && !for_them(VK_LSHIFT.0, true, &Verdict::default()));
+    }
+    /// The keyboard is taken for a moment, as if the key had been pressed where the hook hears nothing.
+    #[test]
+    #[ignore = "needs a desktop"]
+    fn a_key_the_hook_did_not_hear_is_answered() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        WIN.store(true, Relaxed);
+        start(std::sync::Arc::new(move |k| {
+            let _ = tx.send(k);
+        }));
+        deaf(true);
+        let before = crate::wins::foreground();
+        assert!(before != 0 && !standing_in());
+        let _right = Right::earn();
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        let press = LPARAM((LWIN as isize) << 16);
+        unsafe { PostThreadMessageW(THREAD.load(Relaxed), WM_HOTKEY, WPARAM(1), press) }.unwrap();
+        assert_eq!(rx.recv_timeout(std::time::Duration::from_secs(2)), Ok(Key::Win));
+        assert!(standing_in());
+        assert_eq!(crate::wins::foreground(), before, "nobody else hears of it");
+        stop();
+        WIN.store(false, Relaxed);
+        assert!(!standing_in());
+        assert_eq!(crate::wins::foreground(), before, "it is given back");
     }
     #[test]
     fn numbered_apps() {

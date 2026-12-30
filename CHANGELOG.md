@@ -12,8 +12,7 @@ those who use Smooth: what they will notice, in plain words.
 
 ### Fixed
 
-- The Windows key opened the Start menu of Windows while a program that runs as administrator was in front. Now Smooth's opens there as well, after that
-  of Windows was there for a moment.
+- The Windows key opened the Start menu of Windows while a program that runs as administrator was in front. Now Smooth's opens there as well.
 - After a folder window was made larger, the first row of large icons could be cut off at the top instead of fading out.
 - The light under the pointer had other corners than the pill while that showed a notification.
 

@@ -194,8 +194,8 @@ omettere entrambi. Per più account scrivi una lista di questi, oppure `{"accoun
 - I desktop virtuali e Win+Tab restano di Windows.
 - Un programma che avvia da solo Esplora file ottiene ancora Esplora file, e *Proprietà* è la finestra di Windows.
 - Luce notturna e trasmissione dello schermo non hanno un'interfaccia pubblica, quindi quei riquadri aprono la pagina che Windows ha per loro.
-- Mentre è in primo piano un programma avviato come amministratore, Windows non passa i suoi tasti ai programmi normali: lì il tasto Windows apre il
-  menu di Smooth un istante dopo, e Alt+Tab è quello di Windows.
+- Mentre è in primo piano un programma avviato come amministratore, Windows non passa i suoi tasti ai programmi normali: il tasto Windows
+  funziona lo stesso, ma Alt+Tab è quello di Windows.
 - Alcune parti sono state provate solo con dati inventati, perché il computer su cui sono state scritte non ha l'hardware: batteria, luminosità dei
   portatili, connessione a una rete Wi-Fi.
 - Mai provati: schermi touch, metodi di input (IME), giochi a schermo intero esclusivo, ARM64.

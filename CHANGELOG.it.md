@@ -12,8 +12,7 @@ Smooth: quello che si nota, in parole semplici. Le versioni prima della 0.5.1 so
 
 ### Corretto
 
-- Il tasto Windows apriva il menu Start di Windows quando era in primo piano un programma avviato come amministratore. Ora anche lì si apre quello di Smooth,
-  dopo che quello di Windows si è visto per un istante.
+- Il tasto Windows apriva il menu Start di Windows quando era in primo piano un programma avviato come amministratore. Ora anche lì si apre quello di Smooth.
 - Dopo aver allargato una finestra delle cartelle, la prima riga di icone grandi poteva restare tagliata di netto in alto invece di sfumare.
 - Quando la pillola mostrava una notifica, l'evidenziato sotto il mouse aveva angoli diversi dai suoi.
 

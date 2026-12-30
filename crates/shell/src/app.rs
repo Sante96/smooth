@@ -1029,6 +1029,7 @@ impl App {
             Msg::Windows(wins::Change::List) => self.after(Tick::Windows, 40),
             Msg::Windows(wins::Change::Foreground) => {
                 self.tray_foreground(false);
+                self.listen();
                 self.replace_start();
                 if self.game {
                     self.after(Tick::Windows, 40);
@@ -1371,7 +1372,12 @@ impl App {
         } else {
             keys::stop();
         }
+        self.listen();
         self.desk();
+    }
+    /// Keys are heard in another way while a program that runs as administrator is in front.
+    fn listen(&self) {
+        keys::deaf(wins::elevated(wins::pid(util::hwnd(wins::foreground()))));
     }
     /// Our menu on the desktop and in Explorer, and the folders on the desktop. A game gets the mouse without anybody in between.
     fn desk(&self) {

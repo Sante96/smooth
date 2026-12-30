@@ -126,8 +126,10 @@ goes where its press went: if Windows saw Ctrl go down and not come up, it would
 During a full-screen game only the Windows key and its shortcuts stay ours, or the Start of Windows would open over it. Alt+Tab, the volume keys
 and Win+V go to Windows until the game is over.
 
-The hook hears nothing while a program that runs as administrator is in front, so there the key opens the Start of Windows. But everybody is told which
-window comes to the front: when it is that one it is closed, and ours opens (`shell/start.rs`). It can be seen for a moment.
+The hook hears nothing while a program that runs as administrator is in front, but a hotkey is heard. So only then the Windows key is one, and when it goes down
+an invisible window of ours takes the keyboard (`stand_in`). From there on the hook hears everything, the release too, and the Start of Windows does not
+open. A key that is not for us gives the keyboard back first. Should Windows refuse any of this, its Start opens; everybody is told which window comes to
+the front, so then it is closed and ours takes its place (`shell/start.rs`).
 
 Not everything that changes the volume is a key. A gesture on the touchpad goes straight to Explorer, which shows its bubble. When that window
 appears and the volume changes at the same moment, the window is hidden and the pill speaks instead (`core/bubble.rs`). One without the other is
