@@ -31,6 +31,7 @@ finché non lo attivi.
 
 ### Migliorato
 
+- La × di una finestra delle cartelle ha sotto il mouse una luce rossa sfumata, non più un riquadro rosso pieno.
 - Alt+Tab elenca le finestre in base a quando le hai usate, con le righe centrate. Ogni finestra ha sempre la sua × in vista.
 - Smooth si calma mentre Windows risparmia energia, e segue i temi a contrasto elevato di Windows.
 - Un clic su una notifica porta alla conversazione, non solo alla finestra.

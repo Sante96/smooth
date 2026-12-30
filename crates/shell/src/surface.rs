@@ -8,7 +8,7 @@ use smooth_compose::parts::{self, glide, push, soft_edges, Caret, Frame, Lens, M
 use smooth_compose::play;
 use smooth_compose::reading::reads_rtl;
 use smooth_compose::{Gfx, Glass, GlassStyle, Layer, Shape};
-use smooth_core::color::{rgb, Color};
+use smooth_core::color::Color;
 use smooth_core::config::Edge;
 use smooth_core::date::Date;
 use smooth_core::start::{Target, Tile, Zone};
@@ -131,12 +131,12 @@ struct Body {
     out: Out,
 }
 
-/// What shows where the pointer is: a light, or a frame in a contrast theme.
-fn hover(cx: &Cx, area: (f32, f32)) -> Result<Frame> {
+/// What shows where the pointer is: a light, or a frame in a contrast theme. `bad`: it closes something, so the light is red.
+fn hover(cx: &Cx, area: (f32, f32), bad: bool) -> Result<Frame> {
     let pal = &cx.st.pal;
     match pal.edge {
-        Some(_) => Frame::new(cx.gfx, area, (2.0 * cx.scale).round(), pal.accent),
-        None => Frame::soft(cx.gfx, area, pal.glow),
+        Some(_) => Frame::new(cx.gfx, area, (2.0 * cx.scale).round(), if bad { pal.bad } else { pal.accent }),
+        None => Frame::soft(cx.gfx, area, if bad { pal.bad.alpha(0.2) } else { pal.glow }),
     }
 }
 
@@ -151,7 +151,7 @@ impl Body {
         clip.SetClip(&c.CreateInsetClip()?)?;
         let scroller = c.CreateContainerVisual()?;
         clip.Children()?.InsertAtTop(&scroller)?;
-        let hover = hover(cx, (a.w, total * k))?;
+        let hover = hover(cx, (a.w, total * k), false)?;
         scroller.Children()?.InsertAtTop(&hover.visual)?;
         let thumb = c.CreateSpriteVisual()?;
         thumb.SetBrush(&c.CreateColorBrushWithColor(smooth_compose::glass::ui_color(cx.st.pal.faint))?)?;
@@ -1150,6 +1150,10 @@ impl Page {
                 let _ = f.shine((x - dx) * k, (y - dy) * k, REACH * k);
             }
         }
+        // As small as the button, or one would only see a red plate.
+        if let Some(f) = &self.alarm {
+            let _ = f.shine(x * k, y * k, 26.0 * k);
+        }
     }
     pub fn hover(&mut self, cx: &Cx, p: Option<Place>) -> Result<()> {
         let k = cx.scale;
@@ -1158,9 +1162,7 @@ impl Page {
         let bad = p.and_then(|p| self.spot(p)).is_some_and(|s| s.bad);
         if let Some((_, r, q)) = glow.filter(|_| bad) {
             if self.alarm.is_none() {
-                let pal = &cx.st.pal;
-                let red = if pal.dark { rgb(0xc42b1c) } else { pal.bad.alpha(0.6) };
-                let f = Frame::new(cx.gfx, (self.size.w, self.size.h), 0.0, red)?;
+                let f = hover(cx, (self.size.w, self.size.h), true)?;
                 self.root.Children()?.InsertBelow(&f.visual, &self.chrome.visual)?;
                 self.alarm = Some(f);
             }
@@ -1173,7 +1175,7 @@ impl Page {
         match glow {
             Some((Place::Chrome(_), r, q)) => {
                 if self.hover.is_none() {
-                    let f = hover(cx, (self.size.w, self.size.h))?;
+                    let f = hover(cx, (self.size.w, self.size.h), false)?;
                     self.root.Children()?.InsertAbove(&f.visual, &self.chrome.visual)?;
                     self.hover = Some(f);
                 }

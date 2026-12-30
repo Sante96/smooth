@@ -29,6 +29,7 @@ the [list of the original](https://github.com/fursonek/smooth/blob/main/CHANGELO
 
 ### Better
 
+- The × of a folder window has a soft red light under the pointer instead of a solid red plate.
 - Alt+Tab lists windows by when you used them, and the rows are centred. Every window keeps its × in view.
 - Smooth calms down while Windows saves energy, and follows the contrast themes of Windows.
 - A click on a notification leads to the conversation, not only to the window.
