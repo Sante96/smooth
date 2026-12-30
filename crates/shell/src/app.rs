@@ -47,6 +47,10 @@ pub enum Tick {
     /// Is anything covering a screen?
     Look,
     Cover,
+    /// Is the Start menu of Windows gone?
+    Start,
+    /// Does a banner that was put away have to come back?
+    Banner,
     Tip,
     /// The pointer left a preview.
     Unhover,
@@ -216,6 +220,9 @@ pub struct App {
     pub shots: smooth_core::stash::ShotOffers,
     /// What Windows shows the volume in, and whether the pill does it instead.
     bubble: (isize, smooth_core::bubble::Bubble),
+    banner: smooth_core::banner::Banner,
+    /// The Start menu of Windows, where the key does not reach us.
+    pub theirs: crate::start::Theirs,
     /// The last version of a screenshot that is being drawn on.
     pub sketch: Option<u64>,
     /// What is being dragged into another program.
@@ -348,6 +355,8 @@ impl App {
             flight: None,
             shots: Default::default(),
             bubble: Default::default(),
+            banner: Default::default(),
+            theirs: Default::default(),
             sketch: None,
             taking: None,
             reveal: false,
@@ -358,6 +367,7 @@ impl App {
             quit: false,
         };
         a.tidy();
+        a.banners();
         a.look();
         a.windows();
         a.build()?;
@@ -652,6 +662,12 @@ impl App {
                 self.after(Tick::Look, 2000);
             }
             Tick::Cover => taskbar::cover(),
+            Tick::Start => self.replace_start(),
+            Tick::Banner => {
+                if self.banner.missed() {
+                    wins::let_banner();
+                }
+            }
             Tick::Tip => self.show_tip(),
             Tick::Held => self.held(),
             Tick::Unhover => {
@@ -1013,11 +1029,19 @@ impl App {
             Msg::Windows(wins::Change::List) => self.after(Tick::Windows, 40),
             Msg::Windows(wins::Change::Foreground) => {
                 self.tray_foreground(false);
+                self.replace_start();
                 if self.game {
                     self.after(Tick::Windows, 40);
                 }
             }
             Msg::Windows(wins::Change::Moved) => self.after(Tick::Look, 60),
+            Msg::Windows(wins::Change::Banner) => {
+                let _ = self.to.notes.send(notify::Cmd::Look);
+                if self.banner.shown(Instant::now()) {
+                    wins::let_banner();
+                }
+                self.later(Tick::Banner, 2500);
+            }
             Msg::Windows(wins::Change::Bubble(h)) => {
                 self.bubble.0 = h;
                 if self.bubble.1.window(Instant::now()) {
@@ -1675,6 +1699,9 @@ impl App {
         self.focus = None;
         self.set_field(None);
         if fresh {
+            if what == What::Start {
+                self.theirs.opened();
+            }
             self.switch_cursor = matches!(what, What::Switcher).then(|| self.pointer());
         }
         if fresh || was {
@@ -1773,6 +1800,9 @@ impl App {
         self.close_menu();
         self.shown.tip = None;
         let Some(p) = self.shown.panel.take() else { return };
+        if p.what == What::Start {
+            self.theirs.closed();
+        }
         self.commit_field();
         self.set_field(None);
         self.forget_password();
@@ -1837,6 +1867,13 @@ impl App {
             notify::Event::All(v, new) => {
                 self.st.notes_denied = false;
                 self.st.notes = v;
+                if !new.is_empty() {
+                    self.banner.told(Instant::now());
+                }
+                // Even from an app that is muted. The banner may be a moment behind.
+                if self.st.notes.iter().any(|n| n.asks && new.contains(&n.id)) && !wins::let_banner() {
+                    self.banner.asked(Instant::now());
+                }
                 // Pictures of people go when their messages do.
                 let notes = &self.st.notes;
                 self.st.icons.borrow_mut().retain(|k, _| k.strip_prefix(FACE).is_none_or(|p| notes.iter().any(|n| n.face.as_ref().is_some_and(|f| f.path == p))));
@@ -1846,7 +1883,16 @@ impl App {
                 }
             }
         }
+        self.banners();
         self.dirty |= topic::NOTES;
+    }
+    /// What we show needs no banner of Windows. While we may not read it, there is only the banner.
+    fn banners(&self) {
+        let c = &self.st.cfg.alerts;
+        let off = c.in_pill && c.only_ours && !self.st.notes_denied && !self.run.trial && !self.run.hands_off;
+        if wins::NO_BANNERS.swap(off, Relaxed) && !off {
+            wins::let_banner();
+        }
     }
     pub fn quiet(&self) -> bool {
         self.st.cfg.alerts.do_not_disturb || self.st.timer.as_ref().is_some_and(|t| t.focus && t.paused.is_none())
@@ -1882,7 +1928,7 @@ impl App {
     }
     /// A message of our own.
     pub fn say(&mut self, title: &str, body: &str) {
-        let n = notify::Note { id: 0, app: smooth_core::APP.into(), aumid: String::new(), title: title.into(), body: body.into(), at: util::now(), face: None, link: None };
+        let n = notify::Note { id: 0, app: smooth_core::APP.into(), aumid: String::new(), title: title.into(), body: body.into(), at: util::now(), face: None, link: None, asks: false };
         self.st.toast = Some(Toast { note: n, until: Instant::now() + Duration::from_secs(self.st.cfg.alerts.seconds as u64), to: To::Sender });
         crate::uia::announce(self, &format!("{title} {body}"));
         self.dirty |= topic::NOTES;
@@ -1964,7 +2010,7 @@ impl App {
                 let id = self.st.apps.iter().find(|a| a.target.eq_ignore_ascii_case(&exe)).map_or(exe, |a| a.id.clone());
                 if !self.st.cfg.alerts.muted.contains(&id) {
                     let app = self.st.app_name(&id);
-                    self.toast(notify::Note { id: 0, app, aumid: id, title, body, at: util::now(), face: None, link: None });
+                    self.toast(notify::Note { id: 0, app, aumid: id, title, body, at: util::now(), face: None, link: None, asks: false });
                 }
             }
         }
@@ -2161,6 +2207,7 @@ impl App {
             self.st.events.clear();
             self.later(Tick::Calendars, 0);
         }
+        self.banners();
         if was.alerts.agents != now.alerts.agents {
             self.after(Tick::Agents, 0);
         }

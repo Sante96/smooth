@@ -219,6 +219,11 @@ fn selected(v: &VARIANT) -> Vec<IAccessible> {
     }
     all
 }
+/// How deep files fade out at an end with so much `left` to scroll, where a `page` of that is `high`: as deep as what is out of sight, but no more than `most`.
+/// A list counts a hundred for a row, however high it is.
+fn depth(left: i32, page: i32, high: i32, most: f32) -> i32 {
+    (left.max(0) as f32 * high.max(0) as f32 / page.max(1) as f32).min(most) as i32
+}
 /// How much of a pixel with this middle belongs to a box with round corners.
 fn cover(x: f32, y: f32, w: f32, h: f32, round: f32) -> f32 {
     let (a, b) = ((x - w / 2.0).abs() - w / 2.0 + round, (y - h / 2.0).abs() - h / 2.0 + round);
@@ -521,20 +526,20 @@ impl Eye {
         }
         self.list.get()
     }
-    /// How far the files fade out at the top and at the bottom, instead of being cut off. Not at all at an end that has been reached.
-    fn soft(&self, h: HWND) -> [i32; 2] {
-        let upright = |b: &HWND| unsafe { IsWindowVisible(*b).as_bool() && GetWindowLongW(*b, GWL_STYLE) & SBS_VERT != 0 };
-        let Some(s) = bars(h).into_iter().find(upright).and_then(crate::scrollbar::numbers) else { return [0; 2] };
-        let (all, done) = (crate::scrollbar::way(&s), s.nPos - s.nMin);
-        // A list counts a hundred for a row.
-        [done, all - done].map(|left| (26.0 * scale(h) * left.clamp(0, 100) as f32 / 100.0) as i32)
-    }
+    /// Where the files begin and end, and how far they fade out there instead of being cut off.
     fn edge(&self, h: HWND) -> Edge {
         let mut all = RECT::default();
         let _ = unsafe { GetClientRect(h, &mut all) };
+        let bars = bars(h);
+        let pick = |upright: bool| bars.iter().copied().find(|b| unsafe { IsWindowVisible(*b).as_bool() && (GetWindowLongW(*b, GWL_STYLE) & SBS_VERT != 0) == upright });
+        let head = self.head.get();
         // A bar for going across lies below the files.
-        let across = bars(h).into_iter().find(|b| unsafe { IsWindowVisible(*b).as_bool() && GetWindowLongW(*b, GWL_STYLE) & SBS_VERT == 0 });
-        Edge { head: self.head.get(), end: across.map_or(all.bottom, |b| on_screen(b).top - on_screen(h).top), soft: self.soft(h) }
+        let end = pick(false).map_or(all.bottom, |b| on_screen(b).top - on_screen(h).top);
+        let soft = pick(true).and_then(crate::scrollbar::numbers).map_or([0; 2], |s| {
+            let done = s.nPos - s.nMin;
+            [done, crate::scrollbar::way(&s) - done].map(|left| depth(left, s.nPage as i32, end - head, 26.0 * scale(h)))
+        });
+        Edge { head, end, soft }
     }
     unsafe fn melt(&self, h: HWND, dc: HDC) {
         let z = on_screen(h);
@@ -890,7 +895,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM, _: usize, 
             if !e.drops.replace(true) {
                 stand_in(h, Rc::downgrade(&e));
             }
-            let soft = e.soft(h);
+            let soft = e.edge(h).soft;
             let pulls = e.pull.borrow().is_some() && GetCapture() == h && !e.plain.get();
             if e.soft.replace(soft) != soft || e.band.is_on() || pulls {
                 // The frame around files is found by its edges, so all of them have to be there.
@@ -975,6 +980,14 @@ mod tests {
         assert_eq!((t.over(0xffff_ffff, 256), t.over(0xffff_ffff, 0), t.over(0, 256)), (0xffff_c080, 0xffff_ffff, 0x8080_4000));
         // Nothing shines through what is solid.
         assert_eq!((t.behind(0xff12_3456, 256), t.behind(0x0019_1919, 256)), (0xff12_3456, 0x8099_5919));
+    }
+    #[test]
+    fn files_fade_out_as_deep_as_they_are_cut() {
+        // Rows of 200 pixels, then of 22.
+        let (big, small) = (|left| depth(left, 400, 800, 26.0), |left| depth(left, 3600, 800, 26.0));
+        assert_eq!([0, 5, 10, 13, 100].map(big), [0, 10, 20, 26, 26]);
+        assert_eq!([0, 50, 100, 200].map(small), [0, 11, 22, 26]);
+        assert_eq!((depth(-3, 400, 800, 26.0), depth(5, 0, -1, 26.0)), (0, 0));
     }
     #[test]
     fn a_box_has_round_corners() {

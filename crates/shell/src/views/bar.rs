@@ -76,7 +76,7 @@ pub fn draw(ui: &mut Ui, i: Island) {
     let sh = ui.p.shared();
     if let Some(whole) = whole(st, i) {
         let a = ui.p.area();
-        let s = ui.spot(a, &whole.0, a.h / 2.0, whole.1);
+        let s = ui.spot(a, &whole.0, super::radius(&What::Island(i), a.h), whole.1);
         s.alt = Act::Open(What::Menu(Menu::Bar));
         s.detail = detail(st, i);
         s.take = st.shot.map(|s| s.id).filter(|_| i == Island::Pill && st.pill() == Pill::Shot);
@@ -806,6 +806,27 @@ pub fn code(ui: &mut Ui) {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+    /// The light under the pointer fills the glass up to its corners, also where the pill is higher.
+    #[test]
+    fn the_light_is_as_round_as_the_glass() {
+        let _queue = crate::render::queue().unwrap();
+        let gfx = smooth_compose::Gfx::new().unwrap();
+        for view in ["toast", "agent", "code", "music", "next"] {
+            let mut st = crate::render::demo(true, None, None);
+            let what = crate::render::pick(&mut st, &format!("pill-{view}")).unwrap().remove(0);
+            let ctx = Ctx { apps: 10, monitor: 1, w: 1920.0, h: 1080.0 };
+            let (w, h) = crate::views::size(&st, &gfx.shared, ctx, &what);
+            let mut light = None;
+            gfx.offscreen(w as u32, h as u32, 1.0, |p| {
+                let mut ui = Ui::new(p, &st, ctx);
+                draw(&mut ui, Island::Pill);
+                light = ui.out.spots[0].glow;
+            })
+            .unwrap();
+            assert_eq!(light, Some(crate::views::radius(&what, h)), "{view}");
+        }
+    }
     #[test]
     fn codes_are_split_in_half() {
         assert_eq!(super::spaced("482913"), "482 913");

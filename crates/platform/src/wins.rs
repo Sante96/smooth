@@ -7,6 +7,7 @@ use smooth_core::{rect, Rect};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 use windows::core::*;
 use windows::Win32::Foundation::*;
@@ -431,12 +432,19 @@ fn is_shell_overlay(class: &str, exe: &str) -> bool {
     if matches!(class, "MultitaskingViewFrame" | "XamlExplorerHostIslandWindow" | "ForegroundStaging") {
         return true;
     }
-    let name = file_stem(exe);
-    name.eq_ignore_ascii_case("StartMenuExperienceHost")
-        || name.eq_ignore_ascii_case("SearchHost")
-        || name.eq_ignore_ascii_case("SearchApp")
-        || name.eq_ignore_ascii_case("SearchUI")
-        || name.eq_ignore_ascii_case("ShellExperienceHost")
+    is_start_host(exe) || file_stem(exe).eq_ignore_ascii_case("ShellExperienceHost")
+}
+fn is_start_host(exe: &str) -> bool {
+    ["StartMenuExperienceHost", "SearchHost", "SearchApp", "SearchUI"].iter().any(|n| file_stem(exe).eq_ignore_ascii_case(n))
+}
+/// Does this window belong to the Start menu of Windows, or to its search? While Start is open, the search has the keyboard.
+pub fn start_host(h: isize) -> bool {
+    h != 0 && process_path(pid(hwnd(h))).is_some_and(|p| is_start_host(&p))
+}
+/// Is the Start menu of Windows open?
+pub fn start_open() -> bool {
+    use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_ALL};
+    unsafe { CoCreateInstance::<_, IAppVisibility>(&AppVisibility, None, CLSCTX_ALL).and_then(|v| v.IsLauncherVisible()) }.is_ok_and(|v| v.as_bool())
 }
 
 /// Whether `h` belongs to a native Windows shell overlay (Start menu, Search, Task View, etc.).
@@ -521,8 +529,57 @@ pub enum Change {
     Moved,
     /// A taskbar window of Explorer was shown.
     Taskbar,
+    /// A banner of Windows was put away.
+    Banner,
     /// A window like the one Windows shows the volume in; which one.
     Bubble(isize),
+}
+
+/// Keep the banners of Windows off the screen, because we show what they say.
+pub static NO_BANNERS: AtomicBool = AtomicBool::new(false);
+/// A window, and where it stood.
+type Stood = (isize, i32, i32);
+/// The banner that was put away with the place it had, and the one that was needed and stays until it goes.
+static BANNER: Mutex<(Option<Stood>, isize)> = Mutex::new((None, 0));
+/// Below every screen.
+const BELOW: i32 = 30000;
+
+/// The window all banners share. Its name depends on the language, and the notification centre belongs to the same
+/// program, but is narrower.
+fn is_banner(h: HWND) -> bool {
+    unsafe {
+        let (mut r, mut p) = (RECT::default(), 0);
+        if class(h) != "Windows.UI.Core.CoreWindow" || GetWindowRect(h, &mut r).is_err() || !banner_wide(r.right - r.left, GetDpiForWindow(h)) {
+            return false;
+        }
+        GetWindowThreadProcessId(h, Some(&mut p));
+        process_path(p).is_some_and(|e| file_stem(&e).eq_ignore_ascii_case("ShellExperienceHost"))
+    }
+}
+fn banner_wide(w: i32, dpi: u32) -> bool {
+    (w * 96 - 396 * dpi as i32).abs() <= 2 * 96
+}
+fn put(h: HWND, x: i32, y: i32) {
+    let _ = unsafe { SetWindowPos(h, None, x, y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS) };
+}
+/// Windows gives a banner its place again each time, so nothing has to be put back when we end, however that happens.
+/// Returns whether one has just been put away.
+fn put_away(h: HWND) -> bool {
+    let mut r = RECT::default();
+    let mut b = BANNER.lock().unwrap();
+    if b.1 == id(h) || cloaked(h) || unsafe { GetWindowRect(h, &mut r) }.is_err() || r.top >= BELOW {
+        return false;
+    }
+    put(h, r.left, BELOW);
+    b.0.replace((id(h), r.left, r.top)).is_none()
+}
+/// Bring back the banner that was just put away. `false` if there is none.
+pub fn let_banner() -> bool {
+    let mut b = BANNER.lock().unwrap();
+    let Some((h, x, y)) = b.0.take().filter(|b| !cloaked(hwnd(b.0))) else { return false };
+    b.1 = h;
+    put(hwnd(h), x, y);
+    true
 }
 
 /// Report `Change::Moved` as well.
@@ -533,6 +590,8 @@ const MOVES: Duration = Duration::from_millis(50);
 thread_local! {
     static POST: RefCell<Option<Post<Change>>> = const { RefCell::new(None) };
     static FOLLOWED: Cell<Option<HWINEVENTHOOK>> = const { Cell::new(None) };
+    /// Listens to the thread of the banner that is there.
+    static BANNERS: Cell<Option<HWINEVENTHOOK>> = const { Cell::new(None) };
     static MOVED: Cell<Option<Instant>> = const { Cell::new(None) };
     static SHOWN: Cell<Option<Instant>> = const { Cell::new(None) };
 }
@@ -544,6 +603,7 @@ pub fn watch(post: Post<Change>) {
             return;
         }
         let what = match ev {
+            EVENT_OBJECT_CLOAKED | EVENT_OBJECT_UNCLOAKED if (NO_BANNERS.load(Relaxed) || BANNERS.get().is_some()) && is_banner(h) => return banner(h, ev == EVENT_OBJECT_UNCLOAKED),
             EVENT_SYSTEM_FOREGROUND => {
                 follow(h);
                 Change::Foreground
@@ -582,6 +642,26 @@ pub fn watch(post: Post<Change>) {
                 p(what)
             }
         });
+    }
+    /// It gets its place, and another for each that joins it, after it is there.
+    unsafe extern "system" fn moved(_: HWINEVENTHOOK, _: u32, h: HWND, obj: i32, child: i32, _: u32, _: u32) {
+        if obj == OBJID_WINDOW.0 && child == 0 && NO_BANNERS.load(Relaxed) && is_banner(h) && put_away(h) {
+            tell(Change::Banner);
+        }
+    }
+    fn banner(h: HWND, there: bool) {
+        if let Some(old) = BANNERS.take() {
+            let _ = unsafe { UnhookWinEvent(old) };
+        }
+        if !there || !NO_BANNERS.load(Relaxed) {
+            *BANNER.lock().unwrap() = (None, 0);
+            return;
+        }
+        let e = EVENT_OBJECT_LOCATIONCHANGE;
+        BANNERS.set(Some(unsafe { SetWinEventHook(e, e, None, Some(moved), 0, GetWindowThreadProcessId(h, None), WINEVENT_OUTOFCONTEXT) }));
+        if put_away(h) {
+            tell(Change::Banner);
+        }
     }
     /// Places are reported for everything that moves, the pointer included, so listen to one thread only.
     fn follow(h: HWND) {
@@ -647,6 +727,12 @@ pub fn describe(exe: &str) -> String {
 mod tests {
     use super::*;
 
+    #[test]
+    fn a_banner_is_wider_than_the_notification_centre() {
+        // As measured at 175 %.
+        assert!(banner_wide(693, 168) && !banner_wide(630, 168) && !banner_wide(1, 168));
+        assert!(banner_wide(396, 96) && banner_wide(495, 120) && !banner_wide(360, 96));
+    }
     #[test]
     fn a_window_shows_the_icon_it_was_given() {
         unsafe {
@@ -719,5 +805,57 @@ mod tests {
         assert!(!is_shell_overlay("CabinetWClass", r"C:\Windows\explorer.exe"));
         assert!(!is_shell_overlay("Chrome_WidgetWin_1", r"C:\Program Files\Google\Chrome\Application\chrome.exe"));
         assert!(!is_shell_overlay("GLFW30", r"C:\Program Files\Java\bin\javaw.exe"));
+    }
+    /// Shows a notification and the Start menu of Windows for a moment.
+    #[test]
+    #[ignore = "needs a desktop"]
+    fn windows_own_banner_and_start_are_put_away() {
+        const TOAST: &str = r#"
+            [void][Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime]
+            [void][Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom, ContentType = WindowsRuntime]
+            $id = '{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\WindowsPowerShell\v1.0\powershell.exe'
+            $x = New-Object Windows.Data.Xml.Dom.XmlDocument; $x.LoadXml('<toast><visual><binding template="ToastGeneric"><text>Smooth</text><text>Test</text></binding></visual><audio silent="true"/></toast>')
+            $t = New-Object Windows.UI.Notifications.ToastNotification $x; $t.Tag = 'smooth-test'; $t.Group = 'smooth-test'
+            [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier($id).Show($t); Start-Sleep 5
+            [Windows.UI.Notifications.ToastNotificationManager]::History.Remove('smooth-test', 'smooth-test', $id)"#;
+        let until = |what: &str, done: &mut dyn FnMut() -> bool| {
+            let t = Instant::now();
+            while !done() {
+                assert!(t.elapsed() < Duration::from_secs(6), "{what}");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+        let (tx, rx) = std::sync::mpsc::channel();
+        NO_BANNERS.store(true, Relaxed);
+        watch(std::sync::Arc::new(move |c| {
+            let _ = tx.send(c);
+        }));
+        std::thread::sleep(Duration::from_millis(300));
+        let mut shell = std::process::Command::new("powershell").args(["-NoProfile", "-Command", TOAST]).spawn().unwrap();
+        until("the banner is put away", &mut || rx.try_iter().any(|c| c == Change::Banner));
+        let (h, _, was) = BANNER.lock().unwrap().0.unwrap();
+        let top = || {
+            let mut r = RECT::default();
+            let _ = unsafe { GetWindowRect(hwnd(h), &mut r) };
+            r.top
+        };
+        until("it is below the screens", &mut || top() >= BELOW);
+        std::thread::sleep(Duration::from_millis(700));
+        assert!(top() >= BELOW, "Windows put it back");
+        assert!(let_banner());
+        until("it is back", &mut || top() < BELOW);
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(top() <= was);
+        NO_BANNERS.store(false, Relaxed);
+        let _ = shell.wait();
+
+        let before = foreground();
+        assert!(!start_open());
+        crate::taskbar::close_start();
+        until("Start opens", &mut start_open);
+        assert!(start_host(foreground()));
+        crate::taskbar::close_start();
+        until("Start closes", &mut || !start_open());
+        front(before);
     }
 }

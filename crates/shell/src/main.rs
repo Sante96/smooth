@@ -19,6 +19,7 @@ mod popup;
 mod render;
 mod search;
 mod stage;
+mod start;
 mod state;
 mod surface;
 mod take;

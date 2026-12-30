@@ -49,6 +49,13 @@ fn set_state(state: u32) {
     }
 }
 
+/// Close the Start menu of Windows. The same would open it, so only for when it is open.
+pub fn close_start() {
+    if let Some(b) = explorer_bars().first() {
+        let _ = unsafe { PostMessageW(Some(*b), WM_SYSCOMMAND, WPARAM(SC_TASKLIST as usize), LPARAM(0)) };
+    }
+}
+
 /// Whoever asks Explorer for something waits for its answer, and on some computers that takes very long. So a thread
 /// of its own does the asking, one thing after the other, and the interface never stands still for it.
 fn ask(what: impl FnOnce() + Send + 'static) {

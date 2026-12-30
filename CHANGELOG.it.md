@@ -3,6 +3,20 @@
 Quello che sta qui sotto una versione finisce nel testo della sua release, ed è ciò che Smooth in italiano mostra prima di aggiornarsi. È scritto per chi usa
 Smooth: quello che si nota, in parole semplici. Le versioni prima della 0.5.1 sono solo in [inglese](CHANGELOG.md).
 
+## Prossima
+
+### Novità
+
+- Con *Mostra nella pillola* i banner di Windows non compaiono più, così una notifica non si vede due volte. Chiamate, sveglie e promemoria arrivano ancora
+  come banner, perché hanno i pulsanti per rispondere. C'è un interruttore nelle impostazioni, sotto *Notifiche*.
+
+### Corretto
+
+- Il tasto Windows apriva il menu Start di Windows quando era in primo piano un programma avviato come amministratore. Ora anche lì si apre quello di Smooth,
+  dopo che quello di Windows si è visto per un istante.
+- Dopo aver allargato una finestra delle cartelle, la prima riga di icone grandi poteva restare tagliata di netto in alto invece di sfumare.
+- Quando la pillola mostrava una notifica, l'evidenziato sotto il mouse aveva angoli diversi dai suoi.
+
 ## 0.5.3
 
 ### Corretto

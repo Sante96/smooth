@@ -126,6 +126,9 @@ goes where its press went: if Windows saw Ctrl go down and not come up, it would
 During a full-screen game only the Windows key and its shortcuts stay ours, or the Start of Windows would open over it. Alt+Tab, the volume keys
 and Win+V go to Windows until the game is over.
 
+The hook hears nothing while a program that runs as administrator is in front, so there the key opens the Start of Windows. But everybody is told which
+window comes to the front: when it is that one it is closed, and ours opens (`shell/start.rs`). It can be seen for a moment.
+
 Not everything that changes the volume is a key. A gesture on the touchpad goes straight to Explorer, which shows its bubble. When that window
 appears and the volume changes at the same moment, the window is hidden and the pill speaks instead (`core/bubble.rs`). One without the other is
 somebody else's business: a program that sets the volume by itself, or the brightness, which has the same window.
@@ -278,7 +281,8 @@ for every row and stops anywhere in between, so we lead its scroll bar there, on
 gives the beat, and ends with the glide.
 
 At the top and the bottom the files fade out, as in the start menu, and not at an end that has been reached (`Eye::melt`). It is painted into the list, because
-nothing that lies above a dark list could bring back the glass behind it. When the depth of it changes, all of the list is painted.
+nothing that lies above a dark list could bring back the glass behind it. It is as deep as what is out of sight there, up to 26 pixels, however high a row
+is. When the depth of it changes, all of the list is painted.
 
 The frame that one draws around files is painted blue into the list, and Windows offers no other colour. It is always the same mixture, so
 `platform/rubber.rs` takes it out again and puts ours in; if the edge is not where it should be, the blue one stays. The bubble with what Windows knows
@@ -404,6 +408,10 @@ is shown instead.
 
 The same text can say where a click leads. An address that anybody can open is opened; what only the sender understands is not guessed at, and the app
 comes forward instead. A message never puts a window away, as a click on the icon does.
+
+While the pill shows notifications, the banner of Windows is moved below the screens as soon as its window moves (`platform/wins.rs`, `banner`). No setting
+of Windows is changed. A call, an alarm or a reminder waits for an answer that only the banner can give, so for those it is brought back, and also when no
+notification comes that would explain it (`core/banner.rs`).
 
 ## Uninstalling
 
