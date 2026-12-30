@@ -224,6 +224,8 @@ pub enum Act {
     Town(Town),
     Set(Change),
     Autostart(bool),
+    /// Whether Windows plays a sound with notifications.
+    Chime(bool),
     ClaudeSetup,
     /// Ask for a new version now.
     LookForUpdate,
@@ -646,6 +648,7 @@ pub struct State {
     pub main: isize,
     pub claude_ready: bool,
     pub autostart: bool,
+    pub chime: bool,
     pub files: FilesView,
     pub jobs: Vec<Load>,
 }
@@ -728,6 +731,7 @@ impl State {
             main: 0,
             claude_ready: false,
             autostart: false,
+            chime: true,
             files: FilesView::default(),
             jobs: vec![],
         }

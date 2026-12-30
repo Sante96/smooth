@@ -9,6 +9,7 @@ those who use Smooth: what they will notice, in plain words.
 
 - With *Show in the pill* the banners of Windows stay away, so a notification is no longer shown twice. Calls, alarms and reminders still come as banners,
   because they have buttons to answer with. There is a switch for it in the settings, under *Notifications*.
+- The sound of notifications can be switched off there, too. It is the switch of Windows itself, so it is the same in both places.
 
 ### Fixed
 

@@ -1795,6 +1795,7 @@ impl App {
                     self.st.drafts.insert(f, TextBox::new(t));
                 }
                 self.st.autostart = crate::install::autostart();
+                self.st.chime = notify::sound();
                 self.st.claude_ready = crate::install::claude_ready();
             }
             _ => {}

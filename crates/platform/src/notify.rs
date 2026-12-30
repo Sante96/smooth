@@ -1,5 +1,6 @@
 //! Notifications that other apps show.
 use crate::sqlite::Db;
+use crate::util::{reg_set_u32, reg_u32};
 use crate::Post;
 use smooth_core::looks::Looks;
 use smooth_core::toast::{asks, face, lines, link, Face};
@@ -10,8 +11,19 @@ use std::path::PathBuf;
 use std::sync::mpsc::{channel, RecvTimeoutError, Sender};
 use std::time::{Duration, SystemTime};
 use windows::core::*;
+use windows::Win32::System::Registry::HKEY_CURRENT_USER;
 use windows::UI::Notifications::Management::*;
 use windows::UI::Notifications::*;
+
+const SETTINGS: &str = r"Software\Microsoft\Windows\CurrentVersion\Notifications\Settings";
+const SOUND: &str = "NOC_GLOBAL_SETTING_ALLOW_NOTIFICATION_SOUND";
+/// Does Windows play a sound with a notification? This is the switch in its own settings; it looks there for each one.
+pub fn sound() -> bool {
+    reg_u32(HKEY_CURRENT_USER, SETTINGS, SOUND) != Some(0)
+}
+pub fn set_sound(on: bool) -> Result<()> {
+    reg_set_u32(HKEY_CURRENT_USER, SETTINGS, SOUND, on as u32)
+}
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Note {
@@ -217,6 +229,60 @@ pub fn start(post: Post<Event>) -> Sender<Cmd> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// How loud Windows itself was at most while a notification came.
+    fn loudest() -> f32 {
+        use windows::Win32::Media::Audio::{Endpoints::IAudioMeterInformation, *};
+        use windows::Win32::System::Com::*;
+        const TOAST: &str = r#"
+            [void][Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime]
+            [void][Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom, ContentType = WindowsRuntime]
+            $id = '{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\WindowsPowerShell\v1.0\powershell.exe'
+            $x = New-Object Windows.Data.Xml.Dom.XmlDocument; $x.LoadXml('<toast><visual><binding template="ToastGeneric"><text>Smooth</text><text>Test</text></binding></visual></toast>')
+            $t = New-Object Windows.UI.Notifications.ToastNotification $x; $t.Tag = 'smooth-test'; $t.Group = 'smooth-test'
+            [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier($id).Show($t); Start-Sleep 4
+            [Windows.UI.Notifications.ToastNotificationManager]::History.Remove('smooth-test', 'smooth-test', $id)"#;
+        let mut shell = std::process::Command::new("powershell").args(["-NoProfile", "-Command", TOAST]).spawn().unwrap();
+        let mut most = 0f32;
+        unsafe {
+            let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+            let e: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL).unwrap();
+            while shell.try_wait().unwrap().is_none() {
+                let m: IAudioSessionManager2 = e.GetDefaultAudioEndpoint(eRender, eConsole).unwrap().Activate(CLSCTX_ALL, None).unwrap();
+                let all = m.GetSessionEnumerator().unwrap();
+                for n in 0..all.GetCount().unwrap() {
+                    let s: IAudioSessionControl2 = all.GetSession(n).unwrap().cast().unwrap();
+                    // S_OK is zero, and means yes.
+                    if s.IsSystemSoundsSession().0 == 0 {
+                        most = most.max(s.cast::<IAudioMeterInformation>().unwrap().GetPeakValue().unwrap_or(0.0));
+                    }
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        }
+        most
+    }
+    /// Shows two notifications, one of them with a sound, and changes the setting of Windows meanwhile.
+    #[test]
+    #[ignore = "needs a desktop"]
+    fn a_notification_is_heard_only_if_wanted() {
+        struct Was(Option<u32>);
+        impl Drop for Was {
+            fn drop(&mut self) {
+                match self.0 {
+                    Some(v) => _ = reg_set_u32(HKEY_CURRENT_USER, SETTINGS, SOUND, v),
+                    None => crate::util::reg_delete(HKEY_CURRENT_USER, SETTINGS, SOUND),
+                }
+            }
+        }
+        let _was = Was(reg_u32(HKEY_CURRENT_USER, SETTINGS, SOUND));
+        let heard = [false, true].map(|on| {
+            set_sound(on).unwrap();
+            assert_eq!(sound(), on);
+            loudest()
+        });
+        assert!(heard[0] == 0.0 && heard[1] > 0.0, "{heard:?}");
+    }
 
     #[test]
     fn cleared_notifications_stay_gone_until_windows_drops_them() {

@@ -380,6 +380,13 @@ impl App {
                 self.st.autostart = crate::install::autostart();
                 self.dirty |= topic::VIEW;
             }
+            Act::Chime(on) => {
+                if let Err(e) = notify::set_sound(on) {
+                    self.say(tr("That did not work"), &e.message());
+                }
+                self.st.chime = notify::sound();
+                self.dirty |= topic::VIEW;
+            }
             Act::ClaudeSetup => {
                 match crate::install::claude_setup() {
                     Ok(()) => self.say("Claude Code", tr("Connected. The limits appear after its next answer.")),

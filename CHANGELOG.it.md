@@ -9,6 +9,7 @@ Smooth: quello che si nota, in parole semplici. Le versioni prima della 0.5.1 so
 
 - Con *Mostra nella pillola* i banner di Windows non compaiono più, così una notifica non si vede due volte. Chiamate, sveglie e promemoria arrivano ancora
   come banner, perché hanno i pulsanti per rispondere. C'è un interruttore nelle impostazioni, sotto *Notifiche*.
+- Sempre lì si può togliere il suono delle notifiche. È l'interruttore di Windows, quindi vale in entrambi i posti.
 
 ### Corretto
 
