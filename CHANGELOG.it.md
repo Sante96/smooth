@@ -3,7 +3,7 @@
 Quello che sta qui sotto una versione finisce nel testo della sua release, ed è ciò che Smooth in italiano mostra prima di aggiornarsi. È scritto per chi usa
 Smooth: quello che si nota, in parole semplici. Le versioni prima della 0.5.1 sono solo in [inglese](CHANGELOG.md).
 
-## Prossima
+## 0.6.0
 
 Qui dentro c'è tutto quello che è arrivato nello Smooth originale dalla versione 0.6 alla 0.7.1, accanto alle cose che ha solo questa copia. Questa è la
 versione breve; ogni dettaglio è nell'[elenco dell'originale](https://github.com/fursonek/smooth/blob/main/CHANGELOG.md), in inglese. Quasi tutto è spento
@@ -16,7 +16,7 @@ finché non lo attivi.
 - Con più schermi, ognuno può avere la barra o no, nasconderla o no, e fare a meno di qualche isola.
 - Smooth parla 40 lingue. Quello che ha solo questa copia, come le finestre delle cartelle, è in inglese, italiano e polacco.
 - Le impostazioni hanno un campo di ricerca, si possono salvare in un file per un altro PC, e una modifica a `config.toml` vale subito.
-- Start ha le cartelle, un elenco con le lettere, tre dimensioni e tre posti in cui aprirsi. <kbd>Win</kbd>+<kbd>X</kbd> apre gli strumenti di Windows. La
+- Start ha le cartelle, un elenco con le lettere, tre dimensioni e tre posti in cui aprirsi. Win+X apre gli strumenti di Windows. La
   ricerca perdona un errore di battitura.
 - Nuove isole: scheda grafica, desktop virtuali, lingua della tastiera. L'orologio può avere i secondi e la data sotto.
 - Le batterie dei dispositivi Bluetooth, più riquadri nelle impostazioni rapide, e da lì si espellono anche le chiavette USB.

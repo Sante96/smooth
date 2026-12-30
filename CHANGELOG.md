@@ -3,7 +3,7 @@
 What is under a version here becomes the text of its release, and what the program shows before it updates. So it is written for
 those who use Smooth: what they will notice, in plain words.
 
-## Next
+## 0.6.0
 
 Everything from versions 0.6 to 0.7.1 of the original Smooth is in here, beside what this copy has of its own. This is the short version;
 the [list of the original](https://github.com/fursonek/smooth/blob/main/CHANGELOG.md) has every detail. Most of it is off until you switch it on.
@@ -15,7 +15,7 @@ the [list of the original](https://github.com/fursonek/smooth/blob/main/CHANGELO
 - With several screens, each one can have a bar or not, hide it or not, and leave out islands.
 - Smooth speaks 40 languages. What only this copy has, such as the folder windows, is in English, Italian and Polish.
 - The settings have a search field, can be kept in a file for another PC, and take over a change to `config.toml` at once.
-- Start has folders, a list with letters, three sizes and three places to open. <kbd>Win</kbd>+<kbd>X</kbd> opens the tools of Windows. The search
+- Start has folders, a list with letters, three sizes and three places to open. Win+X opens the tools of Windows. The search
   forgives a slip of the fingers.
 - New islands: graphics card, virtual desktops, the language of the keyboard. The clock can have seconds and the date below it.
 - The batteries of Bluetooth devices, more tiles in the quick settings, and USB sticks that can be ejected there.
