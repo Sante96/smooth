@@ -3,6 +3,44 @@
 What is under a version here becomes the text of its release, and what the program shows before it updates. So it is written for
 those who use Smooth: what they will notice, in plain words.
 
+## Next
+
+Everything from versions 0.6 to 0.7.1 of the original Smooth is in here, beside what this copy has of its own. This is the short version;
+the [list of the original](https://github.com/fursonek/smooth/blob/main/CHANGELOG.md) has every detail. Most of it is off until you switch it on.
+
+### New
+
+- The bar can stand upright at the left or the right edge, and can lie on one strip of glass from side to side. Any island goes to the middle or to
+  one of the ends, by dragging it or under *Settings → Islands*. The arrangement you have stays.
+- With several screens, each one can have a bar or not, hide it or not, and leave out islands.
+- Smooth speaks 40 languages. What only this copy has, such as the folder windows, is in English, Italian and Polish.
+- The settings have a search field, can be kept in a file for another PC, and take over a change to `config.toml` at once.
+- Start has folders, a list with letters, three sizes and three places to open. <kbd>Win</kbd>+<kbd>X</kbd> opens the tools of Windows. The search
+  forgives a slip of the fingers.
+- New islands: graphics card, virtual desktops, the language of the keyboard. The clock can have seconds and the date below it.
+- The batteries of Bluetooth devices, more tiles in the quick settings, and USB sticks that can be ejected there.
+- Apps on the bar show badges and the progress of a copy, open the files you drop on them, and can have an icon for every window.
+- The pill can show the words of the song, a finished download, Caps Lock, and a reminder before an event with a button to join the call.
+- A calendar panel, a second calendar such as the lunar one, a stopwatch, and the weather hour by hour.
+- Copy the text in a picture, show a link as a QR code, and choose how long copied things are kept. They are encrypted on the disk now.
+- AI limits: those of Codex can be asked for as well, several accounts of Claude Code are kept apart, and the Claude app is read too.
+- Touch: tap, hold for the menu, push lists, drag islands.
+- There is a version for PCs with an ARM processor, `smooth-arm64.exe`.
+
+### Better
+
+- Alt+Tab lists windows by when you used them, and the rows are centred. Every window keeps its × in view.
+- Smooth calms down while Windows saves energy, and follows the contrast themes of Windows.
+- A click on a notification leads to the conversation, not only to the window.
+- The panels of memory, processor and graphics card can end a program. The processor's still has its button for Argus.
+
+### Fixed
+
+- Smooth no longer keeps Windows writing to the disk while there are notifications. That could be gigabytes within minutes.
+- Games that take the whole screen for themselves no longer minimize right after they start.
+- The taskbar of Windows should no longer flash on a second screen.
+- Maximized windows no longer end up below the bar after Explorer was restarted.
+
 ## 0.5.4
 
 ### New

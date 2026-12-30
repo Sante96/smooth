@@ -229,11 +229,11 @@ pub fn first_shown(widths: &[f32], gap: f32, room: f32) -> usize {
 
 /// The line at the foot of the window. `size` is that of the selected ones, in words, where it is known.
 pub fn status(items: u32, selected: u32, size: Option<String>) -> String {
-    let all = plural(items.into(), "item", "items", ["element", "elementy", "elementów"], ["elemento", "elementi"]);
+    let all = plural(items.into(), "item", "items");
     if selected == 0 {
         return all;
     }
-    let some = plural(selected.into(), "selected", "selected", ["zaznaczony", "zaznaczone", "zaznaczonych"], ["selezionato", "selezionati"]);
+    let some = plural(selected.into(), "selected", "selected");
     format!("{all}, {some}{}", size.map(|s| format!(" ({s})")).unwrap_or_default())
 }
 
@@ -486,7 +486,7 @@ pub fn placed(p: &Prefs, screens: &[[i32; 4]], here: usize) -> [i32; 4] {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::i18n::{set, Tongue};
+    use crate::i18n::{alone, set_language};
     #[test]
     fn a_kind_of_file_has_its_names() {
         let all = patterns("Pictures (JPEG) (*.JPG; *.jpeg)");
@@ -627,12 +627,12 @@ mod tests {
     }
     #[test]
     fn what_the_foot_says() {
-        let _turn = crate::i18n::SPEAKING.lock();
+        let _turn = alone();
         assert_eq!((status(16, 2, None), status(1, 0, None)), ("16 items, 2 selected".into(), "1 item".into()));
         assert_eq!(status(16, 2, Some("3 MB".into())), "16 items, 2 selected (3 MB)");
-        set(Tongue::It);
+        set_language("it");
         assert_eq!((status(16, 2, None), status(1, 1, None)), ("16 elementi, 2 selezionati".into(), "1 elemento, 1 selezionato".into()));
-        set(Tongue::En);
+        set_language("en");
     }
     #[test]
     fn the_wheel_goes_through_all_looks_and_back() {

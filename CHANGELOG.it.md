@@ -3,6 +3,46 @@
 Quello che sta qui sotto una versione finisce nel testo della sua release, ed è ciò che Smooth in italiano mostra prima di aggiornarsi. È scritto per chi usa
 Smooth: quello che si nota, in parole semplici. Le versioni prima della 0.5.1 sono solo in [inglese](CHANGELOG.md).
 
+## Prossima
+
+Qui dentro c'è tutto quello che è arrivato nello Smooth originale dalla versione 0.6 alla 0.7.1, accanto alle cose che ha solo questa copia. Questa è la
+versione breve; ogni dettaglio è nell'[elenco dell'originale](https://github.com/fursonek/smooth/blob/main/CHANGELOG.md), in inglese. Quasi tutto è spento
+finché non lo attivi.
+
+### Novità
+
+- La barra può stare in verticale sul bordo sinistro o destro, e può poggiare su un'unica striscia di vetro da un lato all'altro. Ogni isola può andare al
+  centro o a una delle estremità, trascinandola oppure in *Impostazioni → Isole*. La disposizione che hai adesso resta.
+- Con più schermi, ognuno può avere la barra o no, nasconderla o no, e fare a meno di qualche isola.
+- Smooth parla 40 lingue. Quello che ha solo questa copia, come le finestre delle cartelle, è in inglese, italiano e polacco.
+- Le impostazioni hanno un campo di ricerca, si possono salvare in un file per un altro PC, e una modifica a `config.toml` vale subito.
+- Start ha le cartelle, un elenco con le lettere, tre dimensioni e tre posti in cui aprirsi. <kbd>Win</kbd>+<kbd>X</kbd> apre gli strumenti di Windows. La
+  ricerca perdona un errore di battitura.
+- Nuove isole: scheda grafica, desktop virtuali, lingua della tastiera. L'orologio può avere i secondi e la data sotto.
+- Le batterie dei dispositivi Bluetooth, più riquadri nelle impostazioni rapide, e da lì si espellono anche le chiavette USB.
+- Le app sulla barra mostrano i messaggi non letti e l'avanzamento di una copia, aprono i file che ci lasci sopra, e possono avere un'icona per ogni finestra.
+- La pillola può mostrare il testo della canzone, un download finito, Bloc Maiusc, e un promemoria prima di un impegno con il pulsante per entrare nella
+  videochiamata.
+- Un pannello con il calendario, un secondo calendario come quello lunare, un cronometro, e il meteo ora per ora.
+- Si può copiare il testo in un'immagine, mostrare un link come codice QR, e scegliere per quanto tenere le cose copiate. Sul disco ora sono cifrate.
+- Limiti IA: si possono chiedere anche quelli di Codex, più account di Claude Code restano separati, e viene letta anche l'app di Claude.
+- Schermi touch: tocca, tieni premuto per il menu, fai scorrere gli elenchi, trascina le isole.
+- C'è una versione per i PC con processore ARM, `smooth-arm64.exe`.
+
+### Migliorato
+
+- Alt+Tab elenca le finestre in base a quando le hai usate, con le righe centrate. Ogni finestra ha sempre la sua × in vista.
+- Smooth si calma mentre Windows risparmia energia, e segue i temi a contrasto elevato di Windows.
+- Un clic su una notifica porta alla conversazione, non solo alla finestra.
+- Dai pannelli di memoria, processore e scheda grafica si può terminare un programma. Quello del processore ha ancora il pulsante per Argus.
+
+### Corretto
+
+- Smooth non fa più scrivere di continuo Windows sul disco quando ci sono notifiche. Potevano essere gigabyte in pochi minuti.
+- I giochi che prendono tutto lo schermo per sé non si riducono più a icona appena avviati.
+- La barra di Windows non dovrebbe più lampeggiare su un secondo schermo.
+- Le finestre ingrandite non finiscono più sotto la barra dopo un riavvio di Esplora risorse.
+
 ## 0.5.4
 
 ### Novità

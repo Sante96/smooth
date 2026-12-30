@@ -3,10 +3,10 @@
 mod fly;
 use crate::app::file;
 use crate::glance::{Peek, Sight, Wanted};
-use crate::input::{field_key, NOTCH};
+use crate::input::field_key;
 use crate::stage::{self, Stage};
 use crate::state::{Act, Favourite, Field, FilesAct, FilesMenu, Pick, Recent, State, What};
-use crate::surface::{Cx, Place, Surface};
+use crate::surface::{Cx, Place, Pull, Surface};
 use crate::ui::{g, Ctx, Role, Spot, Ui};
 use crate::uia::Ask;
 use crate::views::files::{self as view, Area, Nothing, HEAD};
@@ -415,7 +415,7 @@ enum Carry {
 
 /// The size of things on the screen the window is on.
 fn scale(h: isize, st: &State) -> f32 {
-    unsafe { GetDpiForWindow(hwnd(h)) as f32 / 96.0 * st.cfg.general.size.factor() }
+    unsafe { GetDpiForWindow(hwnd(h)) as f32 / 96.0 * st.cfg.general.size / 100.0 }
 }
 /// How far a window that fills the screen sticks out of it on every side.
 fn frame(h: HWND) -> i32 {
@@ -477,7 +477,7 @@ impl Face {
         let target = unsafe { gfx.compositor.cast::<ICompositorDesktopInterop>()?.CreateDesktopWindowTarget(hwnd(h), false)? };
         let root = gfx.compositor.CreateContainerVisual()?;
         target.SetRoot(&root)?;
-        let (style, lens) = (GlassStyle::new(&gfx, b, scale, 0.0)?, Lens::new(&gfx)?);
+        let (style, lens) = (GlassStyle::new(&gfx, b, scale, (0.0, 1.0), (0.0, 1.0))?, Lens::new(&gfx)?);
         let cx = Cx { gfx: &gfx, st: &st, motion, ctx: Ctx { apps: 0, monitor: 0, w: size.0, h: size.1 }, scale, lens: &lens };
         let surface = Surface::new(&cx, &style, (pw as f32, ph as f32), &What::Files, rect(0.0, 0.0, size.0, size.1), (0.0, 0.0))?;
         root.Children()?.InsertAtTop(&surface.glass.root)?;
@@ -608,7 +608,7 @@ impl Face {
         self.hover(true);
         let new = self.focus.take().and_then(|(p, act)| {
             let i = |p: Place| match p {
-                Place::Chrome(i) | Place::Body(i) => i,
+                Place::Chrome(i) | Place::Body(i) | Place::Day(i) => i,
             };
             let all = self.surface.page.order().into_iter().filter(|q| std::mem::discriminant(q) == std::mem::discriminant(&p));
             all.filter(|q| self.act(*q).as_ref() == Some(&act)).min_by_key(|q| i(*q).abs_diff(i(p)))
@@ -756,7 +756,7 @@ impl Face {
     }
     /// With a `time` the old look fades into the new one.
     fn restyle(&mut self, b: Backdrop, time: Duration) {
-        if let Ok(s) = GlassStyle::new(&self.gfx, b, self.scale, 0.0) {
+        if let Ok(s) = GlassStyle::new(&self.gfx, b, self.scale, (0.0, 1.0), (0.0, 1.0)) {
             self.style = s;
         }
         let _ = self.with(|cx, s, style| s.redo(cx, style, time));
@@ -800,7 +800,7 @@ impl Face {
         let sh = self.gfx.shared.clone();
         if let Some(t) = self.st.drafts.get_mut(&fd) {
             let was = t.clone();
-            t.place(sh.char_at(&t.text, size, 400, x - r.x), mark);
+            t.place(sh.char_at(&t.text, size, 400, x - r.x, smooth_core::i18n::rtl()), mark);
             if *t != was {
                 self.paint();
             }
@@ -850,7 +850,7 @@ impl Face {
             _ => 0.0,
         });
         if edge != 0.0 {
-            let _ = self.with(|cx, s, _| s.page.scroll(cx, &What::Files, edge));
+            let _ = self.with(|cx, s, _| s.page.finger(cx, &What::Files, None, Pull::By(edge)));
         }
     }
     fn good(&mut self, yes: bool) {
@@ -2708,12 +2708,12 @@ impl Win {
             WM_MOUSEWHEEL => {
                 let mut p = POINT { x, y };
                 let _ = unsafe { ScreenToClient(h, &mut p) };
-                let by = -((w.0 >> 16) as i16 as f32) / 120.0 * NOTCH;
+                let turn = win::Wheel::new((w.0 >> 16) as i16 as i32);
                 let mut f = self.face.borrow_mut();
                 f.point(Some((p.x, p.y)));
                 if f.at.and_then(|(x, y)| f.surface.page.inside(x, y)).is_some_and(|i| i.1) {
                     f.tip(None);
-                    let _ = f.with(|cx, s, _| s.page.scroll(cx, &What::Files, by));
+                    let _ = f.with(|cx, s, _| s.page.scroll(cx, &What::Files, None, turn));
                     f.hover(true);
                 }
             }
@@ -3127,7 +3127,7 @@ fn open_window(to: &[Target], on: usize, accent: Option<Color>, at: Option<[i32;
     if at.is_some() || pick.is_some() {
         p.full = false;
     }
-    let size = st.cfg.general.size.factor();
+    let size = st.cfg.general.size / 100.0;
     let [x, y, w, h] = at.or_else(|| pick.as_ref().map(|(d, _)| before(d.owner(), p.pick, size))).unwrap_or_else(|| place(&mut p, size));
     let pick = pick.map(|(d, a)| {
         st.drafts.insert(Field::Name, TextBox::new(&a.name));

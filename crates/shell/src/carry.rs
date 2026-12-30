@@ -317,7 +317,7 @@ impl Face {
             let root = c.CreateContainerVisual()?;
             target.SetRoot(&root)?;
             let b = if k.solid || !util::win11() { Backdrop::Solid } else { Backdrop::Live };
-            let (style, lens) = (GlassStyle::new(&k.gfx, b, s, if k.pal.dark { 0.6 } else { 0.4 })?, Lens::new(&k.gfx)?);
+            let (style, lens) = (GlassStyle::new(&k.gfx, b, s, (if k.pal.dark { 0.6 } else { 0.4 }, 1.0), (0.0, 1.0))?, Lens::new(&k.gfx)?);
             let cx = Cx { gfx: &k.gfx, st: &st, motion: k.motion, ctx: context(size), scale: s, lens: &lens };
             let surface = Surface::new(&cx, &style, (pw as f32, ph as f32), &What::Jobs, place(size), (0.5, 0.5))?;
             root.Children()?.InsertAtTop(&surface.glass.root)?;

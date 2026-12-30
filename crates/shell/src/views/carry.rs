@@ -30,7 +30,7 @@ pub fn stacked(buttons: &[String], measure: impl Fn(&str) -> f32) -> bool {
 }
 
 fn items(n: u64) -> String {
-    plural(n, "item", "items", ["element", "elementy", "elementów"], ["elemento", "elementi"])
+    plural(n, "item", "items")
 }
 /// Whether bytes go somewhere, so that there is a speed.
 fn flows(l: &Load) -> bool {

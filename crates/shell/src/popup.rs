@@ -253,7 +253,7 @@ impl Level {
             target.SetRoot(&root)?;
             let glass = Glass::new(&k.gfx, (pw as f32, ph as f32))?;
             let b = if k.solid || !util::win11() { Backdrop::Solid } else { Backdrop::Live };
-            glass.style(&GlassStyle::new(&k.gfx, b, s, if k.pal.dark { 0.45 } else { 0.3 })?, &k.pal, Duration::ZERO)?;
+            glass.style(&GlassStyle::new(&k.gfx, b, s, (if k.pal.dark { 0.45 } else { 0.3 }, 1.0), (0.0, 1.0))?, &k.pal, Duration::ZERO)?;
             root.Children()?.InsertAtTop(&glass.root)?;
             glass.move_to(Shape { rect: rect(room as f32, room as f32, size.0 as f32, size.1 as f32), radius: ROUND * s }, None)?;
             let roll = c.CreateContainerVisual()?;

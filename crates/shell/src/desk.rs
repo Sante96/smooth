@@ -160,7 +160,7 @@ impl Desk {
     /// With what something is drawn there.
     fn brush(&self, (x, y): (i32, i32)) -> popup::Look {
         let l = self.look.borrow();
-        let scale = util::monitors().iter().find(|m| m.id == util::monitor_at(x, y)).map_or(1.0, |m| m.scale) * l.0.cfg.general.size.factor();
+        let scale = util::monitors().iter().find(|m| m.id == util::monitor_at(x, y)).map_or(1.0, |m| m.scale) * l.0.cfg.general.size / 100.0;
         popup::Look { gfx: self.gfx.clone(), pal: l.0.pal, motion: l.1, scale, solid: !l.0.look.transparency || l.0.cfg.look.glass == Glass::Solid }
     }
     fn lend(&self) -> State {
