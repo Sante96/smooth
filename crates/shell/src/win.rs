@@ -89,7 +89,9 @@ pub const WAKE: u32 = WM_APP + 1;
 pub const STRIP: u32 = WM_APP + 2;
 
 pub fn push(e: Ev) {
-    QUEUE.with_borrow_mut(|q| {
+    // Windows still sends something while a thread ends. By then the queue is gone, and nobody waits for it.
+    let _ = QUEUE.try_with(|q| {
+        let mut q = q.borrow_mut();
         if let (Ev::Move(a, ..), Some(Ev::Move(b, ..))) = (&e, q.back()) {
             if a == b {
                 q.pop_back();
