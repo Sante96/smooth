@@ -373,13 +373,18 @@ impl Page {
     fn paint(&mut self, cx: &Cx, glass: &Glass, w: &What, at: Rect, swap: bool) -> Result<()> {
         let k = cx.scale;
         let p = px(at, k);
-        if (p.w, p.h) != (self.size.w, self.size.h) {
+        let resized = (p.w, p.h) != (self.size.w, self.size.h);
+        if resized {
             self.size = p;
             glass.pin(&self.root, p.w, p.h)?;
             glass.pin(&self.above, p.w, p.h)?;
             // These are as large as the page.
-            for f in [self.hover.take(), self.alarm.take(), self.ring.take(), self.slab.take(), self.focus.take()].into_iter().flatten() {
+            for f in [self.hover.take(), self.alarm.take(), self.ring.take(), self.focus.take()].into_iter().flatten() {
                 self.drop_part(&f.visual);
+            }
+            // This one stays: a new one fades in, and would do so again with every step while somebody pulls at a window.
+            if let Some(f) = &self.slab {
+                f.visual.SetSize(Vector2 { X: p.w, Y: p.h })?;
             }
         }
         let mut out = Out::default();
@@ -389,7 +394,7 @@ impl Page {
             out = ui.out;
         })?;
         self.out = out;
-        self.parts(cx)?;
+        self.parts(cx, resized)?;
         self.sprites(cx)?;
         match self.out.body {
             Some((area, total)) => {
@@ -440,7 +445,7 @@ impl Page {
         Ok(())
     }
 
-    fn parts(&mut self, cx: &Cx) -> Result<()> {
+    fn parts(&mut self, cx: &Cx, resized: bool) -> Result<()> {
         let (k, pal, kids) = (cx.scale, &cx.st.pal, self.root.Children()?);
         let area = (self.size.w, self.size.h);
         match self.out.ring {
@@ -458,9 +463,11 @@ impl Page {
                 }
             }
         }
-        // To a neighbour it slides. Anywhere else it fades: it would cross all that lies between.
-        let slide = |f: &Frame| self.out.slab.and_then(|(r, _)| near(f, px(r, k), cx.motion.feedback()));
-        if let Some(f) = self.slab.take_if(|f| f.at() != self.out.slab.map(|s| px(s.0, k)) && slide(f).is_none()) {
+        // To a neighbour it slides. Anywhere else it fades: it would cross all that lies between. With another size of all it is there at once.
+        let feedback = cx.motion.feedback().filter(|_| !resized);
+        let slide = |f: &Frame| self.out.slab.and_then(|(r, _)| near(f, px(r, k), feedback));
+        let stays = resized && self.out.slab.is_some();
+        if let Some(f) = self.slab.take_if(|f| !stays && f.at() != self.out.slab.map(|s| px(s.0, k)) && slide(f).is_none()) {
             let time = cx.motion.content_out();
             f.hide(time)?;
             self.gone.push((self.root.clone(), f.visual.cast()?, Instant::now() + time));
@@ -471,7 +478,7 @@ impl Page {
                 kids.InsertAtBottom(&f.visual)?;
                 self.slab = Some(f);
             }
-            self.slab.as_ref().unwrap().go(px(r, k), q * k, cx.motion.feedback(), cx.motion.content_out())?;
+            self.slab.as_ref().unwrap().go(px(r, k), q * k, feedback, cx.motion.content_out())?;
         }
         match self.out.wave {
             Some((r, c)) => {
